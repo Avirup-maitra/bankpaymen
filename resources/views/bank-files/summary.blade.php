@@ -17,14 +17,18 @@
                         </div>
                         <div class="flex gap-3">
                             <a href="{{ route('bulk-upload.index', ['session_id' => $sessionId]) }}" class="inline-flex items-center px-4 py-2 bg-indigo-600 border border-transparent rounded-md font-semibold text-sm text-white hover:bg-indigo-700">Monitor</a>
-                            <a href="{{ route('bulk-upload.create') }}" class="inline-flex items-center px-4 py-2 bg-blue-600 border border-transparent rounded-md font-semibold text-sm text-white hover:bg-blue-700">Upload More</a>
+
+@can('uploads.view')
+<a href="{{ route('bulk-upload.create') }}" class="inline-flex items-center px-4 py-2 bg-blue-600 border border-transparent rounded-md font-semibold text-sm text-white hover:bg-blue-700">Upload More</a>
+@endcan
+
                         </div>
                     </div>
 
                     <div class="mb-6">
                         <div class="flex items-center justify-between mb-2">
                             <span id="overallStatus" class="text-sm font-semibold text-gray-700 dark:text-gray-300">Loading...</span>
-                            <span id="overallPercentage" class="text-sm font-bold text-blue-600">0%</span>
+                            <span id="overallPercentage" class="text-sm font-bold text-blue-600 dark:text-blue-400">0%</span>
                         </div>
                         <div class="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-4 overflow-hidden">
                             <div id="overallProgressBar" class="bg-blue-600 h-4 rounded-full transition-all duration-300" style="width: 0%"></div>
@@ -134,11 +138,11 @@
         }
 
         function statusClass(status) {
-            if (status === 'PROCESSED') return 'bg-green-100 text-green-800';
-            if (status === 'PARTIAL') return 'bg-yellow-100 text-yellow-800';
-            if (status === 'REJECTED') return 'bg-red-100 text-red-800';
-            if (status === 'PROCESSING') return 'bg-blue-100 text-blue-800';
-            return 'bg-gray-100 text-gray-800';
+            if (status === 'PROCESSED') return 'bg-green-100 text-green-800 dark:bg-green-900/60 dark:text-green-200';
+            if (status === 'PARTIAL') return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/60 dark:text-yellow-200';
+            if (status === 'REJECTED') return 'bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200';
+            if (status === 'PROCESSING') return 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200';
+            return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
         }
 
         async function fetchStats() {
@@ -199,7 +203,7 @@
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
                                 <span class="px-2 py-1 rounded-full text-xs font-semibold ${statusClass(file.status)}">${escapeHtml(file.status)}</span>
-                                <span class="text-sm font-semibold text-blue-600">${percentage}%</span>
+                                <span class="text-sm font-semibold text-blue-600 dark:text-blue-400">${percentage}%</span>
                             </div>
                         </div>
                         <div class="mt-3 w-full bg-gray-200 dark:bg-gray-600 rounded-full h-2 overflow-hidden">

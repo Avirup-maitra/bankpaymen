@@ -1,705 +1,226 @@
 <x-app-layout>
-    <x-slot name="header">
-        <div class="flex items-center justify-between">
-            <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-                Management Dashboard
-            </h2>
-            <form method="GET" action="{{ route('dashboard') }}" class="flex gap-2">
-                <input type="date" name="date" value="{{ $viewDate->format('Y-m-d') }}" class="border rounded px-2.5 py-1.5 text-sm dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600">
-                <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded text-sm font-medium transition">Go</button>
-            </form>
-        </div>
-        <p class="text-sm text-gray-600 dark:text-gray-400 mt-2">
-            Report date: <span class="font-bold">{{ $viewDate->format('d M Y') }}</span>
-            @if($viewDate->isYesterday()) <span class="text-blue-600 dark:text-blue-400 font-semibold">(Default: sysdate - 1)</span> @elseif($viewDate->isToday()) <span class="text-green-600 dark:text-green-400 font-semibold">(Today)</span> @endif
-        </p>
-    </x-slot>
 
-    <div class="py-2.5 bg-gray-50 dark:bg-gray-900">
-        <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+    <link rel="stylesheet" href="{{ asset('css/payment-dashboard.css') }}">
+
+    @php
+
+        $money = function ($value) {
+
+            $parts = explode('.', number_format((float) $value, 2, '.', ''));
+
+            $whole = $parts[0];
+
+            if (strlen($whole) > 3) $whole = preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', substr($whole, 0, -3)).','.substr($whole, -3);
+
+            return '₹'.$whole.'.'.$parts[1];
+
+        };
+
+        $link = fn ($extra = []) => route('transactions.index', array_merge($filters, $extra));
+
+        $basisLabels = ['payment' => 'Payment date · transaction date when unavailable', 'transaction' => 'Transaction date', 'uploaded' => 'Record import date'];
+
+        $priorAmount = (float) $previous['paid']['amount'];
+
+        $change = $priorAmount > 0 ? round(((float) $totals['paid']['amount'] - $priorAmount) / $priorAmount * 100, 1) : null;
+
+        $chartData = compact('daily', 'banks', 'totals', 'vendors', 'reasons', 'filters', 'advancedCharts');
+
+        $chartData['transactionUrl'] = auth()->user()->hasAccess('transactions.view') ? route('transactions.index') : null;
+
+    @endphp
+
+    <div class="payment-overview">
+
+        <div class="overview-heading">
+
+            <div><p class="eyebrow">PAYMENT INTELLIGENCE</p><h1>Payment overview</h1><p class="muted">Understand payment movement, spending patterns and bank utilisation.</p></div>
+
+            <div class="heading-actions">
+@can('transactions.view')
+<a class="button secondary" href="{{ $link() }}">View transactions <span aria-hidden="true">↗</span></a>
+@endcan
+
+@can('transactions.export')
+<a class="button primary" href="{{ route('transactions.export', $filters) }}">Export this view ↓</a>
+@endcan
+</div>
+
+        </div>
+
+        <nav class="overview-tabs" aria-label="Payment sections"><a href="{{ route('dashboard') }}" aria-current="page">Overview</a><a href="#bank-performance">Bank performance</a><a href="#exceptions">Exceptions</a>
+@can('bank-files.view')
+<a href="{{ route('bank-files.index') }}">Files & processing ↗</a>
+@endcan
+</nav>
+
+        @if($errors->any())<div class="notice" role="alert">{{ $errors->first() }}</div>@endif
+
+        @if($demoCount)<div class="notice">Synthetic preview data · This view includes {{ $demoCount }} demonstration records, not real bank payments.</div>@endif
+
+        @include('operations.saved-views')
+
+        <form class="filter-panel" method="GET" action="{{ route('dashboard') }}">
+
+            <div class="quick-ranges"><span>Quick range</span>@foreach(['Yesterday'=>[now()->subDay(),now()->subDay()],'Last 7 days'=>[now()->subDays(7),now()->subDay()],'This month'=>[now()->startOfMonth(),now()],'Previous month'=>[now()->subMonthNoOverflow()->startOfMonth(),now()->subMonthNoOverflow()->endOfMonth()]] as $label=>$range)<a class="button secondary" href="{{ route('dashboard',array_merge($filters,['date_from'=>$range[0]->toDateString(),'date_to'=>$range[1]->toDateString()])) }}">{{ $label }}</a>@endforeach<button type="button" class="button secondary" onclick="window.print()">Print management report</button></div>
+
+            <label>Response view<select name="record_scope"><option value="all" @selected(($filters['record_scope']??'all')==='all')>All response records</option><option value="latest" @selected(($filters['record_scope']??'all')==='latest')>Latest indexed response per payment</option></select></label><p class="muted">Latest uses conservative identity and ingestion order; records without an identity remain separate. Prior-period comparison uses the same scope.</p>
+
+            <div class="filter-grid"><label>Data source<select name="data_source"><option value="actual" @selected(($filters['data_source']??'actual')==='actual')>Actual uploads</option><option value="demo" @selected(($filters['data_source']??'actual')==='demo')>Synthetic demo only</option></select></label>
+
+                <label>From<input type="date" name="date_from" value="{{ old('date_from', $filters['date_from']) }}" required></label>
+
+                <label>To<input type="date" name="date_to" value="{{ old('date_to', $filters['date_to']) }}" required></label>
+
+                <label>Date basis<select name="date_basis"><option value="payment" @selected($filters['date_basis'] === 'payment')>Payment date</option><option value="transaction" @selected($filters['date_basis'] === 'transaction')>Transaction date</option><option value="uploaded" @selected($filters['date_basis'] === 'uploaded')>Import date</option></select></label>
+
+                <label>Bank<select name="bank_type"><option value="">All banks</option>@foreach(['ICICI','SBI'] as $bank)<option @selected(($filters['bank_type'] ?? '') === $bank)>{{ $bank }}</option>@endforeach</select></label>
+
+                <label>Debit account<select name="debit_account"><option value="">All accounts</option>@foreach($accounts as $account)<option value="{{ $account }}" @selected(($filters['debit_account'] ?? '') === $account)>•••• {{ substr($account, -4) }}</option>@endforeach</select></label>
+
+                <label>Beneficiary<input type="search" name="vendor_name" placeholder="Search name…" value="{{ $filters['vendor_name'] ?? '' }}" maxlength="255"></label>
+
+            </div>
+
+            <div class="filter-footer"><span class="muted">{{ $basisLabels[$filters['date_basis']] }} · {{ config('app.timezone') }}</span><div><a href="{{ route('dashboard') }}" class="reset-link">Reset</a><button class="button primary" type="submit">Apply filters</button></div></div>
+
+        </form>
+
+        <div class="period-line"><span>{{ \Carbon\Carbon::parse($filters['date_from'])->format('d M Y') }} — {{ \Carbon\Carbon::parse($filters['date_to'])->format('d M Y') }}</span><span>Compared with {{ $previousFilters['date_from'] }} — {{ $previousFilters['date_to'] }}</span></div>
+
+        <div class="kpi-grid">
+
             
-            <!-- Executive KPIs -->
-            <div class="mb-4 grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                <!-- Success Rate -->
-                <div class="bg-gradient-to-br from-green-500 to-green-600 dark:from-green-700 dark:to-green-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-green-100 text-xs font-medium">Success Rate</div>
-                            <div class="text-lg font-semibold mt-1">{{ $successRate }}%</div>
-                            <div class="text-xs text-green-200 mt-1">{{ $okCount }}/{{ $totalTransactionsViewDate }}</div>
-                        </div>
-                        <div class="p-1.5 bg-green-400 bg-opacity-30 rounded text-lg">✓</div>
-                    </div>
-                </div>
+@can('transactions.view')
+<a class="metric featured" href="{{ $link(['outcome'=>'paid']) }}"><span class="metric-label">Successful payment value ↗</span><strong>{{ $money($totals['paid']['amount']) }}</strong><span class="metric-note">@if($change !== null){{ $change > 0 ? '+' : '' }}{{ $change }}% vs previous period @else No prior paid value for comparison @endif</span></a>
+@endcan
 
-                <!-- Total Transactions -->
-                <div class="bg-gradient-to-br from-blue-500 to-blue-600 dark:from-blue-700 dark:to-blue-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-blue-100 text-xs font-medium">Total Transactions</div>
-                            <div class="text-lg font-semibold mt-1">{{ $totalTransactionsViewDate }}</div>
-                            <div class="text-xs text-blue-200 mt-1">{{ $okCount }} ✓ / {{ $rejectedCount }} ✗</div>
-                        </div>
-                        <div class="p-1.5 bg-blue-400 bg-opacity-30 rounded text-xs font-bold">TXN</div>
-                    </div>
-                </div>
 
-                <!-- Total Amount -->
-                <div class="bg-gradient-to-br from-purple-500 to-purple-600 dark:from-purple-700 dark:to-purple-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-purple-100 text-xs font-medium">Total Amount</div>
-                            <div class="text-lg font-semibold mt-1">₹{{ number_format($totalAmountToday, 0) }}</div>
-                            <div class="text-xs text-purple-200 mt-1">Avg: ₹{{ number_format($averageAmountToday, 0) }}</div>
-                        </div>
-                        <div class="p-1.5 bg-purple-400 bg-opacity-30 rounded text-xs font-bold">₹</div>
-                    </div>
-                </div>
+            
+@can('transactions.view')
+<a class="metric" href="{{ $link(['outcome'=>'paid']) }}"><span class="metric-label"><i class="dot paid"></i>Successful payments</span><strong>{{ number_format($totals['paid']['count']) }}</strong><span class="metric-note">of {{ number_format($count) }} response records</span></a>
+@endcan
 
-                <!-- Files Received -->
-                <div class="bg-gradient-to-br from-indigo-500 to-indigo-600 dark:from-indigo-700 dark:to-indigo-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-indigo-100 text-xs font-medium">Files Received</div>
-                            <div class="text-lg font-semibold mt-1">{{ $filesReceivedToday }}</div>
-                            <div class="text-xs text-indigo-200 mt-1">{{ $filesProcessedToday }} Processed</div>
-                        </div>
-                        <div class="p-1.5 bg-indigo-400 bg-opacity-30 rounded text-xs font-bold">FILE</div>
-                    </div>
-                </div>
 
-                <!-- Bank Types -->
-                <div class="bg-gradient-to-br from-orange-500 to-orange-600 dark:from-orange-700 dark:to-orange-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-orange-100 text-xs font-medium">Bank Types</div>
-                            <div class="text-base font-semibold mt-1">ICICI: {{ $iciciBankFiles }}</div>
-                            <div class="text-sm text-orange-200">SBI: {{ $sbiBankFiles }}</div>
-                        </div>
-                        <div class="p-1.5 bg-orange-400 bg-opacity-30 rounded text-xs font-bold">BANK</div>
-                    </div>
-                </div>
+            <div class="metric"><span class="metric-label">Average payment value</span><strong>{{ $totals['paid']['count'] ? $money($totals['paid']['amount'] / $totals['paid']['count']) : '—' }}</strong><span class="metric-note">Successful value / successful records</span></div>
 
-                <!-- Today Exports -->
-                <div class="bg-gradient-to-br from-cyan-500 to-cyan-600 dark:from-cyan-700 dark:to-cyan-900 shadow-lg rounded-lg p-3 text-white">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="text-cyan-100 text-xs font-medium">Today Exports</div>
-                            <div class="text-lg font-semibold mt-1">{{ $todayExportsPaid }}</div>
-                            @if($todayExportsData)
-                                <div class="text-xs text-cyan-200 mt-1">
-                                    ✓ {{ $todayExportsData->status }}
-                                </div>
-                            @else
-                                <div class="text-xs text-cyan-300 mt-1">No exports yet</div>
-                            @endif
-                        </div>
-                        <div class="p-1.5 bg-cyan-400 bg-opacity-30 rounded text-xs font-bold">EXP</div>
-                    </div>
-                </div>
-            </div>
+            <div class="metric"><span class="metric-label">Average daily paid value</span><strong>{{ $money($totals['paid']['amount'] / max(1, count($daily))) }}</strong><span class="metric-note">Across all calendar days in this range</span></div>
 
-            <!-- Balanced Management Charts -->
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-4">
-                <!-- Status Breakdown (Pie) -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Status Distribution</h3>
-                    <div class="relative h-52">
-                        <canvas id="statusChart"></canvas>
-                    </div>
-                    <div class="mt-4 flex justify-around text-sm">
-                        <div class="text-center">
-                            <div class="text-green-600 dark:text-green-400 font-bold text-lg">{{ $okCount }}</div>
-                            <div class="text-gray-600 dark:text-gray-400 text-xs">Successful</div>
-                        </div>
-                        <div class="text-center">
-                            <div class="text-red-600 dark:text-red-400 font-bold text-lg">{{ $rejectedCount }}</div>
-                            <div class="text-gray-600 dark:text-gray-400 text-xs">Rejected</div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 7 Day Volume Trend -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3 lg:col-span-2">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Last 7 Days Volume</h3>
-                    <div class="relative h-52">
-                        <canvas id="volumeChart"></canvas>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Operations Charts -->
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-4">
-                <!-- Processing Statistics -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">File Processing (7 Days)</h3>
-                    <div class="relative h-52">
-                        <canvas id="processingChart"></canvas>
-                    </div>
-                </div>
-
-                <!-- Bank Status Distribution -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Transaction Status</h3>
-                    <div class="relative h-52">
-                        <canvas id="bankStatusChart"></canvas>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Detailed Information Cards -->
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-4">
-                <!-- Top Debit Accounts -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Top Debit Accounts</h3>
-                    @if($topDebitAccounts->count() > 0)
-                        <div class="space-y-2 max-h-52 overflow-y-auto">
-                            @foreach($topDebitAccounts as $account)
-                                <div class="flex justify-between items-center pb-2 border-b dark:border-gray-700 last:border-b-0">
-                                    <div class="min-w-0">
-                                        <div class="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">{{ $account->debit_account_no }}</div>
-                                        <div class="text-xs text-gray-500 dark:text-gray-400">{{ $account->transaction_count }} transaction(s)</div>
-                                    </div>
-                                    <div class="text-right text-sm font-bold text-green-600 dark:text-green-400 shrink-0">₹{{ number_format($account->total_amount, 2) }}</div>
-                                </div>
-                            @endforeach
-                        </div>
-                    @else
-                        <div class="text-center py-5 text-gray-500">No debit account data available</div>
-                    @endif
-                </div>
-
-                <!-- Last 30 Days Payment Trend -->
-                <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Last 30 Days Payment Trend</h3>
-                    <div class="relative h-52">
-                        <canvas id="last30PaymentTrendChart"></canvas>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Management View -->
-            <div class="mb-4">
-                <div class="flex items-center justify-between mb-4">
-                    <div>
-                        <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Management View</h3>
-                        <p class="text-sm text-gray-600 dark:text-gray-400">Bank contribution, vendor concentration, payment bands, and exception signals.</p>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-4">
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3 lg:col-span-2">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Bank-wise Payment Contribution</h4>
-                        <div class="relative h-56">
-                            <canvas id="managementBankChart"></canvas>
-                        </div>
-                    </div>
-
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Payment Size Mix</h4>
-                        <div class="relative h-56">
-                            <canvas id="paymentBandsChart"></canvas>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 mb-4">
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Bank Performance</h4>
-                        <div class="overflow-x-auto">
-                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                                <thead>
-                                    <tr>
-                                        <th class="px-2.5 py-1.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Bank</th>
-                                        <th class="px-2.5 py-1.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Amount</th>
-                                        <th class="px-2.5 py-1.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Share</th>
-                                        <th class="px-2.5 py-1.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Txns</th>
-                                        <th class="px-2.5 py-1.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Success</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-                                    @forelse($managementBankPerformance as $bank)
-                                        <tr>
-                                            <td class="px-2.5 py-2 text-sm font-semibold text-gray-900 dark:text-gray-100">{{ $bank['bank_type'] }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-right text-gray-800 dark:text-gray-200">₹{{ number_format($bank['total_amount'], 2) }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-right text-gray-800 dark:text-gray-200">{{ $managementTotalBankAmount > 0 ? number_format(($bank['total_amount'] / $managementTotalBankAmount) * 100, 1) : 0 }}%</td>
-                                            <td class="px-2.5 py-2 text-sm text-right text-gray-800 dark:text-gray-200">{{ $bank['total_transactions'] }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-right">
-                                                <span class="px-2 py-1 rounded bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200">{{ $bank['success_rate'] }}%</span>
-                                            </td>
-                                        </tr>
-                                    @empty
-                                        <tr><td colspan="5" class="px-2.5 py-2 text-center text-sm text-gray-500">No bank data for selected date.</td></tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Top Vendors by Paid Amount</h4>
-                        <div class="space-y-3 max-h-72 overflow-y-auto">
-                            @forelse($topManagementVendors as $vendor)
-                                <div class="flex items-center justify-between gap-3 border-b border-gray-100 dark:border-gray-700 pb-3 last:border-b-0">
-                                    <div class="min-w-0">
-                                        <div class="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">{{ $vendor->beneficiary_name ?: 'Unknown' }}</div>
-                                        <div class="text-xs text-gray-500 dark:text-gray-400">{{ $vendor->transaction_count }} transaction(s), largest ₹{{ number_format($vendor->largest_amount, 2) }}</div>
-                                    </div>
-                                    <div class="text-right text-sm font-bold text-blue-600 dark:text-blue-400 shrink-0">₹{{ number_format($vendor->total_amount, 2) }}</div>
-                                </div>
-                            @empty
-                                <div class="text-center py-5 text-gray-500">No vendor payments for selected date.</div>
-                            @endforelse
-                        </div>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 mb-4">
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">High-value Payments</h4>
-                        <div class="overflow-x-auto">
-                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                                <thead>
-                                    <tr>
-                                        <th class="px-2.5 py-1.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Vendor</th>
-                                        <th class="px-2.5 py-1.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Bank</th>
-                                        <th class="px-2.5 py-1.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Reference</th>
-                                        <th class="px-2.5 py-1.5 text-right text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase">Amount</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
-                                    @forelse($highValueTransactions as $txn)
-                                        <tr>
-                                            <td class="px-2.5 py-2 text-sm text-gray-900 dark:text-gray-100 max-w-56 truncate">{{ $txn->beneficiary_name ?: 'Unknown' }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-gray-700 dark:text-gray-300">{{ $txn->file->bank_type ?? '-' }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-gray-700 dark:text-gray-300">{{ $txn->payment_ref_no ?: $txn->transaction_id ?: '-' }}</td>
-                                            <td class="px-2.5 py-2 text-sm text-right font-semibold text-gray-900 dark:text-gray-100">₹{{ number_format($txn->amount, 2) }}</td>
-                                        </tr>
-                                    @empty
-                                        <tr><td colspan="4" class="px-2.5 py-2 text-center text-sm text-gray-500">No high-value payments for selected date.</td></tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3">
-                        <h4 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">Top Rejection Reasons</h4>
-                        <div class="space-y-3 max-h-72 overflow-y-auto">
-                            @forelse($topRejectReasons as $reason)
-                                <div>
-                                    <div class="flex justify-between gap-3 text-sm mb-1">
-                                        <span class="font-medium text-gray-900 dark:text-gray-100 truncate">{{ $reason->reason }}</span>
-                                        <span class="font-bold text-red-600 dark:text-red-400">{{ $reason->count }}</span>
-                                    </div>
-                                    <div class="h-2 bg-gray-100 dark:bg-gray-700 rounded">
-                                        <div class="h-2 bg-red-500 rounded" style="width: {{ $rejectedCount > 0 ? min(100, round(($reason->count / $rejectedCount) * 100)) : 0 }}%"></div>
-                                    </div>
-                                </div>
-                            @empty
-                                <div class="text-center py-5 text-gray-500">No rejections for selected date.</div>
-                            @endforelse
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Monthly Trend Chart -->
-            <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm rounded-lg p-3 mb-4">
-                <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100 mb-4">12-Month Payment Trend</h3>
-                <div class="relative h-60">
-                    <canvas id="monthlyTrendChart"></canvas>
-                </div>
-            </div>
+            <div class="metric"><span class="metric-label">Success rate</span><strong>{{ $rate === null ? '—' : $rate.'%' }}</strong><span class="metric-note">Successful / all filtered records</span></div>
 
         </div>
+
+        @if(!$count)<div class="empty-state"><strong>No payment responses in this view</strong><p>Try another period or bank, or upload a bank response file. Charts will populate when matching records are available.</p>
+@can('bank-files.view')
+<a href="{{ route('bank-files.index') }}">View bank files ↗</a>
+@endcan
+</div>@endif
+
+        <div class="analytics-grid">
+
+            <section class="report-panel wide"><div class="panel-heading"><div><p class="eyebrow">CASH MOVEMENT</p><h2>Successful payment trend</h2><p class="muted">Paid value by day · INR</p></div><span class="panel-tag">Daily</span></div><div class="chart-box"><canvas id="paymentTrend" role="img" aria-label="Daily successful payment amount. Values in the daily data table below."></canvas></div></section>
+
+            <section class="report-panel"><h2>Bank share of paid value</h2><p class="muted">Successful payment value routed through each bank</p><div class="chart-box donut"><canvas id="bankShare" role="img" aria-label="Bank share of successful value. Exact totals in bank performance below."></canvas></div></section>
+
+            <section class="report-panel wide"><div class="panel-heading"><div><p class="eyebrow">PAYMENT ACTIVITY</p><h2>Daily successful payment volume</h2><p class="muted">Response record count · select a bar to investigate</p></div></div><div class="chart-box"><canvas id="paymentVolume" role="img" aria-label="Daily successful payment volume. Values in the daily data table below."></canvas></div></section>
+
+            <section class="report-panel" id="bank-performance"><div class="panel-heading"><div><p class="eyebrow">BANK PERFORMANCE</p><h2>ICICI & SBI</h2><p class="muted">Successful value · INR</p></div></div><div class="chart-box small"><canvas id="bankComparison" role="img" aria-label="Successful value by bank. Bank totals follow."></canvas></div><div class="table-scroll"><table><caption class="sr-only">Bank performance</caption><thead><tr><th>Bank</th><th>Paid / total</th><th>Success</th></tr></thead><tbody>@foreach($banks as $bank)<tr><td>
+@can('transactions.view')
+<a href="{{ $link(['bank_type'=>$bank['bank']]) }}">{{ $bank['bank'] }} ↗</a>
+@endcan
+<small>{{ $money($bank['amount']) }}</small></td><td>{{ $bank['paid'] }} / {{ $bank['count'] }}</td><td>{{ $bank['rate'] === null ? '—' : $bank['rate'].'%' }}</td></tr>@endforeach</tbody></table></div></section>
+
+            <section class="report-panel wide"><div class="panel-heading"><div><p class="eyebrow">BENEFICIARIES</p><h2>Where payments are going</h2><p class="muted">Top six beneficiaries by successful value · INR</p></div></div>@if($vendors->isEmpty())<div class="chart-empty">No successful payments in this view.</div>@else<div class="chart-box"><canvas id="vendorPayments" role="img" aria-label="Top beneficiaries by successful value. Exact values follow."></canvas></div><details><summary>View beneficiary totals</summary><div class="table-scroll"><table><thead><tr><th>Beneficiary</th><th>Payments</th><th>Paid value</th></tr></thead><tbody>@foreach($vendors as $vendor)<tr><td>{{ $vendor->name }}</td><td>{{ $vendor->count }}</td><td>{{ $money($vendor->amount) }}</td></tr>@endforeach</tbody></table></div></details>@endif</section>
+
+        </div>
+
+        @include('operations.advanced-charts')
+
+            <section class="report-panel" id="exceptions"><div class="panel-heading"><div><p class="eyebrow">EXCEPTIONS</p><h2>Leading rejection reasons</h2><p class="muted">{{ $totals['rejected']['count'] }} rejected / returned out of {{ $count }} responses · {{ $count ? round(100 * $totals['rejected']['count'] / $count, 1) : 0 }}% · top six reasons</p></div></div>@if($reasons->isEmpty())<div class="chart-empty">No bank rejections in this view.</div>@else<div class="chart-box"><canvas id="rejectionReasons" role="img" aria-label="Leading rejection reasons. Exact labels and counts follow."></canvas></div><details><summary>View reasons and amounts</summary><div class="table-scroll"><table><thead><tr><th>Reason</th><th>Records</th><th>Amount</th></tr></thead><tbody>@foreach($reasons as $reason)<tr><td>{{ $reason->reason }}</td><td>{{ $reason->count }}</td><td>{{ $money($reason->amount) }}</td></tr>@endforeach</tbody></table></div></details>@endif
+@can('transactions.view')
+<a class="text-link" href="{{ $link(['outcome'=>'rejected']) }}">Review rejected responses ↗</a>
+@endcan
+</section>
+
+<div class="outcome-legend">@foreach($totals as $key => $total)
+@can('transactions.view')
+<a href="{{ $link(['outcome'=>$key]) }}"><span><i class="dot {{ $key }}"></i>{{ $total['label'] }}</span><b>{{ number_format($total['count']) }}</b></a>
+@endcan
+@endforeach</div>
+
+        <section class="report-panel quality-panel"><div><p class="eyebrow">DATA QUALITY</p><h2>Keep exceptions visible</h2><p class="muted">Import problems and unrecognised responses are separate from bank payment failures.</p></div><div class="quality-stats">
+@can('transactions.view')
+<a href="{{ $link(['outcome'=>'invalid']) }}"><b>{{ $totals['invalid']['count'] }}</b> Import issues ↗</a>
+@endcan
+
+@can('transactions.view')
+<a href="{{ $link(['outcome'=>'unknown']) }}"><b>{{ $totals['unknown']['count'] }}</b> Unknown statuses ↗</a>
+@endcan
+<span><b>{{ $undatedCount }}</b> Undated records outside this range*</span></div></section>
+
+        @if(!empty($ceoOverview['portfolio']))
+            @php $cp = $ceoOverview['portfolio']['totals']; @endphp
+            @can('cash-flow.view')
+                <section class="report-panel">
+                    <div class="panel-heading">
+                        <div>
+                            <p class="eyebrow">MANAGEMENT CROSS-MODULE INTELLIGENCE</p>
+                            <h2>Job Cash Flow, Vendor Payouts &amp; Auto-BRS Connection</h2>
+                            <p class="muted">Connects client receipts, HO-to-zone transfers, vendor payments, Auto-BRS bank statement clearance, and old/loss job risk across {{ $ceoOverview['portfolio']['job_count'] }} jobs.</p>
+                        </div>
+                        <a class="button primary" href="{{ route('cash-flow.index') }}">Open Management Portfolio &amp; Job Cash Flow ↗</a>
+                    </div>
+                    <div class="kpi-grid">
+                        <a class="metric" href="{{ route('cash-flow.index') }}">
+                            <span class="metric-label">Client Receipts (All Jobs)</span>
+                            <strong>{{ $money($cp['collections']) }}</strong>
+                            <span class="metric-note">Zone transfers: {{ $money($cp['transfers']) }} · Vendors paid: {{ $money($cp['paid_vendors']) }}</span>
+                        </a>
+                        <a class="metric" href="{{ route('cash-flow.index') }}">
+                            <span class="metric-label">Portfolio P&amp;L / Cash Margin</span>
+                            @php $ovPnl = (int)$cp['baselined_count'] > 0 ? $cp['projected_pnl'] : $cp['cash_margin']; @endphp
+                            <strong>{{ $money($ovPnl) }}</strong>
+                            <span class="metric-note">{{ $cp['profit_jobs_count'] }} profit · {{ $cp['loss_jobs_count'] }} loss · {{ $cp['old_jobs_count'] }} old/delayed</span>
+                        </a>
+                        <a class="metric" href="{{ route('cash-flow.index') }}">
+                            <span class="metric-label">Bank Verified vs Job Paid</span>
+                            <strong>{{ $money($cp['bank_paid']) }}</strong>
+                            <span class="metric-note">Remaining completion cost: {{ $money($cp['remaining_cost_to_complete']) }}</span>
+                        </a>
+                        @can('reconciliation.view')
+                            <a class="metric" href="{{ route('statements.index') }}">
+                                <span class="metric-label">Auto-BRS Statement Cleared ↗</span>
+                                <strong>{{ $money($ceoOverview['brs_matched_amount']) }}</strong>
+                                <span class="metric-note">{{ number_format($ceoOverview['brs_matched_count']) }} matched entries across {{ $ceoOverview['statement_count'] }} active statements</span>
+                            </a>
+                        @endcan
+                    </div>
+                </section>
+            @endcan
+        @endif
+
+        <section class="report-panel"><div class="panel-heading"><div><p class="eyebrow">PAYMENT DETAIL</p><h2>Largest successful payments</h2></div>
+@can('transactions.view')
+<a class="text-link" href="{{ $link(['outcome'=>'paid']) }}">All successful payments ↗</a>
+@endcan
+</div><div class="table-scroll"><table><thead><tr><th>Beneficiary</th><th>Bank</th><th>Payment reference</th><th>Paid value</th><th>Details</th></tr></thead><tbody>@forelse($largest as $transaction)<tr><td>{{ $transaction->beneficiary_name ?: 'Unnamed beneficiary' }}</td><td>{{ $transaction->file?->bank_type }}</td><td>{{ $transaction->payment_ref_no ?: '—' }}</td><td class="amount">{{ $money($transaction->amount) }}</td><td>
+@can('transactions.view')
+<a href="{{ route('transactions.show', $transaction) }}">View ↗</a>
+@endcan
+</td></tr>@empty<tr><td colspan="5">No successful payments match the selected filters.</td></tr>@endforelse</tbody></table></div></section>
+
+        <details class="report-panel daily-table"><summary>Daily chart data · accessible table and transaction links</summary><div class="table-scroll"><table><thead><tr><th>Date</th><th>Paid value</th>@foreach($totals as $total)<th>{{ $total['label'] }}</th>@endforeach</tr></thead><tbody>@foreach($daily as $day)<tr><td>{{ $day['date'] }}</td><td>{{ $money($day['amount']) }}</td>@foreach($totals as $key => $total)<td>
+@can('transactions.view')
+<a href="{{ $link(['date_from'=>$day['date'], 'date_to'=>$day['date'], 'outcome'=>$key]) }}">{{ $day[$key] }}</a>
+@endcan
+</td>@endforeach</tr>@endforeach</tbody></table></div></details>
+
+        <footer class="report-notes"><p>Based on stored response records, not unique payment instructions. Pending responses are not a reconciled outstanding balance. Success requires Paid / SUCCESS and a valid import. Original bank values are preserved.</p><p>* Undated records match bank, account and beneficiary filters across all dates. Parser errors with no stored transaction are available under Bank Files. Refreshed {{ now()->format('d M Y, H:i') }} {{ config('app.timezone') }}.</p><p id="chart-fallback" hidden>Charts could not load. All figures remain available in the tables and transaction links.</p></footer>
+
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            const percentageLabelPlugin = {
-                id: 'percentageLabelPlugin',
-                afterDatasetsDraw(chart) {
-                    if (!['doughnut', 'pie'].includes(chart.config.type)) {
-                        return;
-                    }
+    <script type="application/json" id="payment-report-data">@json($chartData)</script>
 
-                    const dataset = chart.data.datasets[0];
-                    const total = dataset.data.reduce((sum, value) => sum + Number(value || 0), 0);
-                    if (total <= 0) {
-                        return;
-                    }
+    @vite('resources/js/payment-dashboard.js')
 
-                    const { ctx } = chart;
-                    ctx.save();
-                    ctx.font = '600 12px sans-serif';
-                    ctx.fillStyle = '#fff';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-
-                    chart.getDatasetMeta(0).data.forEach((arc, index) => {
-                        const value = Number(dataset.data[index] || 0);
-                        const percentage = (value / total) * 100;
-                        if (percentage < 4) {
-                            return;
-                        }
-
-                        const position = arc.tooltipPosition();
-                        ctx.fillText(`${percentage.toFixed(1)}%`, position.x, position.y);
-                    });
-
-                    ctx.restore();
-                }
-            };
-
-            Chart.register(percentageLabelPlugin);
-            // Status Chart (Pie)
-            const statusCtx = document.getElementById('statusChart').getContext('2d');
-            const statusData = @json($statusBreakdown);
-            
-            new Chart(statusCtx, {
-                type: 'doughnut',
-                data: {
-                    labels: ['✓ Successful', '✗ Rejected'],
-                    datasets: [{
-                        data: [statusData['OK'], statusData['REJECTED']],
-                        backgroundColor: [
-                            'rgba(34, 197, 94, 0.7)',   // Green
-                            'rgba(239, 68, 68, 0.7)'    // Red
-                        ],
-                        borderColor: ['rgb(34, 197, 94)', 'rgb(239, 68, 68)'],
-                        borderWidth: 2,
-                        hoverOffset: 10
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: {
-                            position: 'bottom',
-                            labels: { padding: 15, font: { size: 12, weight: 'bold' } }
-                        }
-                    }
-                }
-            });
-
-            // Volume Chart (Bar)
-            const volumeCtx = document.getElementById('volumeChart').getContext('2d');
-            const volumeData = @json($last7Days);
-            
-            new Chart(volumeCtx, {
-                type: 'bar',
-                data: {
-                    labels: volumeData.map(d => d.date),
-                    datasets: [{
-                        label: 'Transaction Amount (₹)',
-                        data: volumeData.map(d => d.amount),
-                        backgroundColor: 'rgba(59, 130, 246, 0.6)',
-                        borderColor: 'rgb(59, 130, 246)',
-                        borderWidth: 2,
-                        borderRadius: 5,
-                        hoverBackgroundColor: 'rgba(37, 99, 235, 0.8)'
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: function(value) {
-                                    return '₹' + value.toLocaleString('en-IN');
-                                }
-                            }
-                        }
-                    },
-                    plugins: {
-                        legend: { display: true, labels: { font: { size: 11 } } }
-                    }
-                }
-            });
-
-            // Processing Statistics (Line)
-            const processingCtx = document.getElementById('processingChart').getContext('2d');
-            const processingData = @json($processingStats);
-            
-            new Chart(processingCtx, {
-                type: 'line',
-                data: {
-                    labels: processingData.map(d => d.date),
-                    datasets: [
-                        {
-                            label: 'Received',
-                            data: processingData.map(d => d.received),
-                            borderColor: 'rgb(99, 102, 241)',
-                            backgroundColor: 'rgba(99, 102, 241, 0.1)',
-                            borderWidth: 2,
-                            pointRadius: 5,
-                            pointBackgroundColor: 'rgb(99, 102, 241)',
-                            tension: 0.3
-                        },
-                        {
-                            label: 'Processed',
-                            data: processingData.map(d => d.processed),
-                            borderColor: 'rgb(34, 197, 94)',
-                            backgroundColor: 'rgba(34, 197, 94, 0.1)',
-                            borderWidth: 2,
-                            pointRadius: 5,
-                            pointBackgroundColor: 'rgb(34, 197, 94)',
-                            tension: 0.3
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: { y: { beginAtZero: true } },
-                    plugins: { legend: { display: true, labels: { font: { size: 11 } } } }
-                }
-            });
-
-            // Bank Type Distribution (Bar)
-            const bankStatusCtx = document.getElementById('bankStatusChart').getContext('2d');
-            const bankStatusData = @json($bankTypeDistribution);
-            
-            new Chart(bankStatusCtx, {
-                type: 'bar',
-                data: {
-                    labels: bankStatusData.map(d => d.bank_type),
-                    datasets: [
-                        {
-                            label: 'Count',
-                            data: bankStatusData.map(d => d.count),
-                            backgroundColor: 'rgba(168, 85, 247, 0.6)',
-                            borderColor: 'rgb(168, 85, 247)',
-                            borderWidth: 2,
-                            borderRadius: 5
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    indexAxis: 'y',
-                    scales: { x: { beginAtZero: true } },
-                    plugins: { legend: { display: false } }
-                }
-            });
-
-            // Last 30 Days Payment Trend
-            const last30PaymentCtx = document.getElementById('last30PaymentTrendChart').getContext('2d');
-            const last30PaymentData = @json($last30PaymentTrend);
-
-            new Chart(last30PaymentCtx, {
-                type: 'line',
-                data: {
-                    labels: last30PaymentData.map(d => d.date),
-                    datasets: [{
-                        label: 'Paid Amount',
-                        data: last30PaymentData.map(d => d.amount),
-                        borderColor: 'rgb(59, 130, 246)',
-                        backgroundColor: 'rgba(59, 130, 246, 0.12)',
-                        pointRadius: 2,
-                        pointHoverRadius: 5,
-                        borderWidth: 2,
-                        fill: true,
-                        tension: 0.28
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: function(value) {
-                                    if (value >= 10000000) {
-                                        return '₹' + (value / 10000000).toFixed(1) + 'Cr';
-                                    }
-                                    if (value >= 100000) {
-                                        return '₹' + (value / 100000).toFixed(1) + 'L';
-                                    }
-                                    return '₹' + value.toLocaleString('en-IN');
-                                }
-                            }
-                        },
-                        x: {
-                            ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }
-                        }
-                    },
-                    plugins: {
-                        legend: { display: false },
-                        tooltip: {
-                            callbacks: {
-                                label: function(context) {
-                                    const item = last30PaymentData[context.dataIndex];
-                                    return '₹' + context.parsed.y.toLocaleString('en-IN') + ' (' + item.count + ' txn)';
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            // Management Bank Contribution Chart
-            const managementBankCtx = document.getElementById('managementBankChart').getContext('2d');
-            const managementBankData = @json($managementBankPerformance);
-
-            new Chart(managementBankCtx, {
-                type: 'bar',
-                data: {
-                    labels: managementBankData.map(d => d.bank_type),
-                    datasets: [
-                        {
-                            label: 'Paid Amount',
-                            data: managementBankData.map(d => d.total_amount),
-                            backgroundColor: 'rgba(14, 165, 233, 0.65)',
-                            borderColor: 'rgb(14, 165, 233)',
-                            borderWidth: 2,
-                            borderRadius: 5,
-                            yAxisID: 'y'
-                        },
-                        {
-                            label: 'Success %',
-                            data: managementBankData.map(d => d.success_rate),
-                            type: 'line',
-                            borderColor: 'rgb(34, 197, 94)',
-                            backgroundColor: 'rgba(34, 197, 94, 0.15)',
-                            pointBackgroundColor: 'rgb(34, 197, 94)',
-                            tension: 0.35,
-                            yAxisID: 'y1'
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: function(value) {
-                                    return '₹' + value.toLocaleString('en-IN');
-                                }
-                            }
-                        },
-                        y1: {
-                            beginAtZero: true,
-                            max: 100,
-                            position: 'right',
-                            grid: { drawOnChartArea: false },
-                            ticks: { callback: value => value + '%' }
-                        }
-                    },
-                    plugins: {
-                        tooltip: {
-                            callbacks: {
-                                label: function(context) {
-                                    if (context.dataset.yAxisID === 'y1') {
-                                        return context.dataset.label + ': ' + context.parsed.y + '%';
-                                    }
-                                    return context.dataset.label + ': ₹' + context.parsed.y.toLocaleString('en-IN');
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            // Payment Bands Chart
-            const paymentBandsCtx = document.getElementById('paymentBandsChart').getContext('2d');
-            const paymentBandsData = @json($paymentBands);
-
-            new Chart(paymentBandsCtx, {
-                type: 'doughnut',
-                data: {
-                    labels: paymentBandsData.map(d => d.band),
-                    datasets: [{
-                        data: paymentBandsData.map(d => d.total),
-                        backgroundColor: [
-                            'rgba(99, 102, 241, 0.7)',
-                            'rgba(14, 165, 233, 0.7)',
-                            'rgba(34, 197, 94, 0.7)',
-                            'rgba(245, 158, 11, 0.7)',
-                            'rgba(239, 68, 68, 0.7)'
-                        ],
-                        borderWidth: 2
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: { position: 'bottom', labels: { font: { size: 11 } } },
-                        tooltip: {
-                            callbacks: {
-                                label: function(context) {
-                                    return context.label + ': ₹' + context.parsed.toLocaleString('en-IN');
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            // Monthly Trend Chart (Line)
-            const monthlyCtx = document.getElementById('monthlyTrendChart').getContext('2d');
-            const monthlyData = @json($monthlyTrend);
-
-            new Chart(monthlyCtx, {
-                type: 'line',
-                data: {
-                    labels: monthlyData.map(d => d.month),
-                    datasets: [{
-                        label: 'Total Payment Amount (₹)',
-                        data: monthlyData.map(d => d.total),
-                        backgroundColor: 'rgba(245, 158, 11, 0.2)',
-                        borderColor: 'rgb(245, 158, 11)',
-                        borderWidth: 3,
-                        pointBackgroundColor: 'rgb(245, 158, 11)',
-                        pointBorderColor: '#fff',
-                        pointHoverBackgroundColor: '#fff',
-                        pointHoverBorderColor: 'rgb(245, 158, 11)',
-                        pointRadius: 6,
-                        pointHoverRadius: 8,
-                        fill: true,
-                        tension: 0.3
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: function(value) {
-                                    if (value >= 1000000) {
-                                        return '₹' + (value / 1000000).toFixed(1) + 'M';
-                                    } else if (value >= 1000) {
-                                        return '₹' + (value / 1000).toFixed(1) + 'K';
-                                    }
-                                    return '₹' + value;
-                                }
-                            }
-                        }
-                    },
-                    plugins: {
-                        legend: { display: true, labels: { font: { size: 12, weight: 'bold' } } },
-                        tooltip: {
-                            callbacks: {
-                                label: function(context) {
-                                    return '₹' + context.parsed.y.toLocaleString('en-IN');
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        });
-    </script>
 </x-app-layout>

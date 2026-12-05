@@ -8,10 +8,10 @@
 
     <div class="py-12">
         <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
-            <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg p-6">
-                
+            <div class="bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 overflow-hidden shadow-sm sm:rounded-lg p-6">
+
                 @if ($errors->any())
-                    <div class="mb-4 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative">
+                    <div class="mb-4 bg-red-100 dark:bg-red-900/50 border border-red-400 dark:border-red-700 text-red-700 dark:text-red-200 px-4 py-3 rounded relative">
                         <ul>
                             @foreach ($errors->all() as $error)
                                 <li>{{ $error }}</li>
@@ -20,9 +20,16 @@
                     </div>
                 @endif
 
-                <form action="{{ route('bulk-upload.store') }}" method="POST" enctype="multipart/form-data" id="bulkUploadForm">
+                <div id="toast" class="hidden fixed top-4 right-4 bg-green-600 text-white px-4 py-2 rounded shadow-lg z-50"></div>
+
+@can('preview.view')
+<a class="button secondary" href="{{ route('upload-preview.show') }}">Preview a response file before upload ↗</a>
+@endcan
+
+@can('uploads.create')
+<form action="{{ route('bulk-upload.store') }}" method="POST" enctype="multipart/form-data" id="bulkUploadForm">
                     @csrf
-                    
+
                     <div class="mb-4">
                         <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2" for="bank_type">
                             Select Bank First
@@ -37,6 +44,9 @@
                         <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2" for="files">
                             Select Bulk Files
                         </label>
+                        <div id="dropZone" class="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center text-gray-500 dark:text-gray-400 mb-3 cursor-pointer">
+                            Drag & drop files here or click to select
+                        </div>
                         <input type="file" name="files[]" id="files" class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 dark:text-gray-300 leading-tight focus:outline-none focus:shadow-outline dark:bg-gray-700 dark:border-gray-600" required accept=".xlsx,.xls,.csv,.html,.htm" multiple>
                         <p class="text-sm text-gray-500 dark:text-gray-400 mt-2">ICICI accepts HTML type Excel, XLS, XLSX, CSV. SBI accepts TXT. You can select many files together.</p>
                         <p id="fileCountMessage" class="text-sm mt-2 text-gray-600 dark:text-gray-300"></p>
@@ -61,10 +71,13 @@
                         </button>
                     </div>
                 </form>
+@endcan
+
 
             </div>
         </div>
     </div>
+    @can('uploads.create')
     <script>
         const form = document.getElementById('bulkUploadForm');
         const bankType = document.getElementById('bank_type');
@@ -95,6 +108,7 @@
             const chunkCount = Math.ceil(count / chunkSize);
             fileCountMessage.textContent = `${count} file(s) selected. They will upload automatically in ${chunkCount} safe request(s), ${chunkSize} file(s) at a time.`;
             fileCountMessage.className = 'text-sm mt-2 text-green-700 dark:text-green-300';
+            showToast(`${count} file(s) selected`);
         }
 
         function setUploadProgress(done, total, label) {
@@ -201,5 +215,24 @@
             event.returnValue = '';
         });
         setFileAccept();
+        const dropZone = document.getElementById('dropZone');
+        if (dropZone) {
+            dropZone.addEventListener('click', () => files.click());
+            ['dragenter','dragover'].forEach(evt => dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.add('border-blue-500'); }));
+            ['dragleave','drop'].forEach(evt => dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.remove('border-blue-500'); }));
+            dropZone.addEventListener('drop', e => {
+                e.preventDefault();
+                files.files = e.dataTransfer.files;
+                updateFileCount();
+            });
+        }
+        function showToast(msg) {
+            const t = document.getElementById('toast');
+            if (!t) return;
+            t.textContent = msg;
+            t.classList.remove('hidden');
+            setTimeout(() => t.classList.add('hidden'), 3000);
+        }
     </script>
+    @endcan
 </x-app-layout>

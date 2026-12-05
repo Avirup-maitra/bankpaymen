@@ -21,27 +21,39 @@
                         <h3 class="text-lg font-medium mb-2">Statistics</h3>
                         <p><span class="font-bold">Status:</span> {{ $bankFile->status }}</p>
                         <p><span class="font-bold">Total Rows:</span> {{ $bankFile->total_rows }}</p>
-                        <p><span class="font-bold">Success:</span> <span class="text-green-600">{{ $bankFile->success_rows }}</span></p>
-                        <p><span class="font-bold">Rejected:</span> <span class="text-red-600">{{ $bankFile->rejected_rows }}</span></p>
+                        <p><span class="font-bold">Success:</span> <span class="text-green-600 dark:text-green-400">{{ $bankFile->success_rows }}</span></p>
+                        <p><span class="font-bold">Rejected:</span> <span class="text-red-600 dark:text-red-400">{{ $bankFile->rejected_rows }}</span></p>
                         <p><span class="font-bold">Total Amount:</span> {{ number_format($bankFile->total_amount, 2) }}</p>
                     </div>
                 </div>
                 <div class="p-6 border-t border-gray-200 dark:border-gray-700 flex gap-4">
                     @if($bankFile->rejected_rows > 0)
-                        <a href="{{ route('bank-files.download-rejects', $bankFile) }}" class="inline-flex items-center px-4 py-2 bg-red-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-red-500 focus:bg-red-700 active:bg-red-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition ease-in-out duration-150">
+
+@can('bank-files.download')
+<a href="{{ route('bank-files.download-rejects', $bankFile) }}" class="inline-flex items-center px-4 py-2 bg-red-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-red-500 focus:bg-red-700 active:bg-red-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition ease-in-out duration-150">
                             Download Rejects CSV
                         </a>
+@endcan
+
                     @endif
-                    
+
                     @if($bankFile->error_summary)
-                         <a href="{{ route('bank-files.download-error-summary', $bankFile) }}" class="inline-flex items-center px-4 py-2 bg-gray-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-gray-500 focus:bg-gray-700 transition ease-in-out duration-150">
+
+@can('bank-files.download')
+<a href="{{ route('bank-files.download-error-summary', $bankFile) }}" class="inline-flex items-center px-4 py-2 bg-gray-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-gray-500 focus:bg-gray-700 transition ease-in-out duration-150">
                             Download Error Log
                         </a>
+@endcan
+
                     @endif
-                    
-                     <a href="{{ route('transactions.index', ['file_id' => $bankFile->id]) }}" class="inline-flex items-center px-4 py-2 bg-indigo-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-indigo-500 focus:bg-indigo-700 transition ease-in-out duration-150">
+
+
+@can('transactions.view')
+<a href="{{ route('transactions.index', ['file_id' => $bankFile->id]) }}" class="inline-flex items-center px-4 py-2 bg-indigo-600 border border-transparent rounded-md font-semibold text-xs text-white uppercase tracking-widest hover:bg-indigo-500 focus:bg-indigo-700 transition ease-in-out duration-150">
                         View Transactions
                     </a>
+@endcan
+
                 </div>
             </div>
 

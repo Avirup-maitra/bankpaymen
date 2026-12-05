@@ -1,7 +1,5 @@
 <?php
-
 namespace App\Services;
-
 use App\Models\BankFile;
 use App\Models\BulkUploadSession;
 use App\Models\User;
@@ -13,104 +11,112 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Str;
-
-class BankFileService
-{
-    public function handleUpload(
-        UploadedFile $file,
-        ?User $user,
-        string $sourceType = 'MANUAL',
-        string $bankType = 'ICICI',
-        ?BulkUploadSession $bulkUploadSession = null,
-        bool $replaceExisting = false
-    ): BankFile {
-        $filename = $file->getClientOriginalName();
+class BankFileService {
+    public function handleUpload(UploadedFile $file, ?User $user, string $sourceType = 'MANUAL', string $bankType = 'ICICI', ?BulkUploadSession $bulkUploadSession = null, bool $replaceExisting = false): BankFile {
+        $filename = basename($file->getClientOriginalName());
         $hash = hash_file('sha256', $file->getRealPath());
+        $same = BankFile::where('file_hash', $hash)->first();
+        if ($same && $same->stored_path && Storage::exists($same->stored_path)) throw new \RuntimeException('Identical file already exists (ID '.$same->id.').');
+        $older = BankFile::where('bank_type',$bankType)->where('original_filename',$filename)->latest('id')->first();
+        $path = $file->storeAs('bank_uploads/'.date('Y/m'), Str::uuid().'.'.$file->getClientOriginalExtension());
+        if (!$path || !Storage::exists($path)) throw new \RuntimeException('Upload could not be stored.');
+        try {
+            return DB::transaction(function() use ($same,$older,$path,$filename,$sourceType,$bankType,$hash,$user,$bulkUploadSession) {
+                if ($same) {
+                    // Restore missing bytes without deleting payment history or changing ownership.
+                    $same->update(['stored_path'=>$path]);
+                    $result = $same;
+                } else {
+                    $result = BankFile::create(['original_filename'=>$filename,'stored_path'=>$path,'source_type'=>$sourceType,'bank_type'=>$bankType,'received_at'=>now(),'status'=>'RECEIVED','file_hash'=>$hash,'created_by'=>$user?->id,'bulk_upload_session_id'=>$bulkUploadSession?->id,'supersedes_id'=>$older?->id]);
+                }
+                \App\Models\AuditLog::create(['user_id'=>$user?->id,'action'=>$same ? 'bank_file_restored' : 'bank_file_uploaded','entity_type'=>'BankFile','entity_id'=>$result->id,'metadata'=>['supersedes_id'=>$older?->id],'ip_address'=>request()?->ip()]);
+                return $result;
+            });
+        } catch (\Throwable $e) { Storage::delete($path); throw $e; }
+    }
+    public function processFile(BankFile $bankFile) {
+        $lock=Cache::lock('bank_file_processing_'.$bankFile->id,3660);
+        if (!$lock->get()) return;
+        try {
+        $bankFile->refresh();
+        if (in_array($bankFile->status,['PROCESSED','PARTIAL','REJECTED']) && $bankFile->total_rows>0) return;
+        $bankFile->update(['status'=>'PROCESSING']);
+        try {
+            DB::transaction(function() use ($bankFile) {
+                $file = BankFile::whereKey($bankFile->id)->lockForUpdate()->firstOrFail();
+                if (in_array($file->status, ['PROCESSED','PARTIAL','REJECTED']) && $file->total_rows > 0) return;
+                if ($file->transactions()->withTrashed()->exists()) throw new \RuntimeException('Existing partial records require review; automatic retry will not overwrite history.');
+                $file->update(['status'=>'PROCESSING','error_summary'=>null]);
+                $this->repairStoredPath($file);
+                if (!$file->stored_path || !Storage::exists($file->stored_path)) throw new \RuntimeException('Stored source file is missing. Restore the original file before retrying.');
+                $this->updateProgressStage($file,'reading','Reading and validating bank response',15);
+                if ($file->bank_type === 'SBI') {
+                    (new \App\Imports\SBIBankFileImport($file))->import(Storage::path($file->stored_path));
+                } elseif (!(new FastIciciBankFileImport($file))->import(Storage::path($file->stored_path))) {
+                    $import = new BankFileImport($file);
+                    Excel::import($import, $file->stored_path);
+                    $import->finish();
+                }
+                $file->refresh();
+                if (!$file->total_rows) throw new \RuntimeException('No transaction rows found. Check the selected bank and file layout.');
+                // SQL totals reflect records that actually reached this transaction.
+                $ok = $file->transactions()->where('import_status','OK')->count();
+                $rejected = $file->errors()->distinct()->count('row_number');
+                $file->update(['success_rows'=>$ok,'rejected_rows'=>$rejected,'total_rows'=>$ok+$rejected,'total_amount'=>$file->transactions()->where('import_status','OK')->sum('amount'),'status'=>$rejected ? ($ok ? 'PARTIAL':'REJECTED') : 'PROCESSED','processed_at'=>now()]);
+                PaymentHistory::indexFile($file);
+                app(BrsResponseReferenceIndex::class)->pending(null, $file->id);
+            });
+        } catch (\Throwable $e) {
+            $bankFile->refresh();
+            $bankFile->update(['status'=>'FAILED','error_summary'=>$e->getMessage(),'processed_at'=>now()]);
+            $this->updateProgressStage($bankFile,'failed',$e->getMessage(),100);
+            throw $e;
+        }
+        $bankFile->refresh();
+        $this->updateProgressStage($bankFile,'completed','File processing completed',100);
+        if ($bankFile->created_by) {
+            app(JobModuleLinkService::class)->syncOwner((int) $bankFile->created_by);
+            if ($owner = User::find($bankFile->created_by)) {
+                try {
+                    app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class)->recomputePriorities($owner);
+                } catch (\Throwable $e) {
+                    \Log::warning('Priority refresh after bank import failed', ['file_id' => $bankFile->id, 'error' => $e->getMessage()]);
+                }
+                try {
+                    $owner->notify(new \App\Notifications\BankFileProcessed($bankFile));
+                } catch (\Throwable $e) {
+                    \Log::warning('Processing notification failed', ['file_id' => $bankFile->id]);
+                }
+            }
+        }
+        } finally { $lock->release(); }
+    }
+    private function repairStoredPath(BankFile $bankFile): void
+    {
+        $storedPath = $bankFile->stored_path;
 
-        $duplicateQuery = BankFile::where(function ($query) use ($bankType, $filename) {
-            $query->where('bank_type', $bankType)
-                ->where('original_filename', $filename);
-        })->orWhere('file_hash', $hash);
-
-        $duplicates = $duplicateQuery->get();
-
-        if ($duplicates->isNotEmpty() && ! $replaceExisting) {
-            $duplicate = $duplicates->first();
-            throw new \Exception("A file named {$duplicate->original_filename} or with the same contents has already been uploaded previously (File ID: {$duplicate->id}). Duplicate files are not allowed.");
+        if ($storedPath && $storedPath !== '0' && $storedPath !== 0) {
+            $fullPath = Storage::path($storedPath);
+            if (is_file($fullPath) && is_readable($fullPath)) {
+                return;
+            }
         }
 
-        $path = $file->storeAs(
-            'bank_uploads/' . date('Y/m'),
-            pathinfo($filename, PATHINFO_FILENAME) . '_' . date('YmdHis') . '_' . Str::random(8) . '.' . $file->getClientOriginalExtension()
-        );
+        if (empty($bankFile->file_hash)) {
+            return;
+        }
 
-        return DB::transaction(function () use ($duplicates, $filename, $path, $sourceType, $bankType, $hash, $user, $bulkUploadSession) {
-            foreach ($duplicates as $duplicate) {
-                if ($duplicate->stored_path) {
-                    Storage::delete($duplicate->stored_path);
-                }
-
-                $duplicate->delete();
+        $disk = Storage::disk('local');
+        foreach ($disk->allFiles('bank_uploads') as $relativePath) {
+            $absolutePath = $disk->path($relativePath);
+            if (!is_file($absolutePath) || !is_readable($absolutePath)) {
+                continue;
             }
 
-            return BankFile::create([
-                'original_filename' => $filename,
-                'stored_path' => $path,
-                'source_type' => $sourceType,
-                'bank_type' => $bankType,
-                'received_at' => now(),
-                'status' => 'RECEIVED',
-                'file_hash' => $hash,
-                'created_by' => $user ? $user->id : null,
-                'bulk_upload_session_id' => $bulkUploadSession?->id,
-            ]);
-        });
-    }
-
-    public function processFile(BankFile $bankFile)
-    {
-        try {
-            $this->updateProgressStage($bankFile, 'queued', 'File picked by queue worker', 5);
-            $bankFile->update(['status' => 'PROCESSING', 'processed_at' => now()]);
-            $this->updateProgressStage($bankFile, 'opening', 'Opening stored file', 10);
-
-            $path = Storage::path($bankFile->stored_path);
-
-            if (! is_file($path) || ! is_readable($path)) {
-                throw new \Exception("File not readable at path: {$path}. Run the queue worker as the web-server user that owns uploaded files.");
+            if (hash_file('sha256', $absolutePath) === $bankFile->file_hash) {
+                $bankFile->update(['stored_path' => $relativePath]);
+                return;
             }
-
-            if ($bankFile->bank_type === 'SBI') {
-                $this->updateProgressStage($bankFile, 'reading_sbi_txt', 'Reading SBI TXT file', 20);
-                $importer = new \App\Imports\SBIBankFileImport($bankFile);
-                $importer->import($path);
-            } else {
-                $this->updateProgressStage($bankFile, 'detecting_reader', 'Detecting fastest ICICI reader', 15);
-                $fastImporter = new FastIciciBankFileImport($bankFile);
-
-                if (! $fastImporter->import($path)) {
-                    $this->updateProgressStage($bankFile, 'excel_fallback', 'Using Excel package fallback reader', 20);
-                    Excel::import(new BankFileImport($bankFile), $bankFile->stored_path);
-                }
-            }
-
-            $this->updateProgressStage($bankFile, 'finalizing', 'Finalizing status and totals', 95);
-            $bankFile->refresh();
-
-            if ($bankFile->rejected_rows > 0) {
-                $bankFile->update(['status' => $bankFile->success_rows > 0 ? 'PARTIAL' : 'REJECTED']);
-            } else {
-                $bankFile->update(['status' => 'PROCESSED']);
-            }
-
-            $bankFile->refresh();
-            $this->updateProgressStage($bankFile, 'completed', 'File processing completed', 100);
-        } catch (\Exception $e) {
-            $bankFile->update([
-                'status' => 'REJECTED',
-                'error_summary' => $e->getMessage(),
-            ]);
-            $this->updateProgressStage($bankFile, 'failed', $e->getMessage(), 100);
         }
     }
 

@@ -22,3 +22,8 @@
 Homestead.json
 Homestead.yaml
 Thumbs.db
+/.local/
+/.env.*.local
+/dev/.env
+/database/*.sqlite*
+/sample files/

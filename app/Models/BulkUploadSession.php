@@ -37,7 +37,7 @@ class BulkUploadSession extends Model
         $fileIds = $files->pluck('id');
         $processed = (clone $files)->whereIn('status', ['PROCESSED', 'PARTIAL'])->count();
         $processing = (clone $files)->where('status', 'PROCESSING')->count();
-        $failed = (clone $files)->where('status', 'REJECTED')->count();
+        $failed = (clone $files)->whereIn('status', ['REJECTED','FAILED'])->count();
         $uploadFailed = (int) ($this->upload_failed_count ?? 0);
 
         $this->update([
@@ -48,7 +48,7 @@ class BulkUploadSession extends Model
             'total_rows_success' => (clone $files)->sum('success_rows'),
             'total_rows_rejected' => (clone $files)->sum('rejected_rows'),
             'total_amount_processed' => (clone $files)->sum('total_amount'),
-            'failed_file_ids' => (clone $files)->where('status', 'REJECTED')->pluck('id')->values()->all(),
+            'failed_file_ids' => (clone $files)->whereIn('status', ['REJECTED','FAILED'])->pluck('id')->values()->all(),
             'file_ids' => $fileIds->values()->all(),
             'status' => $this->statusFor($processed, $processing, $failed + $uploadFailed),
         ]);

@@ -1,0 +1,5 @@
+<x-app-layout><div class="payment-overview"><p class="eyebrow">PROCESSING HEALTH</p><h1>Files & queue</h1>@include('operations.messages')<div class="kpi-grid">@foreach($counts as $state=>$count)<div class="metric"><span>{{ $state }}</span><strong>{{ $count }}</strong></div>@endforeach</div><div class="notice">{{ $stalled }} file(s) waiting or processing for over one hour. @if($failedJobs!==null){{ $failedJobs }} failed queue job(s).@endif Failed file retries are available in the Exception Centre; investigate worker failures before retrying.</div><section class="report-panel"><div class="table-scroll"><table><thead><tr><th>File</th><th>Bank</th><th>Status</th><th>Received</th><th>Finished</th><th>Rows</th></tr></thead><tbody>@foreach($files as $file)<tr><td>
+@can('bank-files.view')
+<a href="{{ route('bank-files.show',$file) }}">{{ $file->original_filename }}</a>
+@endcan
+</td><td>{{ $file->bank_type }}</td><td>{{ $file->status }}</td><td>{{ $file->received_at }}</td><td>{{ $file->processed_at ?? '—' }}</td><td>{{ $file->total_rows }}</td></tr>@endforeach</tbody></table></div>{{ $files->links() }}</section></div></x-app-layout>

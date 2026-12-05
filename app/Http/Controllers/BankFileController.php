@@ -18,13 +18,13 @@ class BankFileController extends Controller
     {
         $query = BankFile::latest();
 
-        if (!auth()->user()->isAdmin()) {
+        if (!auth()->user()->canViewAllData()) {
             $query->where('created_by', auth()->id());
         }
 
         $files = $query->paginate(20);
         $bulkSessions = BulkUploadSession::with('user')
-            ->when(!auth()->user()->isAdmin(), fn ($query) => $query->where('user_id', auth()->id()))
+            ->when(!auth()->user()->canViewAllData(), fn ($query) => $query->where('user_id', auth()->id()))
             ->latest()
             ->take(10)
             ->get();
@@ -34,7 +34,7 @@ class BankFileController extends Controller
 
     public function show(BankFile $bankFile)
     {
-        if (!auth()->user()->isAdmin() && $bankFile->created_by !== auth()->id()) {
+        if (!auth()->user()->canViewAllData() && $bankFile->created_by !== auth()->id()) {
             abort(403);
         }
         return view('bank-files.show', compact('bankFile'));
@@ -155,6 +155,9 @@ class BankFileController extends Controller
                     false
                 );
 
+                if ($bankFile->bulk_upload_session_id !== $bulkSession->id) {
+                    throw new \RuntimeException('Original source restored for existing file #'.$bankFile->id.'. History and original upload session were preserved; no new import was queued.');
+                }
                 $uploadedCount++;
                 $fileIds[] = $bankFile->id;
             } catch (\Exception $e) {
@@ -235,7 +238,7 @@ class BankFileController extends Controller
             return redirect()->route('bank-files.index')->with('error', 'Bulk upload session not found');
         }
 
-        if (!auth()->user()->isAdmin() && $session->user_id !== auth()->id()) {
+        if (!auth()->user()->canViewAllData() && $session->user_id !== auth()->id()) {
             abort(403);
         }
 
@@ -266,7 +269,7 @@ class BankFileController extends Controller
             return response()->json(['error' => 'Session not found'], 404);
         }
 
-        if (!auth()->user()->isAdmin() && $session->user_id !== auth()->id()) {
+        if (!auth()->user()->canViewAllData() && $session->user_id !== auth()->id()) {
             abort(403);
         }
 
@@ -275,7 +278,7 @@ class BankFileController extends Controller
 
         $fileProgresses = $session->files()
             ->select('id', 'original_filename', 'bank_type', 'status', 'total_rows', 'success_rows', 'rejected_rows', 'total_amount', 'error_summary', 'updated_at')
-            ->orderByRaw("FIELD(status, 'PROCESSING', 'RECEIVED', 'REJECTED', 'PARTIAL', 'PROCESSED')")
+            ->orderByRaw("CASE status WHEN 'PROCESSING' THEN 1 WHEN 'RECEIVED' THEN 2 WHEN 'FAILED' THEN 3 WHEN 'REJECTED' THEN 3 WHEN 'PARTIAL' THEN 4 WHEN 'PROCESSED' THEN 5 ELSE 0 END")
             ->orderByDesc('id')
             ->get()
             ->map(function (BankFile $file) {
@@ -373,7 +376,7 @@ class BankFileController extends Controller
             'RECEIVED' => 'queued',
             'PROCESSING' => 'processing',
             'PROCESSED', 'PARTIAL' => 'completed',
-            'REJECTED' => 'failed_or_rejected',
+            'FAILED', 'REJECTED' => 'failed_or_rejected',
             default => strtolower($status),
         };
     }
@@ -385,14 +388,14 @@ class BankFileController extends Controller
             'PROCESSING' => 'Processing file',
             'PROCESSED' => 'File completed successfully',
             'PARTIAL' => 'File completed with rejected rows',
-            'REJECTED' => 'File rejected or all rows rejected',
+            'FAILED', 'REJECTED' => 'File rejected or all rows rejected',
             default => $status,
         };
     }
 
     public function downloadRejects(BankFile $bankFile)
     {
-        if (!auth()->user()->isAdmin() && $bankFile->created_by !== auth()->id()) {
+        if (!auth()->user()->canViewAllData() && $bankFile->created_by !== auth()->id()) {
             abort(403);
         }
 
@@ -408,7 +411,7 @@ class BankFileController extends Controller
 
         $callback = function () use ($bankFile) {
             $handle = fopen('php://output', 'w');
-            fputcsv($handle, [
+            \App\Support\SafeCsv::write($handle, [
                 'File Name', 'Excel Row', 'Reject Reason', 'Transaction type', 'Amount', 'Debit Account no',
                 'IFSC', 'Beneficiary Account No', 'Beneficiary Name', 'Remarks for Client', 'Remarks for Beneficiary',
                 'Transaction_id', 'Transaction_Date', 'Invoice_id', 'Invoice_id and Date', 'token_id', 'Email_id',
@@ -420,7 +423,7 @@ class BankFileController extends Controller
                 ->where('import_status', 'REJECTED')
                 ->chunk(1000, function ($rows) use ($handle, $bankFile) {
                     foreach ($rows as $row) {
-                        fputcsv($handle, [
+                        \App\Support\SafeCsv::write($handle, [
                             $bankFile->original_filename,
                             $row->row_number,
                             $row->reject_reason,
@@ -462,7 +465,7 @@ class BankFileController extends Controller
 
     public function downloadErrorSummary(BankFile $bankFile)
     {
-        if (!auth()->user()->isAdmin() && $bankFile->created_by !== auth()->id()) {
+        if (!auth()->user()->canViewAllData() && $bankFile->created_by !== auth()->id()) {
             abort(403);
         }
 
@@ -472,20 +475,68 @@ class BankFileController extends Controller
         ]);
     }
 
-    private function validateFileExtensions(Request $request, string $bankType): void
+private function validateFileExtensions(Request $request, string $bankType): void
     {
+        // Primary validation: Extension check (strict)
+        $allowedExtensions = [
+            'ICICI' => ['xlsx', 'xls', 'csv', 'html', 'htm'],
+            'SBI' => ['txt'],
+        ];
+
+        // Secondary validation: MIME type check (lenient - multiple possible types per extension)
+        $allowedMimeTypes = [
+            'ICICI' => [
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx
+                'application/vnd.ms-excel',                                           // .xls
+                'application/x-ms-excel',                                             // .xls (alternative)
+                'application/zip',                                                    // .xlsx (sometimes detected as zip)
+                'application/octet-stream',                                           // fallback for binary files
+                'text/csv',                                                           // .csv
+                'text/html',                                                          // .html
+                'text/htm',                                                           // .htm
+                'text/plain',                                                         // .xls (ICICI files often detected as plain text)
+                'application/vnd.ms-office',                                          // legacy office
+            ],
+            'SBI' => [
+                'text/plain',                                                         // .txt
+                'text/csv',                                                           // sometimes .txt detected as csv
+                'application/octet-stream',                                           // fallback
+                'text/tab-separated-values',                                          // TSV variant
+            ],
+        ];
+
+        $maxFileSize = 50 * 1024 * 1024; // 50MB max per file
+
         foreach ($request->file('files', []) as $file) {
             $extension = strtolower($file->getClientOriginalExtension());
+            $mimeType = $file->getMimeType();
 
-            if ($bankType === 'ICICI' && !in_array($extension, ['xlsx', 'xls', 'csv', 'html', 'htm'], true)) {
+            // Validate extension (STRICT - this is the primary security check)
+            if (!in_array($extension, $allowedExtensions[$bankType], true)) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'files' => 'For ICICI files, all files must be xlsx, xls, csv, html, or htm. Invalid file: ' . $file->getClientOriginalName(),
+                    'files' => 'For ' . $bankType . ' files, all files must be ' . implode(', ', $allowedExtensions[$bankType]) . '. Invalid file: ' . $file->getClientOriginalName(),
                 ]);
             }
 
-            if ($bankType === 'SBI' && $extension !== 'txt') {
+            // Validate MIME type (LENIENT - only block obviously wrong types)
+            // Extension is already validated above, so MIME type is secondary
+            if (!in_array($mimeType, $allowedMimeTypes[$bankType], true)) {
+                // Log the MIME type mismatch but don't block - extension is valid
+                \Log::warning('MIME type mismatch for file: ' . $file->getClientOriginalName() .
+                    ' Extension: ' . $extension . ' Detected MIME: ' . $mimeType);
+            }
+
+            // Validate file size (max 50MB)
+            if ($file->getSize() > $maxFileSize) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'files' => 'For SBI files, all files must be txt. Invalid file: ' . $file->getClientOriginalName(),
+                    'files' => 'File size exceeds the maximum limit of 50MB. Invalid file: ' . $file->getClientOriginalName(),
+                ]);
+            }
+
+            // Validate file is not empty
+            if ($file->getSize() === 0) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'files' => 'File is empty. Invalid file: ' . $file->getClientOriginalName(),
                 ]);
             }
         }

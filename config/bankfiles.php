@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'icici_automatic_brs' => env('ICICI_AUTOMATIC_BRS', true),
     /*
     |--------------------------------------------------------------------------
     | Bank File Paths Configuration
@@ -18,7 +19,33 @@ return [
         'processed' => env('BANK_AUTO_PROCESSED_PATH', 'app/bank_files/auto/processed'),
         'rejected' => env('BANK_AUTO_REJECTED_PATH', 'app/bank_files/auto/rejected'),
     ],
+    'statements' => [
+        'icici_inbox' => env('STATEMENTS_ICICI_INBOX_PATH', 'app/bank_statements/icici/inbox'),
+        'sbi_inbox' => env('STATEMENTS_SBI_INBOX_PATH', 'app/bank_statements/sbi/inbox'),
+        'processed' => env('STATEMENTS_PROCESSED_PATH', 'app/bank_statements/processed'),
+        'rejected' => env('STATEMENTS_REJECTED_PATH', 'app/bank_statements/rejected'),
+        'date_tolerance' => (int) env('STATEMENTS_AUTO_DATE_TOLERANCE', 3),
+    ],
+    'erp_brs' => [
+        'mapping_inbox' => env('ERP_BRS_MAPPING_INBOX_PATH', 'app/erp_brs/mapping/inbox'),
+        'cashbook_inbox' => env('ERP_BRS_CASHBOOK_INBOX_PATH', 'app/erp_brs/cashbook/inbox'),
+        'processed' => env('ERP_BRS_PROCESSED_PATH', 'app/erp_brs/processed'),
+        'rejected' => env('ERP_BRS_REJECTED_PATH', 'app/erp_brs/rejected'),
+        'default_side' => env('ERP_BRS_DEFAULT_SIDE', 'debit'),
+        'outbox' => env('ERP_BRS_OUTBOX_PATH', 'app/exports/outbox/brs'),
+    ],
     'export_outbox' => env('EXPORT_OUTBOX_PATH', 'app/exports/outbox'),
+    'cash_flow' => [
+        'inbox' => env('CASH_FLOW_INBOX_PATH', 'app/cash_flow/inbox'),
+        'processed' => env('CASH_FLOW_PROCESSED_PATH', 'app/cash_flow/processed'),
+        'rejected' => env('CASH_FLOW_REJECTED_PATH', 'app/cash_flow/rejected'),
+        'owner_email' => env('CASH_FLOW_OWNER_EMAIL'),
+    ],
+    'oracle_sync' => [
+        'endpoint' => env('ORACLE_CASH_FLOW_ENDPOINT'),
+        'token' => env('ORACLE_CASH_FLOW_TOKEN'),
+        'lookback_days' => (int) env('ORACLE_SYNC_LOOKBACK_DAYS', 3),
+    ],
 
     /*
     |--------------------------------------------------------------------------

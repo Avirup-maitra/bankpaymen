@@ -12,9 +12,13 @@
                     <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Bulk Upload Monitor</h3>
                     <p class="text-sm text-gray-600 dark:text-gray-400">Live processing status for uploaded SBI and ICICI file batches.</p>
                 </div>
-                <a href="{{ route('bulk-upload.create') }}" class="inline-flex justify-center items-center px-4 py-2 bg-blue-600 border border-transparent rounded-md font-semibold text-sm text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2">
+
+@can('uploads.view')
+<a href="{{ route('bulk-upload.create') }}" class="inline-flex justify-center items-center px-4 py-2 bg-blue-600 border border-transparent rounded-md font-semibold text-sm text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2">
                     Upload Files
                 </a>
+@endcan
+
             </div>
 
             @if($selectedSession)
@@ -55,7 +59,7 @@
                         <div class="mb-6">
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-sm font-semibold text-gray-700 dark:text-gray-300">Overall Progress</span>
-                                <span id="overallPercentage" class="text-sm font-semibold text-blue-600">0%</span>
+                                <span id="overallPercentage" class="text-sm font-semibold text-blue-600 dark:text-blue-400">0%</span>
                             </div>
                             <div class="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-3 overflow-hidden">
                                 <div id="overallProgressBar" class="bg-blue-600 h-3 rounded-full transition-all duration-300" style="width: 0%"></div>
@@ -69,8 +73,8 @@
                                     <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                                         <thead class="bg-gray-50 dark:bg-gray-700">
                                             <tr>
-                                                <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Reason</th>
-                                                <th class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase">Count</th>
+                                                <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase">Reason</th>
+                                                <th class="px-4 py-2 text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase">Count</th>
                                             </tr>
                                         </thead>
                                         <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
@@ -150,7 +154,7 @@
                                         <td class="px-4 py-2 text-sm">{{ $session->bank_type }}</td>
                                         <td class="px-4 py-2 text-sm">{{ $session->status }}</td>
                                         <td class="px-4 py-2 text-sm">{{ $session->files_processed + $session->files_failed }}/{{ $session->total_files_uploaded }}</td>
-                                        <td class="px-4 py-2 text-sm"><span class="text-green-600">{{ $session->total_rows_success }}</span> / <span class="text-red-600">{{ $session->total_rows_rejected }}</span></td>
+                                        <td class="px-4 py-2 text-sm"><span class="text-green-600 dark:text-green-400">{{ $session->total_rows_success }}</span> / <span class="text-red-600 dark:text-red-400">{{ $session->total_rows_rejected }}</span></td>
                                         <td class="px-4 py-2 text-sm"><a class="text-indigo-600 dark:text-indigo-400 hover:underline" href="{{ route('bulk-upload.index', ['session_id' => $session->session_id]) }}">Monitor</a></td>
                                     </tr>
                                 @empty

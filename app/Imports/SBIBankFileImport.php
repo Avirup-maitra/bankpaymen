@@ -59,7 +59,7 @@ class SBIBankFileImport
             $this->processRowForBatch($data, $lineNumber);
 
             // Flush batch when size reached
-            if (count($this->transactionsBatch) >= self::BATCH_SIZE) {
+            if (count($this->transactionsBatch) + count($this->errorsBatch) >= self::BATCH_SIZE) {
                 $this->flushBatch();
             }
         }
@@ -92,14 +92,16 @@ class SBIBankFileImport
                 return;
             }
 
-            $amount = floatval(preg_replace('/[^0-9.]/', '', $data[4] ?? 0));
+            $amount = \App\Support\Money::parse($data[4] ?? '') ?? '0.00';
 
-            // Validation
+            $debitAccount = ltrim(trim($data[5] ?? ''), "'_");
             $rejectReason = null;
-            if ($amount <= 0) {
+            if (\App\Services\BankStatementParser::paise($amount) <= 0) {
                 $rejectReason = 'Amount is empty or <= 0';
-            } elseif (empty(trim($data[5] ?? ''))) {
+            } elseif ($debitAccount === '') {
                 $rejectReason = 'Debit Account No missing';
+            } elseif (! preg_match('/^[0-9]{5,30}$/D', $debitAccount)) {
+                $rejectReason = 'Debit account must contain full digits as text, including leading zeros; scientific notation is not accepted.';
             } elseif (empty(trim($data[12] ?? ''))) {
                 $rejectReason = 'Transaction Date missing';
             }
@@ -165,20 +167,25 @@ class SBIBankFileImport
                     'created_at' => now(),
                     'updated_at' => now(),
                 ];
-                return;
+            } else {
+                $this->fileSummary['success_rows']++;
+                $this->fileSummary['total_amount'] += $amount;
             }
 
-            $this->fileSummary['success_rows']++;
-            $this->fileSummary['total_amount'] += $amount;
+            $bankStatus = trim($data[18] ?? '');
+            $utrRemarks = trim($data[20] ?? '');
+            $bankRejectReason = preg_match('/reject|fail|return/i', $bankStatus)
+                ? ($utrRemarks !== '' ? $utrRemarks : $bankStatus)
+                : null;
 
             $this->transactionsBatch[] = [
                 'bank_file_id' => $this->bankFile->id,
                 'row_number' => $lineNumber,
-                'import_status' => 'OK',
-                'reject_reason' => null,
+                'import_status' => $rejectReason ? 'REJECTED' : 'OK',
+                'reject_reason' => $rejectReason ?: $bankRejectReason,
                 'transaction_type' => trim($data[3] ?? ''),
                 'amount' => $amount,
-                'debit_account_no' => trim($data[5] ?? ''),
+                'debit_account_no' => $debitAccount,
                 'ifsc' => trim($data[6] ?? ''),
                 'beneficiary_account_no' => trim($data[7] ?? ''),
                 'beneficiary_name' => trim($data[8] ?? ''),
@@ -191,8 +198,9 @@ class SBIBankFileImport
                 'email_id' => trim($data[15] ?? ''),
                 'phone' => trim($data[16] ?? ''),
                 'liquidation_date' => $liquidationDate,
-                'bank_status' => trim($data[18] ?? ''),
+                'bank_status' => $bankStatus,
                 'payment_ref_no' => trim($data[19] ?? ''),
+                'utr_bank_remarks' => $utrRemarks !== '' ? $utrRemarks : null,
                 'maker_id' => trim($data[1] ?? ''),
                 'payload_json' => json_encode($payload),
                 'created_at' => now(),
@@ -237,6 +245,7 @@ class SBIBankFileImport
             });
         } catch (\Exception $e) {
             Log::error('Batch insert failed for SBI file ' . $this->bankFile->id . ': ' . $e->getMessage());
+            throw $e;
         }
 
         // Update progress
@@ -259,7 +268,7 @@ class SBIBankFileImport
                     'status' => $this->fileSummary['success_rows'] > 0 ? 'PROCESSED' : 'REJECTED',
                 ]);
             } catch (\Exception $e) {
-                Log::error('Failed to update SBI bank file summary: ' . $e->getMessage());
+                throw $e;
             }
         }
     }

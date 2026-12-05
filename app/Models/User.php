@@ -3,14 +3,18 @@
 namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
+use App\Constants\Role;
+use App\Support\AccessRights;
+use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
-use App\Constants\Role;
 
 class User extends Authenticatable
 {
-    /** @use HasFactory<\Database\Factories\UserFactory> */
+    protected $attributes = ['is_active' => true, 'role' => 'VIEWER'];
+
+    /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
 
     /**
@@ -47,19 +51,47 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
+            'permission_overrides' => 'array',
         ];
+    }
+
+    public function hasAccess(string $right): bool
+    {
+        if (! $this->is_active || ! in_array($right, AccessRights::keys(), true)) {
+            return false;
+        }
+        if ($right === 'users.permissions' && $this->role !== 'ADMIN') {
+            return false;
+        }
+        $overrides = $this->permission_overrides ?? [];
+        $allowed = array_key_exists($right, $overrides) ? $overrides[$right] === true : in_array($right, AccessRights::defaults($this->role), true);
+        if (! $allowed) {
+            return false;
+        }
+        foreach (AccessRights::dependencies($right) as $parent) {
+            if (! $this->hasAccess($parent)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public function canViewAllData(): bool
+    {
+        return $this->hasAccess('data.all');
     }
 
     public const BULK_UPLOAD_SUPERADMIN_EMAIL = 'avirup.maitra@bridgeroof.co.in';
 
     public function isAdmin(): bool
     {
-        return $this->role === Role::ADMIN || $this->isBulkUploadSuperAdmin();
+        return $this->is_active && $this->role === Role::ADMIN;
     }
 
     public function isBulkUploadSuperAdmin(): bool
     {
-        return strcasecmp($this->email, self::BULK_UPLOAD_SUPERADMIN_EMAIL) === 0;
+        return $this->isAdmin();
     }
 
     public function isUploader(): bool

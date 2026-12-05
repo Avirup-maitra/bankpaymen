@@ -1,0 +1,392 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\BankStatement;
+use App\Models\BankTransaction;
+use Illuminate\Support\Collection;
+
+/**
+ * Links ERP Cash Book entries (by Invoice ID, Check/Batch transaction_id, Date, Amount,
+ * and Supplier Name) to H2H ICICI/SBI Bank Response records (BankTransaction), exposing
+ * the Bank UTR/CMS references needed for automatic 3-way BRS matching against the statement.
+ */
+class DirectBrsPaymentBridge
+{
+    public function build(BankStatement $statement, Collection $entries, int $tolerance, ?Collection $stmtLines = null): array
+    {
+        $wanted = [];
+        foreach ($entries as $entry) {
+            foreach ([$entry->invoice_num, $entry->reference] as $value) {
+                $clean = trim((string) $value);
+                if ($clean !== '') {
+                    $wanted[$clean] = true;
+                }
+            }
+        }
+        $bounceRefs = [];
+        if ($stmtLines) {
+            foreach ($stmtLines as $sl) {
+                if (StatementTaxonomy::classify($sl->narration, $sl->direction)['key'] === 'payment_bounce') {
+                    foreach ($sl->references ?? [] as $ref) {
+                        $val = trim((string) ($ref['value'] ?? ''));
+                        if ($val !== '') {
+                            $wanted[$val] = true;
+                            $bounceRefs[] = $val;
+                        }
+                    }
+                }
+            }
+        }
+        $accountNumbers = $this->accountNumbersForQuery($statement);
+        if (! $accountNumbers) {
+            return ['entries' => [], 'failed_by_ref' => [], 'corroborations' => [], 'response_records' => 0, 'linked_erp_rows' => 0];
+        }
+        app(BrsResponseReferenceIndex::class)->pending($statement->account_number);
+        $history = [];
+        // Run per-column indexed queries (debit_account_no, col) so production MySQL uses B-tree range scans across large H2H archives.
+        foreach (['invoice_id', 'transaction_id', 'instrument_no', 'payment_ref_no', 'customer_ref_no'] as $col) {
+            foreach (array_chunk(array_keys($wanted), 250) as $keys) {
+                BankTransaction::whereIn('debit_account_no', $accountNumbers)
+                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereIn($col, $keys)
+                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                    ->chunkById(500, function ($rows) use (&$history, $statement) {
+                        foreach ($rows as $payment) {
+                            $identity = $payment->payment_identity ?: PaymentHistory::identity($payment, $statement->bank_type) ?: 'row:'.$payment->id;
+                            if (! isset($history[$identity]) || $history[$identity]->id < $payment->id) {
+                                $history[$identity] = $payment;
+                            }
+                        }
+                    });
+            }
+        }
+        if ($bounceRefs) {
+            foreach (array_chunk(array_unique($bounceRefs), 50) as $bKeys) {
+                BankTransaction::whereIn('debit_account_no', $accountNumbers)
+                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereIn('id', \Illuminate\Support\Facades\DB::table('bank_transaction_references')
+                        ->select('bank_transaction_id')->where('account_number', $statement->account_number)
+                        ->whereIn('reference_key', array_merge(
+                            array_map(fn ($v) => 'UTR:'.$v, $bKeys),
+                            array_map(fn ($v) => 'CMS:'.$v, $bKeys))))
+                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                    ->chunkById(200, function ($rows) use (&$history, $statement) {
+                        foreach ($rows as $payment) {
+                            $identity = $payment->payment_identity ?: PaymentHistory::identity($payment, $statement->bank_type) ?: 'row:'.$payment->id;
+                            if (! isset($history[$identity]) || $history[$identity]->id < $payment->id) {
+                                $history[$identity] = $payment;
+                            }
+                        }
+                    });
+            }
+        }
+        // A later correction/rejection may change invoice/check fields. Fetch it by payment identity
+        // before filtering by date or success, so an older successful response cannot survive it.
+        $identities = array_values(array_filter(array_map(fn ($p) => $p->payment_identity, $history)));
+        foreach (array_chunk(array_unique($identities), 500) as $keys) {
+            BankTransaction::whereIn('debit_account_no', $accountNumbers)->whereIn('payment_identity', $keys)
+                ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                    ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                ->chunkById(500, function ($rows) use (&$history) {
+                    foreach ($rows as $payment) {
+                        if ($payment->id > $history[$payment->payment_identity]->id) {
+                            $history[$payment->payment_identity] = $payment;
+                        }
+                    }
+                });
+        }
+
+        $byInvoice = $byCheck = $failedByRef = [];
+        foreach ($history as $payment) {
+            if ($payment->invoice_id) {
+                $byInvoice[$this->key($payment->invoice_id)][$payment->id] = $payment;
+            }
+            foreach (['transaction_id', 'instrument_no', 'payment_ref_no', 'customer_ref_no'] as $field) {
+                if ($payment->$field) {
+                    $byCheck[$this->key($payment->$field)][$payment->id] = $payment;
+                }
+            }
+            if ($payment->outcome !== 'paid') {
+                foreach (StatementReferences::paymentLookups($payment) as $refKey => $meta) {
+                    if (str_starts_with($refKey, 'REF:') || str_starts_with($refKey, 'CMS_PAD:')) {
+                        continue;
+                    }
+                    $failedByRef[$refKey][$payment->id] = [
+                        'payment_id' => $payment->id,
+                        'invoice_id' => $payment->invoice_id,
+                        'beneficiary_name' => $payment->beneficiary_name,
+                        'outcome' => $payment->outcome,
+                        'amount' => $payment->amount,
+                        'date' => ($payment->liquidation_date ?? $payment->transaction_date)?->toDateString(),
+                    ];
+                }
+            }
+        }
+
+        $result = $unpaidEntries = [];
+        foreach ($entries as $entry) {
+            if ($entry->bank_direction !== 'DR') {
+                continue;
+            }
+            $invoiceKey = $this->key($entry->invoice_num);
+            $checkKey = $this->key($entry->reference);
+            $invBucket = $invoiceKey !== '' ? ($byInvoice[$invoiceKey] ?? []) : [];
+            $chkBucket = $checkKey !== '' ? ($byCheck[$checkKey] ?? []) : [];
+            // Allow realistic multi-employee/vendor batches up to 500 rows; never let large batch size block an exact invoice match.
+            $usableInv = ($invoiceKey !== '' && count($invBucket) <= 50) ? $invBucket : [];
+            $usableChk = ($checkKey !== '' && count($chkBucket) <= 500) ? $chkBucket : [];
+            $candidates = $usableInv + $usableChk;
+            if (! $candidates) {
+                continue;
+            }
+
+            $eligibleExactInv = [];
+            $eligibleCheckBen = [];
+            $unpaidConflict = false;
+
+            foreach ($candidates as $payment) {
+                $date = $payment->liquidation_date ?? $payment->transaction_date;
+                if ($payment->amount !== $entry->amount || ! $date || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > $tolerance) {
+                    continue;
+                }
+                $invMatches = $invoiceKey !== '' && $payment->invoice_id && $this->key($payment->invoice_id) === $invoiceKey;
+                $benVerified = $this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num);
+
+                if ($payment->outcome !== 'paid') {
+                    if ($invMatches || ($checkKey !== '' && $benVerified)) {
+                        $unpaidConflict = true;
+                        $unpaidEntries[$entry->id][] = ['payment_id' => $payment->id, 'invoice_id' => $payment->invoice_id,
+                            'outcome' => $payment->outcome, 'amount' => $payment->amount, 'date' => $date->toDateString(),
+                            'link' => $invMatches ? 'invoice_id' : 'check_and_beneficiary'];
+                    }
+                    continue;
+                }
+
+                $typed = [];
+                foreach (StatementReferences::paymentLookups($payment) as $key => $metadata) {
+                    if (! str_starts_with($key, 'REF:') && ! str_starts_with($key, 'CMS_PAD:') && $metadata['type'] !== 'untyped') {
+                        $typed['TYPED:'.$key] = $metadata;
+                    } elseif (str_starts_with($key, 'REF:')) {
+                        $typed['RAW:'.substr($key, 4)] = $metadata;
+                    } elseif (str_starts_with($key, 'CMS_PAD:')) {
+                        $typed['PAD:'.substr($key, 8)] = $metadata;
+                    }
+                }
+                if (! $typed) {
+                    continue;
+                }
+
+                $payload = [
+                    'payment_id' => $payment->id,
+                    'bank_file_id' => $payment->bank_file_id,
+                    'source_row' => $payment->row_number,
+                    'erp_reference' => $entry->reference,
+                    'transaction_id' => $payment->transaction_id,
+                    'instrument_no' => $payment->instrument_no,
+                    'amount' => $payment->amount,
+                    'outcome' => $payment->outcome,
+                    'invoice_id' => $payment->invoice_id,
+                    'beneficiary_name' => $payment->beneficiary_name,
+                    'date' => $date->toDateString(),
+                    'keys' => $typed,
+                    'invoice_verified' => $invMatches,
+                    'beneficiary_verified' => $benVerified,
+                    'link' => $invMatches ? 'invoice_id' : ($benVerified ? 'check_and_beneficiary' : 'check_reference'),
+                ];
+
+                if ($invMatches) {
+                    $eligibleExactInv[$payment->id] = $payload;
+                } elseif ($checkKey !== '' && ($payment->invoice_id === null || $payment->invoice_id === '' || $benVerified)) {
+                    // Only bridge across differing voucher vs invoice IDs when supplier name also agrees (or response lacks invoice_id)
+                    if ($benVerified) {
+                        $eligibleCheckBen[$payment->id] = $payload;
+                    }
+                }
+            }
+
+            if ($unpaidConflict) {
+                continue;
+            }
+            if (count($eligibleExactInv) === 1) {
+                $result[$entry->id] = reset($eligibleExactInv);
+            } elseif (count($eligibleExactInv) === 0 && count($eligibleCheckBen) === 1) {
+                $result[$entry->id] = reset($eligibleCheckBen);
+            }
+        }
+
+        // Secondary H2H corroboration for voucher/GL references (e.g. 60878...) that omit H2H tx_id/invoice_id:
+        // stays strictly in 'corroborations' (review-only), never used for automatic matching.
+        $corroborations = [];
+        $unlinkedDr = $entries->filter(fn ($e) => $e->bank_direction === 'DR' && ! isset($result[$e->id]));
+        $neededAmounts = $unlinkedDr->pluck('amount')->unique()->values()->all();
+        if ($neededAmounts) {
+            $corrWindow = max($tolerance, 7);
+            $byAmt = [];
+            foreach (array_chunk($neededAmounts, 250) as $amtChunk) {
+                BankTransaction::whereIn('debit_account_no', $accountNumbers)
+                    ->whereIn('amount', $amtChunk)
+                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                    ->chunkById(500, function ($rows) use (&$byAmt) {
+                        foreach ($rows as $payment) {
+                            $idKey = $payment->payment_identity ?: 'row:'.$payment->id;
+                            $byAmt[$payment->amount][$idKey] = $payment;
+                        }
+                    });
+            }
+            $corrIdentities = [];
+            foreach ($byAmt as $rows) {
+                foreach ($rows as $payment) {
+                    if ($payment->payment_identity) {
+                        $corrIdentities[$payment->payment_identity] = $payment;
+                    }
+                }
+            }
+            foreach (array_chunk(array_keys($corrIdentities), 500) as $idKeys) {
+                BankTransaction::whereIn('debit_account_no', $accountNumbers)
+                    ->whereIn('payment_identity', $idKeys)
+                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                    ->chunkById(500, function ($rows) use (&$byAmt, &$corrIdentities) {
+                        foreach ($rows as $latest) {
+                            $prev = $corrIdentities[$latest->payment_identity] ?? null;
+                            if ($prev && $latest->id > $prev->id) {
+                                unset($byAmt[$prev->amount][$latest->payment_identity]);
+                                $corrIdentities[$latest->payment_identity] = $latest;
+                                $byAmt[$latest->amount][$latest->payment_identity] = $latest;
+                            }
+                        }
+                    });
+            }
+            foreach ($unlinkedDr as $entry) {
+                $pool = array_values($byAmt[$entry->amount] ?? []);
+                if (! $pool || count($pool) > 500) {
+                    continue;
+                }
+                $matches = [];
+                $unpaidCorroboration = false;
+                foreach ($pool as $payment) {
+                    $date = $payment->liquidation_date ?? $payment->transaction_date;
+                    if (! $date || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > $corrWindow) {
+                        continue;
+                    }
+                    if ($this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num)) {
+                        if ($payment->outcome !== 'paid') {
+                            $unpaidCorroboration = true;
+                            if (IciciReconciliationRules::party((string) $entry->vendor_name) === IciciReconciliationRules::party((string) $payment->beneficiary_name)) {
+                                $unpaidEntries[$entry->id][] = ['payment_id' => $payment->id, 'invoice_id' => $payment->invoice_id,
+                                    'outcome' => $payment->outcome, 'amount' => $payment->amount, 'date' => $date->toDateString(),
+                                    'link' => 'amount_date_exact_beneficiary'];
+                            }
+                            continue;
+                        }
+                        $matches[$payment->id] = [
+                            'payment_id' => $payment->id,
+                            'invoice_id' => $payment->invoice_id,
+                            'beneficiary_name' => $payment->beneficiary_name,
+                            'date' => $date->toDateString(),
+                            'keys' => [],
+                            'invoice_verified' => false,
+                            'beneficiary_verified' => true,
+                            'link' => 'amount_date_beneficiary',
+                        ];
+                    }
+                }
+                if (! $unpaidCorroboration && count($matches) === 1) {
+                    $corroborations[$entry->id] = reset($matches);
+                }
+            }
+        }
+
+        return [
+            'entries' => $result,
+            'corroborations' => $corroborations,
+            'failed_by_ref' => $failedByRef,
+            'unpaid_entries' => $unpaidEntries,
+            'response_records' => count($history),
+            'linked_erp_rows' => count($result),
+            'corroborated_erp_rows' => count($corroborations),
+        ];
+    }
+
+    private function beneficiaryMatches(string $erpVendor, string $h2hBeneficiary, string $erpInvoice = ''): bool
+    {
+        $cleanA = preg_replace('/^\d{4,8}\s*-\s*/', '', strtoupper($erpVendor));
+        $cleanB = strtoupper($h2hBeneficiary);
+        if (str_starts_with(strtoupper(trim($erpInvoice)), 'BALMER/') && str_contains($cleanB, 'BALMER LAWRIE')) {
+            return true;
+        }
+        $a = preg_replace('/[^A-Z0-9\s]/', ' ', $cleanA);
+        $b = preg_replace('/[^A-Z0-9\s]/', ' ', $cleanB);
+        if (trim($a) === '' || trim($b) === '') {
+            return false;
+        }
+        $normA = str_replace(' ', '', $a);
+        $normB = str_replace(' ', '', $b);
+        if (preg_match('/^\d{4,8}[-\s]+(.+)$/', strtoupper($a), $empMatch)) {
+            $empRest = strtoupper(trim($empMatch[1]));
+            $empTokens = preg_split('/[^A-Z]+/', $empRest, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            if (count($empTokens) >= 2) {
+                $first = $empTokens[0];
+                $last = end($empTokens);
+                $middle = count($empTokens) > 2 ? implode('', array_slice($empTokens, 1, -1)) : '';
+                $empNorms = array_unique(array_filter([
+                    $first.$middle.$last,
+                    $first.$last,
+                    $first.str_replace(['KUMAR', 'CHANDRA'], ['KR', 'CH'], $middle).$last,
+                    $first.str_replace(['KR', 'CH'], ['KUMAR', 'CHANDRA'], $middle).$last,
+                ]));
+                $bClean = strtoupper(preg_replace('/[^A-Z]/', '', $b));
+                if (strlen($bClean) >= 6 && in_array($bClean, $empNorms, true)) {
+                    return true;
+                }
+            }
+        }
+        if (strlen($normA) >= 8 && str_contains($normB, $normA)) {
+            return true;
+        }
+        if ($normA === $normB || (strlen($normA) >= 6 && str_contains($normB, $normA)) || (strlen($normB) >= 6 && str_contains($normA, $normB))) {
+            return true;
+        }
+        $ignore = ['LIMITED', 'PRIVATE', 'INDIA', 'COMPANY', 'CORP', 'PVT', 'LTD', 'THE', 'CMD', 'SRI', 'SHRI', 'MRS'];
+        $tokensA = array_values(array_filter(preg_split('/\s+/', trim($a)) ?: [], fn ($t) => strlen($t) >= 3 && ! in_array($t, $ignore, true) && ! ctype_digit($t)));
+        $tokensB = array_values(array_filter(preg_split('/\s+/', trim($b)) ?: [], fn ($t) => strlen($t) >= 3 && ! in_array($t, $ignore, true) && ! ctype_digit($t)));
+        if (count($tokensA) >= 2 && strlen($tokensA[0]) >= 4 && str_contains($normB, $tokensA[0])) {
+            $lastA = $tokensA[count($tokensA) - 1];
+            $prefixA = strlen($lastA) >= 5 ? substr($lastA, 0, 4) : $lastA;
+            if (strlen($prefixA) >= 3 && str_contains($normB, $prefixA)) {
+                return true;
+            }
+        }
+        if (count($tokensA) >= 2 && DirectBrsReconciliationService::phoneticTokensMatch($tokensA, $normB)) {
+            return true;
+        }
+        foreach ($tokensA as $token) {
+            if (strlen($token) >= 4 && in_array($token, $tokensB, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function accountNumbersForQuery(BankStatement $statement): array
+    {
+        $acct = trim((string) $statement->account_number);
+        if ($acct === '') {
+            return [];
+        }
+        return preg_match('/^[0-9]{5,30}$/D', $acct) ? [$acct] : [];
+    }
+
+    private function key(?string $value): string
+    {
+        return strtoupper(trim((string) $value));
+    }
+}

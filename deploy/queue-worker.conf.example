@@ -1,0 +1,16 @@
+; Linux Supervisor example. Replace paths, user and PHP binary for your server.
+; Use a shared cache/queue across workers and releases. Do not point at dev/artisan.php.
+[program:payment-worker]
+command=/usr/bin/php /var/www/pay_transaction/artisan queue:work --sleep=3 --tries=3 --timeout=3600 --max-time=3600
+directory=/var/www/pay_transaction
+user=www-data
+numprocs=1
+autostart=true
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stopwaitsecs=3660
+redirect_stderr=true
+stdout_logfile=/var/log/payment-worker.log
+stdout_logfile_maxbytes=20MB
+stdout_logfile_backups=5

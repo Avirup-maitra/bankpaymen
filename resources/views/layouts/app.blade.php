@@ -21,24 +21,28 @@
 
         <title>{{ config('app.name', 'Laravel') }}</title>
 
-        <!-- Fonts -->
-        <link rel="preconnect" href="https://fonts.bunny.net">
-        <link href="https://fonts.bunny.net/css?family=figtree:400,500,600&display=swap" rel="stylesheet" />
-
-        <!-- Scripts -->
-        <script src="https://cdn.tailwindcss.com"></script>
         <script>
-            tailwind.config = {
-                darkMode: 'class',
+            if (localStorage.getItem('darkMode') === 'true' || (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+                document.documentElement.classList.add('dark');
             }
         </script>
-        <script src="//unpkg.com/alpinejs" defer></script>
-        <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+        <link rel="stylesheet" href="{{ asset('css/payment-dashboard.css') }}?v={{ filemtime(public_path('css/payment-dashboard.css')) }}">
+        <style>
+            button, a { transition: all .2s ease; }
+            .bg-white, .dark\:bg-gray-800 { box-shadow: 0 4px 14px rgba(0,0,0,.06); }
+        </style>
+        @stack('styles')
     </head>
-    <body class="font-sans antialiased">
-        <div class="min-h-screen bg-gray-100 dark:bg-gray-900">
+    <body class="font-sans antialiased text-gray-900 dark:text-gray-100">
+        <div class="min-h-screen bg-gradient-to-br from-slate-50 to-indigo-50 dark:from-gray-900 dark:to-gray-950"
+             x-data="{ collapsed: localStorage.getItem('sidebarCollapsed') === 'true', mobileNavOpen: false }"
+             @keydown.escape.window="mobileNavOpen = false">
             @include('layouts.navigation')
 
+            <div class="workspace-shell" :class="{'sidebar-collapsed':collapsed}">
+            @include('layouts.sidebar')
+            <div class="workspace-content">
             <!-- Page Heading -->
             @isset($header)
                 <header class="bg-white dark:bg-gray-800 shadow">
@@ -52,6 +56,7 @@
             <main>
                 {{ $slot }}
             </main>
+            </div></div>
         </div>
     </body>
 </html>

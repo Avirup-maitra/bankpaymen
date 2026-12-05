@@ -1,111 +1,21 @@
-<x-app-layout>
-    <x-slot name="header">
-        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-            {{ __('User Management') }}
-        </h2>
-    </x-slot>
-
-    <div class="py-12">
-        <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
-            
-            @if(session('success'))
-                <div class="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded relative mb-4">
-                    {{ session('success') }}
-                </div>
-            @endif
-             @if(session('error'))
-                <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-4">
-                    {{ session('error') }}
-                </div>
-            @endif
-
-            <!-- Create User Form -->
-            <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg mb-6 p-6">
-                <h3 class="text-lg font-medium mb-4 text-gray-900 dark:text-gray-100">Create New User</h3>
-                <form action="{{ route('admin.users.store') }}" method="POST" class="grid grid-cols-1 md:grid-cols-4 gap-4">
-                    @csrf
-                    <div>
-                        <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2">Name</label>
-                        <input type="text" name="name" required class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 dark:text-gray-300">
-                    </div>
-                    <div>
-                        <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2">Email</label>
-                        <input type="email" name="email" required class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 dark:text-gray-300">
-                    </div>
-                    <div>
-                        <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2">Password</label>
-                        <input type="password" name="password" required class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 dark:text-gray-300">
-                    </div>
-                    <div>
-                        <label class="block text-gray-700 dark:text-gray-300 text-sm font-bold mb-2">Role</label>
-                        <select name="role" class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 dark:text-gray-300">
-                            @foreach($roles as $role)
-                                <option value="{{ $role }}">{{ $role }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="md:col-span-4 text-right">
-                        <button type="submit" class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded">
-                            Create User
-                        </button>
-                    </div>
-                </form>
-            </div>
-
-            <!-- Users List -->
-            <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-sm sm:rounded-lg">
-                <div class="overflow-x-auto">
-                    <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                        <thead>
-                            <tr>
-                                <th class="px-6 py-3 text-left">Name</th>
-                                <th class="px-6 py-3 text-left">Email</th>
-                                <th class="px-6 py-3 text-left">Role</th>
-                                <th class="px-6 py-3 text-left">Active</th>
-                                <th class="px-6 py-3 text-left">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
-                            @foreach($users as $user)
-                            <tr>
-                                <form action="{{ route('admin.users.update', $user) }}" method="POST">
-                                    @csrf
-                                    @method('PUT')
-                                    <td class="px-6 py-4">{{ $user->name }}</td>
-                                    <td class="px-6 py-4">{{ $user->email }}</td>
-                                    <td class="px-6 py-4">
-                                        <select name="role" class="border rounded px-2 py-1 dark:bg-gray-700 dark:text-gray-300">
-                                            @foreach($roles as $role)
-                                                <option value="{{ $role }}" {{ $user->role === $role ? 'selected' : '' }}>{{ $role }}</option>
-                                            @endforeach
-                                        </select>
-                                    </td>
-                                    <td class="px-6 py-4">
-                                        <input type="checkbox" name="is_active" value="1" {{ $user->is_active ? 'checked' : '' }}>
-                                    </td>
-                                    <td class="px-6 py-4">
-                                        <button type="submit" class="text-blue-600 hover:text-blue-900 mr-2">Update</button>
-                                        
-                                        @if($user->id !== auth()->id())
-                                             <!-- Use a separate form for delete to avoid method conflict if needed, or just link to destroy route with method delete -->
-                                        @endif
-                                    </td>
-                                </form>
-                                <td class="px-6 py-4">
-                                     @if($user->id !== auth()->id())
-                                        <form action="{{ route('admin.users.destroy', $user) }}" method="POST" onsubmit="return confirm('Are you sure?');">
-                                            @csrf
-                                            @method('DELETE')
-                                            <button type="submit" class="text-red-600 hover:text-red-900">Delete</button>
-                                        </form>
-                                     @endif
-                                </td>
-                            </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
-</x-app-layout>
+<x-app-layout><div class="payment-overview reconciliation-workspace">
+<div class="overview-heading"><div><p class="eyebrow">ACCESS ADMINISTRATION</p><h1>Users & access rights</h1><p class="muted">Roles provide defaults. Individual overrides control menus and actions on the next request.</p></div></div>
+@include('operations.messages')
+<div class="notice">Denying a menu also disables its actions. Global exports require all-users data access. Rights administration requires the ADMIN role. Profile and sign-out remain available to every active user.</div>
+@can('users.create')<details class="report-panel"><summary>Create user</summary><form method="POST" action="{{ route('admin.users.store') }}">@csrf<div class="transaction-filter-grid"><label>Name<input name="name" required maxlength="255"></label><label>Email<input type="email" name="email" required maxlength="255"></label><label>Initial password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label><label>Role preset<select name="role">@foreach($roles as $role)<option @selected($role==='VIEWER')>{{ $role }}</option>@endforeach</select></label></div><button class="button primary">Create user</button></form></details>@endcan
+@foreach($users as $user)
+<section class="report-panel"><div class="panel-heading"><div><h2>{{ $user->name }}</h2><p class="muted">{{ $user->email }} · {{ $user->role }} · {{ $user->is_active ? 'Active' : 'Inactive' }} · {{ count($user->permission_overrides ?? []) }} overrides</p></div><span class="status-badge">{{ $user->canViewAllData() ? 'All users’ payment data' : 'Own payment data' }}</span></div>
+@can('users.update')<details><summary>Account settings</summary><form method="POST" action="{{ route('admin.users.update',$user) }}">@csrf @method('PUT')<div class="transaction-filter-grid"><label>Role preset<select name="role">@foreach($roles as $role)<option @selected($user->role===$role)>{{ $role }}</option>@endforeach</select></label><label>Reset password (optional)<input type="password" name="password" minlength="8" autocomplete="new-password"></label><label>Account status<select name="is_active"><option value="1" @selected($user->is_active)>Active</option><option value="0" @selected(!$user->is_active)>Inactive</option></select></label></div><button class="button secondary">Save account settings</button></form></details>@endcan
+<details class="rights-editor"><summary>Access rights · menus and actions</summary><p class="muted">Effective access below includes parent menu requirements, account status and role restrictions. A menu must be allowed before its actions become available. Data access does not automatically grant any menu.</p>
+@if(auth()->user()->hasAccess('users.permissions') && $user->id!==auth()->id())<form method="POST" action="{{ route('admin.users.permissions',$user) }}">@csrf @method('PUT')@endif
+@foreach($permissionGroups as $group=>$permissions)<fieldset class="rights-group"><legend>{{ $group }}</legend><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Permission</th><th>Role default</th><th>User setting</th><th>Effective access</th></tr></thead><tbody>@foreach($permissions as $key=>$label)<tr><td>{{ $label }}</td><td>{{ in_array($key,\App\Support\AccessRights::defaults($user->role),true)?'Allow':'Deny' }}</td><td>
+@php($override=($user->permission_overrides??[])[$key]??null)
+<select aria-label="{{ $user->name }}: {{ $label }}" name="rights[{{ $key }}]" @disabled(!auth()->user()->hasAccess('users.permissions') || $user->id===auth()->id())><option value="inherit" @selected($override===null)>Use role default</option><option value="allow" @selected($override===true)>Allow</option><option value="deny" @selected($override===false)>Deny</option></select></td><td><span class="status-badge {{ $user->hasAccess($key)?'status-paid':'status-rejected' }}">{{ $user->hasAccess($key)?'Allowed':'Denied' }}</span></td></tr>@endforeach</tbody></table></div></fieldset>@endforeach
+@if(auth()->user()->hasAccess('users.permissions') && $user->id!==auth()->id())<label>Reason for access change<textarea name="reason" required maxlength="1000"></textarea></label><button class="button primary">Save access rights</button></form>@else<p class="muted">{{ $user->id===auth()->id()?'Your own rights are read-only to prevent lockout and self-escalation.':'You do not have permission to change access rights.' }}</p>@endif
+</details>
+@can('users.delete')@if($user->id!==auth()->id())<details class="row-actions"><summary>Delete user</summary><form action="{{ route('admin.users.destroy',$user) }}" method="POST" onsubmit="return confirm('Delete this user and their associated records? Consider deactivating instead.');">@csrf @method('DELETE')<button class="button secondary">Delete user</button></form></details>@endif
+@endcan
+</section>
+@endforeach
+{{ $users->links() }}
+</div></x-app-layout>

@@ -26,7 +26,7 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
         'total_rows' => 0,
         'total_amount' => 0,
     ];
-    protected int $currentRow = 4;
+    protected int $currentRow = 3;
     protected bool $reachedEnd = false;
     protected const BATCH_SIZE = 1000;
     protected ?string $progressCacheKey = null;
@@ -102,7 +102,9 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
         $importStatus = 'OK';
 
         // Validation Rules
-        if ($amount <= 0) {
+        if (preg_match('/\d[.]?\d*[Ee][+-]?\d+/', (string) ($row['debit_account_no'] ?? ''))) {
+            $rejectReason = 'Debit account is in scientific notation; supply the full account as text including leading zeros.';
+        } elseif ($amount <= 0) {
             $rejectReason = 'Amount is empty or <= 0';
         } elseif (empty($paymentRef)) {
             $rejectReason = 'Payment Ref No missing';
@@ -199,7 +201,7 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
             });
         } catch (\Exception $e) {
             \Log::error('Batch insert failed for bank file ' . $this->bankFile->id . ': ' . $e->getMessage());
-            // Continue processing other batches
+            throw $e;
         }
 
         // Update progress in cache
@@ -238,32 +240,13 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
         }
     }
 
-    public function __destruct()
-    {
-        // Final flush on object destruction
+    public function finish(): void {
         $this->flushBatch();
-        
-        // Update bank file summary once at the end
-        if ($this->fileSummary['total_rows'] > 0) {
-            try {
-                $this->bankFile->update([
-                    'success_rows' => $this->fileSummary['success_rows'],
-                    'rejected_rows' => $this->fileSummary['rejected_rows'],
-                    'total_rows' => $this->fileSummary['total_rows'],
-                    'total_amount' => $this->fileSummary['total_amount'],
-                ]);
-            } catch (\Exception $e) {
-                \Log::error('Failed to update bank file summary: ' . $e->getMessage());
-            }
-        }
+        $this->bankFile->update($this->fileSummary);
     }
 
-    private function cleanAmount($val)
-    {
-        if (is_null($val)) return 0;
-        // Remove commas, spaces
-        $val = str_replace([',', ' '], '', $val);
-        return (float) $val;
+    private function cleanAmount($value): string {
+        return \App\Support\Money::parse($value) ?? '0.00';
     }
 
     private function parseDate($val)

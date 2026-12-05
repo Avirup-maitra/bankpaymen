@@ -47,6 +47,7 @@ class ProfileController extends Controller
         ]);
 
         $user = $request->user();
+        abort_if($user->role === 'ADMIN', 403, 'An administrator cannot delete their own account. Ask another authorized administrator.');
 
         Auth::logout();
 

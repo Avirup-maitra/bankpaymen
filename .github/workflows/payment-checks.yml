@@ -1,0 +1,39 @@
+name: Payment operations checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        database: [sqlite, mysql]
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: testing-only
+          MYSQL_DATABASE: payments_test
+        ports: [3306:3306]
+        options: --health-cmd="mysqladmin ping -ptesting-only" --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql, pdo_sqlite, mbstring, zip, gd, dom, xml, bcmath
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist --no-scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm audit --audit-level=high
+      - run: composer audit --locked --no-dev
+      - run: php vendor/phpunit/phpunit/phpunit
+        env:
+          PAYMENTS_TEST_MYSQL: ${{ matrix.database == 'mysql' && '1' || '0' }}
+          PAYMENTS_TEST_PASSWORD: testing-only
+      - run: node --check resources/js/payment-dashboard.js && node --check resources/js/job-cash-flow.js && node --check resources/js/job-cash-flow-workspace.js && node --check resources/js/ceo-dashboard.js && node --check public/js/transaction-tools.js

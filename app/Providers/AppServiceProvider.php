@@ -2,10 +2,10 @@
 
 namespace App\Providers;
 
-use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Facades\Gate;
 use App\Models\User;
-use App\Constants\Role;
+use App\Support\AccessRights;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -22,32 +22,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        Gate::define('upload-bank-file', function (User $user) {
-            return $user->isBulkUploadSuperAdmin();
-        });
-
-        Gate::define('bulk-upload-bank-files', function (User $user) {
-            return $user->isBulkUploadSuperAdmin();
-        });
-
-        Gate::define('manage-users', function (User $user) {
-            return $user->isBulkUploadSuperAdmin();
-        });
-
-        Gate::define('config-system', function (User $user) {
-            return $user->isBulkUploadSuperAdmin();
-        });
-
-        Gate::define('delete-transactions', function (User $user) {
-            return $user->isBulkUploadSuperAdmin();
-        });
-
-        Gate::define('reprocess-file', function (User $user) {
-            return $user->role === Role::ADMIN;
-        });
-        
-        Gate::define('view-dashboard', function (User $user) {
-             return in_array($user->role, [Role::ADMIN, Role::UPLOADER, Role::VIEWER]);
-        });
+        foreach (AccessRights::keys() as $right) {
+            Gate::define($right, fn (User $user) => $user->hasAccess($right));
+        }
+        foreach (['upload-bank-file' => 'uploads.create', 'bulk-upload-bank-files' => 'uploads.view', 'manage-users' => 'users.view', 'config-system' => 'config.view', 'delete-transactions' => 'transactions.delete', 'reprocess-file' => 'bank-files.retry', 'view-dashboard' => 'dashboard.view'] as $alias => $right) {
+            Gate::define($alias, fn (User $user) => $user->hasAccess($right));
+        }
+        Gate::define('operate-payments', fn (User $user) => collect(['exceptions.update', 'reconciliation.mapping', 'reconciliation.import', 'reconciliation.run', 'reconciliation.review'])->contains(fn ($right) => $user->hasAccess($right)));
     }
 }

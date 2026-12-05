@@ -1,0 +1,197 @@
+.cash-flow-workspace{--cf-teal:#177c76;--cf-indigo:#5266b1;--cf-amber:#b67927;--cf-purple:#8960ac;--cf-rust:#c2515a}
+.cf-intro,.cf-chart-grid,.cf-rp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.cf-rp-grid{margin-bottom:20px}
+.cf-upload{display:grid;gap:16px;margin-top:24px}.cf-upload input{display:block;width:100%;margin-top:8px}.cf-upload button{justify-self:start}
+.cf-actions,.cf-inline{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.cf-inline select{max-width:320px}
+.cf-source{font-size:12px;color:#68788b;margin:-10px 0 22px;overflow-wrap:anywhere}
+.cf-period{display:flex;justify-content:space-between;align-items:center;gap:24px}.cf-period>div{max-width:540px}
+.cf-date-filter{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}.cf-date-filter label,.cf-entry-filters label{display:grid;gap:5px;font-size:12px;color:#526176}.cf-date-filter input{min-width:145px}
+.cf-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+.cf-metric{min-width:0;border-top:3px solid var(--cf-indigo);padding:20px}.cf-metric strong{font-size:clamp(18px,1.55vw,24px);line-height:1.4;letter-spacing:-.025em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cf-metric span{font-size:13px}.cf-metric small{margin-top:6px}.cf-collections{border-top-color:var(--cf-teal)}.cf-expense{border-top-color:var(--cf-amber)}.cf-adjustments{border-top-color:var(--cf-purple)}
+.cf-context{display:flex;flex-wrap:wrap;gap:12px 24px;padding:12px 0;font-size:12px;color:#526176}.cf-context b{color:#172d48}.cf-basis{font-size:12px;max-width:1100px;margin:8px 0 24px;line-height:1.7}
+.cf-chart-panel{min-width:0;margin-bottom:0!important}.cf-chart-panel h2{font-size:17px}.cf-chart-panel .muted{font-size:12px;min-height:36px}.cf-chart{position:relative;height:300px;min-width:0;overflow:hidden}.cf-chart canvas{max-width:100%;max-height:100%}
+.cf-chart-grid{margin-bottom:20px}.cf-source-note{background:#f8fafc;border-left:3px solid #d9a34c;padding:12px 16px;margin:12px 0;font-size:13px}.cf-source-note details{font-size:12px;margin-top:6px}.cf-source-note p{overflow-wrap:anywhere;max-width:900px}
+.cf-entry-filters{display:grid;grid-template-columns:minmax(180px,2fr) repeat(4,minmax(100px,1fr)) auto;gap:12px;align-items:end;margin:20px 0}
+.cf-entry-filters input,.cf-entry-filters select{width:100%;min-width:0}.cf-entry-table{min-width:1150px}.cf-entry-table td:nth-child(2){max-width:220px;overflow-wrap:anywhere}.cf-entry-table td:nth-child(3){max-width:260px}
+.cf-month-table{min-width:1100px}.cash-flow-workspace td.amount{white-space:nowrap;font-variant-numeric:tabular-nums}.cf-period-note{color:#95651c!important}
+
+/* Search bar & live job reflection */
+.cf-search-bar-panel{margin-bottom:20px;position:relative;z-index:25}
+.cf-search-compact{padding:16px 20px}
+.cf-search-header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+.cf-search-header h2{margin:0;font-size:18px}
+.cf-search-form{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.cf-search-input-wrap{position:relative;flex:1;min-width:260px}
+.cf-search-input-wrap input{width:100%;display:block;margin:0;padding:11px 14px;border:1px solid var(--line);border-radius:8px;font-size:14px;background:var(--surface);color:var(--ink)}
+.cf-search-dropdown{position:absolute;top:calc(100% + 6px);left:0;right:0;max-height:360px;overflow-y:auto;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 16px 36px rgba(15,23,42,.14);z-index:40}
+.cf-search-item{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink)}
+.cf-search-item:last-child{border-bottom:none}
+.cf-search-item:hover,.cf-search-item.is-active{background:rgba(23,124,118,.08)}
+.cf-search-item-main{min-width:0;display:grid;gap:3px}
+.cf-search-item-main strong{font-size:13px;overflow-wrap:anywhere}
+.cf-search-item-main small{font-size:11px;color:var(--muted)}
+.cf-search-item-metrics{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;justify-content:flex-end}
+.cf-search-item-metrics b{color:var(--ink);font-weight:700}
+.cf-search-empty{padding:14px;font-size:13px;color:var(--muted)}
+
+/* Spotlight & portfolio */
+.cf-spotlight-header{margin-bottom:20px;border-left:4px solid var(--cf-teal)}
+.cf-spotlight-dates{margin-top:14px}
+.cf-portfolio-summary{margin-bottom:20px}
+.cf-kpis-portfolio{margin-bottom:0}
+
+/* Receiving & Payables cards */
+.cf-rp-card{margin-bottom:0!important;display:flex;flex-direction:column;gap:16px}
+.cf-rp-receiving{border-top:3px solid var(--cf-teal)}
+.cf-rp-payables{border-top:3px solid var(--cf-amber)}
+.cf-rp-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0}
+.cf-rp-stats>div{background:rgba(148,163,184,.08);border-radius:8px;padding:12px;display:grid;gap:4px;min-width:0}
+.cf-rp-stats dt{font-size:11px;color:var(--muted);font-weight:600}
+.cf-rp-stats dd{margin:0;font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cf-rp-stats small{font-size:11px;color:var(--muted);line-height:1.4}
+.cf-rp-sublists{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;border-top:1px solid var(--line);padding-top:14px}
+.cf-rp-sublists h3{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.cf-rp-list{list-style:none;margin:0;padding:0;display:grid;gap:7px;font-size:12px}
+.cf-rp-list li{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.cf-rp-list span{overflow-wrap:anywhere;min-width:0}
+.cf-rp-list small{color:var(--muted)}
+.cf-rp-list strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.cf-settlement-chips{display:flex;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:14px}
+.cf-chip{font-size:11px;padding:5px 10px;border-radius:999px;background:#eef2f7;color:#334155}
+.cf-chip-ok{background:#e0f2eb;color:#176456}
+.cf-chip-warn{background:#fff1d5;color:#8b6112}
+.cf-chip-info{background:#e5ecfb;color:#394c93}
+
+/* Job cards */
+.cf-job-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-bottom:20px}
+.cf-job-heading{margin-bottom:20px}.cf-job-heading input{min-width:0;max-width:260px}
+.cf-job-card{display:flex;flex-direction:column;min-width:0;margin-bottom:0!important}.cf-job-card h2{font-size:20px;overflow-wrap:anywhere;margin:12px 0 5px}
+.cf-job-card-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.cf-job-card-heading .eyebrow{margin:0}
+.cf-job-balance{display:grid;gap:6px;margin:14px 0}.cf-job-balance span{color:#607286;font-size:12px}.cf-job-balance strong{font-size:clamp(20px,1.8vw,26px);overflow-wrap:anywhere;font-variant-numeric:tabular-nums;color:#1c537a}
+.cf-job-rp-mini{display:grid;gap:10px;padding:12px;border-radius:8px;background:rgba(148,163,184,.08);margin-bottom:14px}
+.cf-job-rp-mini>div{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center}
+.cf-job-rp-mini span{font-size:11px;color:var(--muted)}
+.cf-job-rp-mini strong{font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+.cf-job-rp-mini small{grid-column:1/-1;justify-self:start;font-size:10px;margin-top:2px}
+.cf-job-dates{display:grid;gap:11px;margin:0 0 22px;font-size:12px}.cf-job-dates div{display:grid;gap:3px}.cf-job-dates dt{color:#607286}.cf-job-dates dd{margin:0;font-weight:600}
+.cf-job-card .cf-actions{margin-top:auto}.cf-job-empty{grid-column:1/-1}.cf-job-live{display:flex;gap:10px 25px;justify-content:space-between;flex-wrap:wrap;color:#355972;font-size:13px}
+.cf-job-live-note{font-size:12px;margin:7px 0 20px}.cf-job-upload summary{font-size:15px;font-weight:600;cursor:pointer}.cf-job-upload>p{margin-top:14px}.cf-job-upload .cf-upload{max-width:580px}
+.cf-update-notice[hidden]{display:none!important}
+
+/* Dark mode */
+.dark .cf-source-note{background:#172a3c}.dark .cf-context,.dark .cf-date-filter label,.dark .cf-entry-filters label{color:#b0bfd2}.dark .cf-context b{color:#edf3fc}.dark .cf-source{color:#a2b1c4}
+.dark .cf-job-balance strong{color:#86c7eb}.dark .cf-job-balance span,.dark .cf-job-dates dt{color:#b0bfd2}.dark .cf-job-live{color:#bed4e8}
+.dark .cf-rp-stats>div,.dark .cf-job-rp-mini{background:rgba(148,163,184,.12)}
+.dark .cf-chip{background:#243447;color:#d6e2f0}.dark .cf-chip-ok{background:#18453c;color:#9de2cf}.dark .cf-chip-warn{background:#473517;color:#f6d591}.dark .cf-chip-info{background:#233159;color:#b8c8fa}
+.dark .cf-period-note{color:#f3c46b!important}
+.dark .cf-search-dropdown{background:#132030;border-color:#3a4f6b;box-shadow:0 16px 36px rgba(0,0,0,.48)}
+.dark .cf-search-item:hover,.dark .cf-search-item.is-active{background:rgba(95,211,199,.14)}
+.dark .cf-exec-form-wrap summary{color:#e5edf7}
+
+/* Executive Management Brief */
+.cf-exec-panel{border-top:3px solid var(--cf-indigo);display:grid;gap:18px}
+.cf-exec-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.cf-exec-card{background:rgba(148,163,184,.08);border-radius:8px;padding:14px;display:grid;gap:6px;align-content:start;min-width:0}
+.cf-exec-card span{font-size:11px;color:var(--muted);font-weight:600}
+.cf-exec-card strong{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cf-exec-card small{font-size:11px;color:var(--muted);line-height:1.45}
+.cf-pos{color:#177c76}.cf-neg{color:#b93844}
+.cf-exec-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.cf-exec-chart-box h3{font-size:13px;font-weight:700;margin:0 0 10px;color:var(--ink)}
+.cf-chart-sm{height:240px}
+.cf-exec-form-wrap{border-top:1px solid var(--line);padding-top:12px}
+.cf-exec-form-wrap summary{font-size:13px;font-weight:700;color:var(--ink);cursor:pointer}
+.cf-exec-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:14px;align-items:end}
+.cf-exec-form label{display:grid;gap:5px;font-size:12px;color:var(--muted);font-weight:600;margin:0!important}
+.cf-exec-form input,.cf-exec-form textarea{width:100%;min-width:0}
+.cf-exec-notes{grid-column:span 3}
+.cf-exec-submit{display:flex;justify-content:flex-end}
+.dark .cf-exec-card{background:rgba(148,163,184,.12)}
+.dark .cf-pos{color:#5fd3c7}.dark .cf-neg{color:#f58f98}
+
+/* Plain-language Job Waterfall, CEO Command View & Cross-Module Link Panel */
+.cf-exec-kpis-6{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cf-waterfall-strip{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid var(--line)}
+.cf-wf-step{display:grid;gap:2px;min-width:140px;flex:1}
+.cf-wf-step span{font-size:11px;color:var(--muted);font-weight:600}
+.cf-wf-step strong{font-size:15px;font-variant-numeric:tabular-nums}
+.cf-wf-arrow{font-size:16px;font-weight:700;color:var(--muted)}
+.cf-chart-wide{grid-column:1/-1}
+.cf-ceo-panel,.cf-xm-panel{border-top:3px solid var(--cf-teal);display:grid;gap:18px;margin-bottom:20px}
+.cf-ceo-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.cf-xm-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.cf-ceo-tables{display:grid;gap:18px}
+.cf-ceo-block h3{font-size:14px;font-weight:700;margin:0 0 8px;color:var(--ink)}
+.cf-ceo-table,.cf-xm-table{min-width:920px}
+.cf-ceo-watchlist-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.cf-watch-list{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.cf-watch-list li{padding:11px 13px;border-radius:8px;background:rgba(148,163,184,.08);display:grid;gap:4px;border:1px solid var(--line)}
+.cf-watch-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.cf-watch-list small{font-size:12px;color:var(--muted);line-height:1.45}
+.dark .cf-waterfall-strip,.dark .cf-watch-list li{background:rgba(148,163,184,.12);border-color:#2b3b52}
+.dark .cf-ceo-block h3{color:#e6eef8}
+
+/* Dedicated CEO Executive Workspace */
+.ceo-workspace .ceo-search-head{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.ceo-workspace .ceo-search-head h2{margin:0;font-size:18px}
+.ceo-kpi-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+.ceo-precision-bar{margin-bottom:20px;font-size:13px}
+.ceo-filter-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ceo-sbu-filter{margin:0 0 14px}
+.ceo-verdict-banner{border-left:4px solid var(--cf-teal);margin-bottom:20px}
+.ceo-tone-rejected{border-left-color:var(--cf-rust)}
+.ceo-tone-review{border-left-color:var(--cf-amber)}
+.ceo-tone-matched{border-left-color:#1e9a6c}
+.ceo-waterfall{margin-bottom:20px}
+.ceo-job-kpis{margin-bottom:20px}
+.ceo-ledger-scroll{max-height:420px;overflow:auto}
+@media print{.workspace-topbar,.workspace-sidebar,.ceo-search-panel,.cf-actions,.ceo-filter-bar,.cf-date-filter{display:none!important}.ceo-workspace{padding:0!important}}
+
+@media(max-width:1200px){.cf-job-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.cf-rp-stats,.cf-exec-kpis-6{grid-template-columns:1fr}.cf-exec-kpis,.cf-exec-form,.cf-ceo-kpis,.cf-xm-kpis,.ceo-kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.cf-exec-notes{grid-column:span 2}}
+@media(max-width:1150px){.cf-period{display:block}.cf-date-filter{margin-top:16px}.cf-entry-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.cf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){.cf-rp-grid,.cf-exec-charts,.cf-ceo-watchlist-grid,.cf-exec-grid{grid-template-columns:1fr}.cf-chart-panel .muted{min-height:0}}
+@media(max-width:750px){.cf-intro,.cf-chart-grid,.cf-job-grid,.cf-exec-kpis,.cf-exec-form,.cf-ceo-kpis,.cf-xm-kpis,.ceo-kpi-strip,.cf-sbu-form{grid-template-columns:1fr}.cf-exec-notes{grid-column:auto}.cf-chart{height:clamp(220px,55vw,290px)}.cf-entry-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.cf-inline{width:100%}.cf-inline select{min-width:0;flex:1;max-width:none}.cf-job-heading .panel-heading{display:block}.cf-job-heading form{margin-top:16px}.cf-job-heading input{flex:1;width:100%;max-width:none}.cf-job-live{display:grid}.cf-wf-arrow{display:none}.cf-waterfall-strip{flex-direction:column;align-items:stretch}.cf-wf-step{min-width:0;padding-bottom:8px;border-bottom:1px solid var(--line)}.cf-wf-step:last-child{padding-bottom:0;border-bottom:0}.cf-search-input-wrap{min-width:min(100%,220px);flex:1 1 100%}.cf-search-form .button{flex:1 1 auto}}
+@media(max-width:560px){.cf-kpis,.cf-entry-filters{grid-template-columns:1fr}.cf-entry-filters label:first-child{grid-column:auto}.cf-actions{width:100%}.cf-actions .button{flex:1 1 auto;justify-content:center}.ceo-filter-bar{width:100%}.ceo-filter-bar .button{flex:1 1 calc(50% - 6px);justify-content:center}.cf-date-filter{display:grid;grid-template-columns:1fr}.cf-date-filter input{min-width:0;width:100%}.cf-context{display:grid;gap:8px}.cf-exec-card strong,.cf-metric strong,.cf-job-balance strong{font-size:clamp(18px,5vw,23px);white-space:normal;overflow-wrap:anywhere}}
+
+/* Shared grid, form, and typography refinements across Cash Flow, Management & Incremental UI */
+.cf-exec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-bottom:20px}
+.cf-exec-grid .report-panel{margin-bottom:0}
+.cf-sbu-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px;align-items:end}
+.cf-sbu-form label{display:grid;gap:5px;font-size:13px;color:var(--muted);font-weight:600;margin:0!important}
+.cf-sbu-form input{width:100%;min-width:0}
+.cf-sbu-form .cf-exec-submit{grid-column:1/-1}
+.cf-inline-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}
+.cf-inline-form .cf-file-field{flex:1 1 220px;min-width:0}
+.cf-file-field input{width:100%;min-width:0}
+.cf-chip{font-size:12.5px;padding:7px 12px;max-width:100%;overflow-wrap:anywhere;line-height:1.35;display:inline-flex;align-items:center;gap:6px;min-height:36px}
+.cf-metric span,.cf-exec-card span,.cf-wf-step span{font-size:13px}
+.cf-metric small,.cf-exec-card small,.cf-watch-list small,.cf-rp-stats small{font-size:12.5px;line-height:1.45}
+.cf-subnote{font-size:12.5px;margin-top:6px}
+.cf-list-compact{font-size:13.5px;line-height:1.6;margin:0 0 16px 18px;padding:0}
+.cf-hr{margin:18px 0;border:0;border-top:1px solid var(--line)}
+
+/* Executive Utilization Gauges & Smooth Entrance Choreography */
+@keyframes cfFadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes cfBarGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.cf-util-panel{border-top:3px solid var(--cf-indigo);margin-bottom:20px}
+.cf-util-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.cf-util-card{background:rgba(148,163,184,.08);border:1px solid var(--line);border-radius:10px;padding:14px;display:grid;gap:8px;min-width:0;transition:transform .2s ease,border-color .2s ease}
+.cf-util-card:hover{transform:translateY(-2px);border-color:#7ea69d}
+.dark .cf-util-card{background:rgba(148,163,184,.1)}
+.cf-util-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.cf-util-head span{font-size:12.5px;font-weight:700;color:var(--muted)}
+.cf-util-head strong{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink)}
+.cf-util-track{height:8px;border-radius:999px;background:rgba(148,163,184,.22);overflow:hidden}
+.cf-util-fill{height:100%;border-radius:999px;transform-origin:left center;animation:cfBarGrow .75s cubic-bezier(.22,1,.36,1) both;transition:width .7s cubic-bezier(.22,1,.36,1)}
+.cf-fill-collections{background:linear-gradient(90deg,#178c82,#2bb3a6)}
+.cf-fill-transfers{background:linear-gradient(90deg,#5266b1,#798ce0)}
+.cf-fill-expense{background:linear-gradient(90deg,#b67927,#dfa145)}
+.cf-fill-brs{background:linear-gradient(90deg,#6a58b8,#9784e8)}
+.cf-util-card small{font-size:12px;color:var(--muted);line-height:1.4}
+
+.payment-overview .report-panel,.payment-overview .metric,.cf-exec-card{animation:cfFadeUp .38s cubic-bezier(.22,1,.36,1) both;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+@media(min-width:960px){.payment-overview .metric:hover,.cf-exec-card:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(15,23,42,.06)!important}.dark .payment-overview .metric:hover,.dark .cf-exec-card:hover{box-shadow:0 8px 20px rgba(0,0,0,.3)!important}}
+@media(max-width:1100px){.cf-util-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.cf-util-grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.payment-overview .report-panel,.payment-overview .metric,.cf-exec-card,.cf-util-fill,.cf-util-card{animation:none!important;transition:none!important;transform:none!important}}

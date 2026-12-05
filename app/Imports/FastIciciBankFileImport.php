@@ -166,7 +166,9 @@ class FastIciciBankFileImport
         $rejectReason = null;
         $importStatus = 'OK';
 
-        if ($amount <= 0) {
+        if (preg_match('/\d[.]?\d*[Ee][+-]?\d+/', (string) ($row['debit_account_no'] ?? ''))) {
+            $rejectReason = 'Debit account is in scientific notation; supply the full account as text including leading zeros.';
+        } elseif ($amount <= 0) {
             $rejectReason = 'Amount is empty or <= 0';
         } elseif ($paymentRef === '') {
             $rejectReason = 'Payment Ref No missing';
@@ -402,13 +404,8 @@ class FastIciciBankFileImport
         };
     }
 
-    private function cleanAmount($value): float
-    {
-        if ($value === null) {
-            return 0;
-        }
-
-        return (float) str_replace([',', ' '], '', preg_replace('/[^0-9.\-]/', '', (string) $value));
+    private function cleanAmount($value): string {
+        return \App\Support\Money::parse($value) ?? '0.00';
     }
 
     private function parseDate($value)
@@ -445,7 +442,7 @@ class FastIciciBankFileImport
 
     private function isOleSpreadsheet(string $sample): bool
     {
-        return str_starts_with($sample, "ÐÏà");
+        return str_starts_with($sample, "\xD0\xCF\x11\xE0");
     }
 
     private function progress(): void

@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\ProcessBankFile;
 use App\Models\BankFile;
+use App\Support\AutomationOwner;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
@@ -12,12 +13,19 @@ use Illuminate\Support\Str;
 
 class ProcessBankFiles extends Command
 {
-    protected $signature = 'bank:process-files';
+    protected $signature = 'bank:process-files {--user= : Owner user email (defaults to CASH_FLOW_OWNER_EMAIL or active ADMIN)}';
 
     protected $description = 'Scan configured ICICI/SBI inbox directories for new bank files and queue them';
 
     public function handle(): int
     {
+        $owner = AutomationOwner::resolve($this->option('user'));
+        if ($this->option('user') && ! $owner) {
+            $this->error('Configured automation owner was not found or is inactive.');
+
+            return self::FAILURE;
+        }
+
         $sources = [
             'ICICI' => config('bankfiles.auto_import.icici_inbox'),
             'SBI' => config('bankfiles.auto_import.sbi_inbox'),
@@ -78,6 +86,7 @@ class ProcessBankFiles extends Command
                         'received_at' => now(),
                         'status' => 'RECEIVED',
                         'file_hash' => $hash,
+                        'created_by' => $owner?->id,
                     ]);
 
                     ProcessBankFile::dispatch($bankFile);
@@ -149,7 +158,7 @@ class ProcessBankFiles extends Command
     {
         $path = $path ?: '';
 
-        if (Str::startsWith($path, DIRECTORY_SEPARATOR)) {
+        if (Str::startsWith($path, DIRECTORY_SEPARATOR) || preg_match('/^[A-Za-z]:[\\\\\/]/', $path)) {
             return $path;
         }
 

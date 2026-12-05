@@ -20,9 +20,10 @@ class ExportController extends Controller
      */
     public function exportAll()
     {
+        abort_unless(auth()->user()->hasAccess(in_array(__FUNCTION__, ['exportAll','exportToday']) ? 'exports.create' : 'exports.view'), 403);
         $result = $this->exportService->exportAll();
         
-        return response()->json($result, $result['success'] ? 200 : 500);
+        return request()->expectsJson() ? response()->json($result, $result['success'] ? 200 : 500) : redirect()->route('exports.index')->with('status',$result['message']);
     }
 
     /**
@@ -31,9 +32,10 @@ class ExportController extends Controller
      */
     public function exportToday()
     {
+        abort_unless(auth()->user()->hasAccess(in_array(__FUNCTION__, ['exportAll','exportToday']) ? 'exports.create' : 'exports.view'), 403);
         $result = $this->exportService->exportToday();
         
-        return response()->json($result, $result['success'] ? 200 : 500);
+        return request()->expectsJson() ? response()->json($result, $result['success'] ? 200 : 500) : redirect()->route('exports.index')->with('status',$result['message']);
     }
 
     /**
@@ -42,8 +44,9 @@ class ExportController extends Controller
      */
     public function history(Request $request)
     {
+        abort_unless(auth()->user()->hasAccess(in_array(__FUNCTION__, ['exportAll','exportToday']) ? 'exports.create' : 'exports.view'), 403);
         $type = $request->query('type');
-        $limit = $request->query('limit', 50);
+        $limit = min(200, max(1, (int) $request->query('limit', 50)));
 
         $history = $this->exportService->getExportHistory($type, $limit);
 
@@ -60,6 +63,7 @@ class ExportController extends Controller
      */
     public function statusToday()
     {
+        abort_unless(auth()->user()->hasAccess(in_array(__FUNCTION__, ['exportAll','exportToday']) ? 'exports.create' : 'exports.view'), 403);
         $status = $this->exportService->getTodayExportStatus();
 
         return response()->json([
@@ -75,7 +79,7 @@ class ExportController extends Controller
     public function exportTransaction($id)
     {
         try {
-            $transaction = \App\Models\BankTransaction::findOrFail($id);
+            $transaction = app(\App\Services\PaymentReport::class)->visible(auth()->user())->findOrFail($id);
 
             return response()->json([
                 'success' => true,

@@ -16,7 +16,9 @@ class ProcessBulkFiles implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public int $tries = 3;
     public int $timeout = 3600;
+    public array $backoff = [30, 60, 120];
     public array $fileIds;
     public ?int $bulkUploadSessionId;
 
@@ -32,18 +34,20 @@ class ProcessBulkFiles implements ShouldQueue
             ? BulkUploadSession::find($this->bulkUploadSessionId)
             : null;
 
+        $failure = null;
         foreach ($this->fileIds as $fileId) {
             $bankFile = BankFile::find($fileId);
-            if (!$bankFile || $bankFile->status !== 'RECEIVED') {
+            if (!$bankFile || !in_array($bankFile->status, ['RECEIVED','FAILED','PROCESSING'], true)) {
                 continue;
             }
 
             try {
                 $service->processFile($bankFile);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
+                $failure = $e;
                 Log::error("Error processing file {$fileId}: {$e->getMessage()}");
                 $bankFile->update([
-                    'status' => 'REJECTED',
+                    'status' => 'FAILED',
                     'error_summary' => $e->getMessage(),
                 ]);
             }
@@ -52,5 +56,15 @@ class ProcessBulkFiles implements ShouldQueue
         }
 
         $session?->refreshStats();
+        if ($failure) throw $failure;
+    }
+
+    public function failed(\Throwable $exception): void
+    {
+        \Illuminate\Support\Facades\Log::error('ProcessBulkFiles failed', [
+            'fileIds' => $this->fileIds,
+            'session' => $this->bulkUploadSessionId,
+            'error' => $exception->getMessage(),
+        ]);
     }
 }

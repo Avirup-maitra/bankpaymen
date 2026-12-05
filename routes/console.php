@@ -32,3 +32,33 @@ Schedule::command('export:transactions --type=today')
     ->onSuccess(function () {
         Log::channel('bank_processing')->info('Today transactions exported successfully');
     });
+
+Schedule::command('cash-flow:process-inbox')
+    ->everyFifteenMinutes()
+    ->name('cash-flow-inbox-processor')
+    ->description('Scan Oracle / cash-flow inbox folder and import pending jobs, consolidated feeds or baselines')
+    ->withoutOverlapping(10);
+
+Schedule::command('cash-flow:sync-incremental --skip-inbox')
+    ->dailyAt('01:30')
+    ->name('cash-flow-incremental-sync')
+    ->description('Run automated Oracle REST incremental delta pull and refresh daily job priority queues')
+    ->withoutOverlapping(15);
+
+Schedule::command('statements:process-inbox')
+    ->everyFifteenMinutes()
+    ->name('statements-inbox-processor')
+    ->description('Scan ICICI/SBI bank statement inbox folders and submit Auto-BRS matching')
+    ->withoutOverlapping(10);
+
+Schedule::command('reconciliation:process-erp-inbox')
+    ->everyFifteenMinutes()
+    ->name('erp-brs-inbox-processor')
+    ->description('Scan ERP account master and cash-book inbox folders for automated BRS')
+    ->withoutOverlapping(10);
+
+Schedule::command('brs:auto-run --export')
+    ->dailyAt('06:30')
+    ->name('daily-auto-brs-pipeline')
+    ->description('Execute end-to-end Auto-BRS reconciliation, proof calculation, and outbox export')
+    ->withoutOverlapping(30);
