@@ -32,14 +32,15 @@ class BankStatementController extends Controller
     public function store(Request $request, BankStatementImport $importer)
     {
         $data = $request->validate(['files' => 'required|array|min:1|max:5', 'files.*' => 'required|file|max:10240|mimes:csv,txt,xlsx,xls',
-            'replace_statement_id' => 'nullable|integer|min:1', 'bank_type' => 'required|in:ICICI,SBI', 'account_number' => ['nullable', 'string', 'regex:/^[0-9]{5,50}$/D']]);
+            'replace_statement_id' => 'nullable|integer|min:1', 'bank_type' => 'required|in:ICICI,SBI', 'account_number' => ['nullable', 'string', 'regex:/^[\'_\s]*[0-9]{5,50}$/D']]);
         foreach ($request->file('files') as $file) {
             if (! in_array(strtolower($file->getClientOriginalExtension()), ['csv', 'xls', 'xlsx'], true)) {
                 return back()->withErrors(['files' => 'Use CSV, XLS or XLSX files.']);
             }
         }
         try {
-            $statements = $importer->import($request->user(), $request->file('files'), $data['bank_type'], $data['account_number'] ?? null, $data['replace_statement_id'] ?? null);
+            $enteredAccount = ! empty($data['account_number']) ? \App\Services\ErpWorkbook::account($data['account_number']) : null;
+            $statements = $importer->import($request->user(), $request->file('files'), $data['bank_type'], $enteredAccount, $data['replace_statement_id'] ?? null);
         } catch (\RuntimeException $e) {
             return back()->withInput()->withErrors(['files' => $e->getMessage()]);
         }

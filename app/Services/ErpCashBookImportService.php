@@ -43,10 +43,35 @@ class ErpCashBookImportService
                 throw new \RuntimeException('Conflicting mapping for '.$name.'. Existing account mapping was not replaced.');
             }
             BankAccountMapping::firstOrCreate(['user_id' => $owner->id, 'erp_bank_name' => $name], ['bank_type' => $bank, 'account_number' => $account]);
+            $this->backfillMappingToExistingRecords($owner->id, $name, $bank, $account);
             $count++;
         }
 
         return $count;
+    }
+
+    public function backfillMappingToExistingRecords(int $ownerId, string $erpBankName, string $bankType, string $accountNumber): void
+    {
+        ErpCashBook::where('user_id', $ownerId)
+            ->where('erp_bank_name', $erpBankName)
+            ->where(fn ($q) => $q->whereIn('bank_type', ['', 'UNMAPPED'])->orWhere('account_number', ''))
+            ->each(function (ErpCashBook $cb) use ($bankType, $accountNumber) {
+                $cb->update([
+                    'bank_type' => $bankType,
+                    'account_number' => $accountNumber,
+                    'controls' => array_replace($cb->controls ?? [], ['account_source' => 'account_master']),
+                ]);
+            });
+
+        ExpectedPayment::where('user_id', $ownerId)
+            ->where('erp_bank_name', $erpBankName)
+            ->where(fn ($q) => $q->where('status', 'missing_mapping')->orWhereIn('bank_type', ['', 'UNMAPPED'])->orWhere('debit_account_no', ''))
+            ->update([
+                'bank_type' => $bankType,
+                'debit_account_no' => $accountNumber,
+                'status' => DB::raw("CASE WHEN status = 'missing_mapping' THEN 'unmatched' ELSE status END"),
+                'match_explanation' => DB::raw("CASE WHEN status = 'missing_mapping' THEN 'Account master mapping applied. Run reconciliation to match.' ELSE match_explanation END"),
+            ]);
     }
 
     public function importCashBook(
@@ -380,9 +405,18 @@ class ErpCashBookImportService
         // Reuse or create ErpCashBook ledger header cleanly
         if ($existingBook) {
             $cashBook = $existingBook;
-            $cashBook->update(['controls' => array_replace($cashBook->controls ?? [], [
-                'parser_version' => 3, 'declared_from' => $declaredFrom, 'declared_to' => $declaredTo,
-            ])]);
+            $updates = ['controls' => array_replace($cashBook->controls ?? [], [
+                'parser_version' => 3,
+                'declared_from' => $declaredFrom,
+                'declared_to' => $declaredTo,
+                'account_source' => $primaryMapping ? 'account_master' : ($cashBook->controls['account_source'] ?? 'missing'),
+            ])];
+            if ($primaryMapping && (in_array($cashBook->bank_type, ['', 'UNMAPPED'], true) || $cashBook->account_number === '')) {
+                $updates['bank_type'] = $primaryMapping->bank_type;
+                $updates['account_number'] = $primaryMapping->account_number;
+                $this->backfillMappingToExistingRecords($owner->id, $primaryBankName, $primaryMapping->bank_type, $primaryMapping->account_number);
+            }
+            $cashBook->update($updates);
         } else {
             $accountNumber = $primaryMapping?->account_number ?: ($suppliedAccount ?: '');
             $controls = ['parser_version' => 3, 'declared_from' => $declaredFrom, 'declared_to' => $declaredTo,

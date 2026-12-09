@@ -52,13 +52,13 @@ class DirectBrsController extends Controller
 
         $data = $request->validate([
             'bank_type' => 'required|in:ICICI,SBI',
-            'account_number' => ['nullable', 'string', 'regex:/^[0-9]{5,50}$/D'],
+            'account_number' => ['nullable', 'string', 'regex:/^[\'_\s]*[0-9]{5,50}$/D'],
             'payment_side' => 'required|in:debit,credit',
             'date_tolerance' => 'required|integer|min:0|max:15',
             'period_from' => 'nullable|date_format:Y-m-d',
             'period_to' => 'nullable|date_format:Y-m-d',
-            'erp_file' => 'required|file|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html|max:10240',
-            'statement_file' => 'required|file|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls|max:10240',
+            'erp_file' => 'required|file|extensions:csv,xlsx,xls,doc,rtf|mimes:csv,txt,xlsx,xls,html,doc,rtf|max:10240',
+            'statement_file' => 'required|file|extensions:csv,xlsx,xls|mimes:csv,txt,tsv,xlsx,xls,html|max:10240',
         ]);
 
         $owner = $request->user();
@@ -68,20 +68,40 @@ class DirectBrsController extends Controller
         }
 
         try {
+            $enteredAccount = ! empty($data['account_number']) ? ErpWorkbook::account($data['account_number']) : null;
+            $erpFile = $request->file('erp_file');
+            $erpHash = hash_file('sha256', $erpFile->getRealPath());
+            $rows = $reader->rows($erpFile);
+
+            // Fail cleanly BEFORE importing statement/cashbook if header BANK NAME is unmapped or mismatched
+            foreach (array_slice($rows, 0, 50) as $peekRow) {
+                foreach ($peekRow as $j => $cell) {
+                    if (preg_match('/BANK\s+NAME\s*:\s*(.*)/i', trim((string) $cell), $bm)) {
+                        $peekBank = ErpWorkbook::name(trim($bm[1]) ?: trim((string) ($peekRow[$j + 1] ?? '')));
+                        if ($peekBank !== '') {
+                            $peekMap = \App\Models\BankAccountMapping::where('user_id', $owner->id)->where('erp_bank_name', $peekBank)->first();
+                            if (! $peekMap) {
+                                throw new \RuntimeException('Upload an ERP bank account master mapping for '.$peekBank.' before reconciliation.');
+                            }
+                            if ($peekMap->bank_type !== $data['bank_type']) {
+                                throw new \RuntimeException('Account master maps '.$peekBank.' to '.$peekMap->bank_type.', not '.$data['bank_type'].'. Change Bank to '.$peekMap->bank_type.' and retry.');
+                            }
+                        }
+                        break 2;
+                    }
+                }
+            }
+
             $statements = $stmtImporter->import(
                 $owner,
                 [$request->file('statement_file')],
                 $data['bank_type'],
-                $data['account_number'] ?? null
+                $enteredAccount
             );
             $statement = $statements[0];
 
-            $erpFile = $request->file('erp_file');
-            $erpHash = hash_file('sha256', $erpFile->getRealPath());
             $batch = (string) Str::uuid();
-            $rows = $reader->rows($erpFile);
-
-            $cashBook = DB::transaction(function () use ($erpImporter, $owner, $rows, $batch, $erpFile, $data, $erpHash) {
+            $cashBook = DB::transaction(function () use ($erpImporter, $owner, $rows, $batch, $erpFile, $data, $erpHash, $enteredAccount) {
                 $res = $erpImporter->importCashBookDetailed(
                     $owner,
                     $rows,
@@ -91,7 +111,8 @@ class DirectBrsController extends Controller
                     true,
                     $erpHash,
                     'MANUAL',
-                    false
+                    false,
+                    $enteredAccount
                 );
                 $cb = $res['cash_book'];
 
@@ -131,7 +152,7 @@ class DirectBrsController extends Controller
         $this->authorizeSession($request, $session);
         $params = $this->validateSectionRequest($request, $session);
         ['tab' => $tab, 'rule' => $rule, 'q' => $q, 'erp_q' => $erpQ, 'bank_q' => $bankQ, 'dir' => $dir] = $params;
-        [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $tab, $rule, $q, $erpQ, $bankQ, $dir);
+        [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $tab, $rule, $q, $erpQ, $bankQ, $dir, $params);
 
         $erpCounts = DB::table('direct_brs_erp_states')->where('direct_brs_session_id', $session->id)
             ->selectRaw('brs_status, COUNT(*) as cnt')
@@ -156,7 +177,7 @@ class DirectBrsController extends Controller
             ->count();
 
         $sisoSummary = $this->sisoSummary($session);
-        $automatic = ($session->summary['matching_mode'] ?? '') === 'icici_automatic';
+        $automatic = $this->isAutomaticSession($session);
         $erpLabels = ErpCashBookEntry::BRS_STATUSES;
         $bankLabels = DirectBrsLineState::BRS_STATUSES;
         if ($automatic) {
@@ -183,6 +204,8 @@ class DirectBrsController extends Controller
             ->where('erp_cash_book_id', $session->erp_cash_book_id)->where('bank_statement_id', $session->bank_statement_id)
             ->where('id', '>', $session->id)->latest('id')->first();
 
+        $suggestions = $tab === 'manual_match' ? $this->buildSuggestedCounterparts($session) : ['by_erp' => [], 'batch' => []];
+
         return view('operations.direct-brs-detail', [
             'session' => $session->load(['cashBook', 'statement']),
             'tab' => $tab,
@@ -202,6 +225,8 @@ class DirectBrsController extends Controller
             'manualMatchedBankCount' => $manualMatchedBankCount,
             'manualGroups' => $manualGroups['paginator'] ?? null,
             'manualStats' => $manualStats,
+            'erpSuggestions' => $suggestions['by_erp'],
+            'batchSuggestions' => $suggestions['batch'],
             'sisoSummary' => $sisoSummary,
             'isAutomatic' => $automatic,
             'newerSession' => $newerSession,
@@ -307,6 +332,57 @@ class DirectBrsController extends Controller
         ));
     }
 
+    public function manualMatchBatch(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
+    {
+        $this->authorizeSession($request, $session);
+        $data = $request->validate([
+            'pairs' => 'nullable|array|min:1|max:200',
+            'pairs.*.erp_entry_ids' => 'required_with:pairs|array|min:1|max:20',
+            'pairs.*.erp_entry_ids.*' => 'required|integer|min:1',
+            'pairs.*.bank_line_ids' => 'required_with:pairs|array|min:1|max:20',
+            'pairs.*.bank_line_ids.*' => 'required|integer|min:1',
+            'selected_pairs' => 'nullable|array|min:1|max:200',
+            'selected_pairs.*' => ['required', 'string', 'regex:/^\d+\|\d+(?:,\d+)*$/'],
+            'manual_note' => 'required|string|max:2000',
+            'allow_variance' => 'nullable|boolean',
+            'erp_q' => 'nullable|string|max:100',
+            'bank_q' => 'nullable|string|max:100',
+            'dir' => 'nullable|in:ALL,DR,CR',
+        ]);
+
+        $pairs = $data['pairs'] ?? [];
+        foreach ($data['selected_pairs'] ?? [] as $encoded) {
+            [$erpStr, $bankCsv] = explode('|', $encoded, 2);
+            $pairs[] = [
+                'erp_entry_ids' => [(int) $erpStr],
+                'bank_line_ids' => array_map('intval', explode(',', $bankCsv)),
+            ];
+        }
+        if (! $pairs) {
+            return back()->withInput()->withErrors(['manual_match' => 'Select at least 1 suggested counterpart pair to confirm.']);
+        }
+
+        try {
+            $res = $brsService->manualMatchBatch($session, $pairs, $data['manual_note'], $request->user(), (bool) ($data['allow_variance'] ?? false));
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return back()->withInput()->withErrors($e->errors());
+        }
+
+        return redirect()->route('brs.show', array_filter([
+            $session,
+            'tab' => 'manual_match',
+            'erp_q' => $data['erp_q'] ?? null,
+            'bank_q' => $data['bank_q'] ?? null,
+            'dir' => ($data['dir'] ?? 'ALL') !== 'ALL' ? $data['dir'] : null,
+        ]))->with('success', sprintf(
+            'Batch confirmation saved: %d suggested group(s) (%d ERP ↔ %d Bank, ₹%s) manually reconciled.',
+            $res['pair_count'],
+            $res['matched_count'],
+            $res['bank_count'],
+            \App\Support\Money::format($res['amount'])
+        ));
+    }
+
     public function unmatchManual(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
@@ -332,14 +408,14 @@ class DirectBrsController extends Controller
         $hasTab = $request->filled('tab');
         $params = $hasTab ? $this->validateSectionRequest($request, $session) : null;
         $sectionTab = $params['tab'] ?? 'all';
-        $sectionLabel = $hasTab ? $this->sectionTitle($sectionTab, ($session->summary['matching_mode'] ?? '') === 'icici_automatic') : 'Full Discrepancy Pack';
+        $sectionLabel = $hasTab ? $this->sectionTitle($sectionTab, $this->isAutomaticSession($session)) : 'Full Discrepancy Pack';
 
         $filename = $hasTab
             ? 'two-book-brs-'.$session->id.'-'.str_replace('_', '-', $sectionTab).'.csv'
             : 'two-book-brs-discrepancy-pack-'.$session->id.'.csv';
 
         return response()->streamDownload(function () use ($session, $hasTab, $params, $sectionTab, $sectionLabel) {
-            $automatic = ($session->summary['matching_mode'] ?? '') === 'icici_automatic';
+            $automatic = $this->isAutomaticSession($session);
             $outcome = static fn ($status, ?string $rule = null) => in_array($status, ['matched', 'batch_matched'], true)
                 ? ($rule === 'manual_side_by_side' ? 'Manually Reconciled' : ($automatic ? 'Auto-Reconciled' : 'Reconciled'))
                 : (in_array($status, ['duplicate', 'out_of_period', 'unbooked_sweep'], true)
@@ -368,18 +444,22 @@ class DirectBrsController extends Controller
             SafeCsv::write($out, ['Reconciled Closing Balance Computed from Bank', $session->summary['reconciled_from_bank'] ?? 'N/A', '']);
             SafeCsv::write($out, ['ERP balance calculated at selected cutoff', $session->erp_closing_balance ?? 'N/A', $session->cashBook->original_filename]);
             SafeCsv::write($out, ['Raw Closing Proof Difference', $session->proof_difference ?? 'N/A', 'Includes opening difference and source-file breaks']);
+            SafeCsv::write($out, ['Proof before authorized adjustments', $session->summary['unadjusted_proof_difference'] ?? $session->proof_difference, 'Original ledger amounts unchanged']);
+            SafeCsv::write($out, ['Automatic rounding adjustment (signed)', $session->summary['rounding_adjustments']['net'] ?? '0.00', 'Bank minus ERP, debits positive; counted once per allocation']);
+            SafeCsv::write($out, ['Automatic tolerance limit per allocation', $session->summary['rounding_adjustments']['limit'] ?? '0.00', 'INR; groups do not receive a per-row allowance']);
+            SafeCsv::write($out, ['Manually authorized adjustment (signed)', $session->summary['manual_variance_net'] ?? '0.00', 'Recorded manual approval']);
             SafeCsv::write($out, ['Statement Running-Balance Breaks', $session->summary['statement_breaks_total'] ?? 'N/A', 'Source discrepancies; not operational adjustments']);
             SafeCsv::write($out, ['Adjusted Allocation Proof Difference', $session->summary['adjusted_proof_difference'] ?? 'N/A', 'Raw proof minus opening difference minus statement breaks. Zero does not mean reconciliation is complete.']);
             SafeCsv::write($out, []);
 
             if ($hasTab) {
-                [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $sectionTab, $params['rule'], $params['q'], $params['erp_q'], $params['bank_q'], $params['dir']);
+                [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $sectionTab, $params['rule'], $params['q'], $params['erp_q'], $params['bank_q'], $params['dir'], $params);
             } else {
                 $erpQuery = ErpCashBookEntry::forBrsSession($session)->orderBy('source_row');
                 $stmtQuery = DirectBrsLineState::where('direct_brs_session_id', $session->id)->with('statementLine')->orderBy('bank_statement_line_id');
             }
 
-            SafeCsv::write($out, ['Section', 'Outcome', 'BRS Bucket', 'Source Row', 'Date', 'Direction', 'Amount (INR)', 'Reference / Statement ID', 'Party / Description', 'Discrepancy Note', 'Resolution', 'Audit Note']);
+            SafeCsv::write($out, ['Section', 'Outcome', 'BRS Bucket', 'Source Row', 'Date', 'Direction', 'Amount (INR)', 'Reference / Statement ID', 'Party / Description', 'Discrepancy Note', 'Resolution', 'Audit Note', 'Match Rule', 'Automatic Adjustment (Signed INR, ERP Allocation Leader Only)']);
 
             foreach ($erpQuery->lazy(500) as $e) {
                 $refCol = trim(($e->invoice_num ? $e->invoice_num.' · ' : '').($e->reference ?? ''));
@@ -400,6 +480,8 @@ class DirectBrsController extends Controller
                             ? 'Finalized automatically'
                             : (ErpCashBookEntry::RESOLUTIONS[$e->resolution_status] ?? $e->resolution_status)),
                     $e->review_note,
+                    $e->match_rule,
+                    !empty($e->match_evidence['rounding_group_leader']) ? \App\Services\BankStatementParser::decimal($e->match_evidence['rounding_adjustment_paise'] ?? 0) : '0.00',
                 ]);
             }
 
@@ -426,6 +508,8 @@ class DirectBrsController extends Controller
                             ? 'Finalized automatically'
                             : (ErpCashBookEntry::RESOLUTIONS[$s->resolution_status] ?? $s->resolution_status)),
                     $s->review_note,
+                    $s->match_rule,
+                    '',
                 ]);
             }
 
@@ -438,7 +522,7 @@ class DirectBrsController extends Controller
         $this->authorizeSession($request, $session);
         $params = $this->validateSectionRequest($request, $session);
         ['tab' => $tab, 'rule' => $rule, 'q' => $q, 'erp_q' => $erpQ, 'bank_q' => $bankQ, 'dir' => $dir] = $params;
-        [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $tab, $rule, $q, $erpQ, $bankQ, $dir);
+        [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $tab, $rule, $q, $erpQ, $bankQ, $dir, $params);
 
         $erpRows = (clone $erpQuery)->limit(5000)->get();
         $stmtRows = (clone $stmtQuery)->limit(5000)->get();
@@ -467,7 +551,7 @@ class DirectBrsController extends Controller
             }
         }
 
-        $automatic = ($session->summary['matching_mode'] ?? '') === 'icici_automatic';
+        $automatic = $this->isAutomaticSession($session);
         $manualBundle = $tab === 'manual_matched' ? $this->buildManualAuditGroups($session, $q, false) : null;
         $manualGroups = $manualBundle['all'] ?? collect();
 
@@ -498,6 +582,7 @@ class DirectBrsController extends Controller
 
     private function validateSectionRequest(Request $request, DirectBrsSession $session): array
     {
+        $extra = \App\Services\DirectBrsFilters::validate($request);
         $request->validate([
             'tab' => 'nullable|in:exceptions,manual_match,manual_matched,unpresented,unbooked,sweeps,ready,variances,matched,bounces,all',
             'rule' => 'nullable|in:all,payment_response_review,amount_date_vendor_review,vendor_batch_sum_review,delayed_clearing_review,split_bank_tranche_review,equal_amount_party_review,mismatch',
@@ -507,7 +592,7 @@ class DirectBrsController extends Controller
             'dir' => 'nullable|in:ALL,DR,CR',
         ]);
 
-        $automatic = ($session->summary['matching_mode'] ?? '') === 'icici_automatic';
+        $automatic = $this->isAutomaticSession($session);
         $tab = $request->input('tab', $automatic ? 'exceptions' : 'unpresented');
         if ($automatic && ! in_array($tab, ['exceptions', 'manual_match', 'manual_matched', 'matched', 'sweeps', 'all'], true)) {
             $tab = 'exceptions';
@@ -520,7 +605,7 @@ class DirectBrsController extends Controller
             'erp_q' => trim((string) $request->input('erp_q', '')),
             'bank_q' => trim((string) $request->input('bank_q', '')),
             'dir' => (string) $request->input('dir', 'ALL'),
-        ];
+        ] + $extra;
     }
 
     private function buildSectionQueries(
@@ -530,7 +615,8 @@ class DirectBrsController extends Controller
         string $q,
         string $erpQ,
         string $bankQ,
-        string $dir
+        string $dir,
+        array $filters = []
     ): array {
         $escape = static fn (string $term) => '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term).'%';
         $erpQuery = ErpCashBookEntry::forBrsSession($session)->with('statementLine')->orderBy('source_row');
@@ -547,7 +633,7 @@ class DirectBrsController extends Controller
         } elseif ($tab === 'matched') {
             $erpQuery->whereIn('result.brs_status', ['matched', 'batch_matched']);
             $stmtQuery->whereIn('brs_status', ['matched', 'batch_matched']);
-            if (($session->summary['matching_mode'] ?? '') === 'icici_automatic') {
+            if ($this->isAutomaticSession($session)) {
                 $erpQuery->where(fn ($sub) => $sub->whereNull('result.match_rule')->orWhere('result.match_rule', '!=', 'manual_side_by_side'));
                 $stmtQuery->where(fn ($sub) => $sub->whereNull('match_rule')->orWhere('match_rule', '!=', 'manual_side_by_side'));
             }
@@ -609,6 +695,7 @@ class DirectBrsController extends Controller
                 ->orWhereRaw("statement_transaction_id LIKE ? ESCAPE '!'", [$search]));
         }
 
+        if ($tab === 'matched') \App\Services\DirectBrsFilters::apply($erpQuery, $stmtQuery, $filters, $session);
         return [$erpQuery, $stmtQuery];
     }
 
@@ -825,6 +912,116 @@ class DirectBrsController extends Controller
     /**
      * @return array{group_count:int, erp_count:int, bank_count:int, erp_amount:string, bank_amount:string, variance_total:string, exact_groups:int, variance_groups:int}
      */
+    private function isAutomaticSession(DirectBrsSession $session): bool
+    {
+        return in_array($session->summary['matching_mode'] ?? '', ['icici_automatic', 'sbi_automatic'], true);
+    }
+
+    /** @return array{by_erp: array<int, array<string, mixed>>, batch: array<int, array<string, mixed>>} */
+    private function buildSuggestedCounterparts(DirectBrsSession $session): array
+    {
+        $openErp = DB::table('direct_brs_erp_states as s')
+            ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
+            ->where('s.direct_brs_session_id', $session->id)
+            ->whereNotIn('s.brs_status', ['matched', 'batch_matched', 'out_of_period'])
+            ->select('e.id', 'e.source_row', 'e.entry_date', 'e.vendor_name', 'e.invoice_num', 'e.reference', 'e.bank_direction', 'e.amount', 's.match_rule', 's.discrepancy_type', 's.match_evidence')
+            ->orderBy('e.source_row')
+            ->get();
+
+        $allBankIds = [];
+        $parsed = [];
+        $bankRefCount = [];
+        foreach ($openErp as $row) {
+            $ev = $row->match_evidence ? json_decode($row->match_evidence, true) : [];
+            $candIds = $ev['candidate_bank_line_ids'] ?? (! empty($ev['candidate_bank_line_id']) ? [$ev['candidate_bank_line_id']] : []);
+            $candIds = array_values(array_unique(array_filter(array_map('intval', $candIds))));
+            if (! $candIds) {
+                continue;
+            }
+            $parsed[$row->id] = ['row' => $row, 'ev' => $ev, 'cand_ids' => $candIds];
+            foreach ($candIds as $bid) {
+                $allBankIds[$bid] = true;
+                $bankRefCount[$bid] = ($bankRefCount[$bid] ?? 0) + 1;
+            }
+        }
+        if (! $allBankIds) {
+            return ['by_erp' => [], 'batch' => []];
+        }
+
+        $openBanks = DirectBrsLineState::where('direct_brs_session_id', $session->id)
+            ->whereIn('bank_statement_line_id', array_keys($allBankIds))
+            ->whereNotIn('brs_status', ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'])
+            ->with('statementLine')
+            ->get()
+            ->keyBy('bank_statement_line_id');
+
+        $byErp = [];
+        $batch = [];
+        foreach ($parsed as $eid => $item) {
+            $row = $item['row'];
+            $candLines = [];
+            $allOpen = true;
+            $uniqueClaim = true;
+            $bankNet = 0;
+            foreach ($item['cand_ids'] as $bid) {
+                $st = $openBanks->get($bid);
+                if (! $st || ! $st->statementLine) {
+                    $allOpen = false;
+                    break;
+                }
+                if (($bankRefCount[$bid] ?? 0) > 1) {
+                    $uniqueClaim = false;
+                }
+                $sl = $st->statementLine;
+                $signedP = \App\Services\BankStatementParser::paise((string) $sl->amount) * ($sl->direction === 'DR' ? 1 : -1);
+                $bankNet += $signedP;
+                $candLines[] = [
+                    'id' => $sl->id,
+                    'source_row' => $sl->source_row,
+                    'date' => $sl->value_date->format('d M Y'),
+                    'direction' => $sl->direction,
+                    'amount' => $sl->amount,
+                    'paise' => $signedP,
+                    'narration' => $sl->narration,
+                    'tx_id' => $sl->statement_transaction_id,
+                    'label' => 'Row '.$sl->source_row.' ('.\App\Support\Money::format($sl->amount).')',
+                ];
+            }
+            if (! $allOpen || ! $candLines) {
+                continue;
+            }
+
+            $erpSigned = \App\Services\BankStatementParser::paise((string) $row->amount) * ($row->bank_direction === 'DR' ? 1 : -1);
+            $exactBalance = $erpSigned !== 0 && $erpSigned === $bankNet;
+            $safeBatch = $uniqueClaim && $exactBalance && ! in_array($row->discrepancy_type, ['source_balance_break', 'h2h_rejection_conflict'], true);
+
+            $entry = [
+                'erp_id' => (int) $row->id,
+                'erp_row' => (int) $row->source_row,
+                'erp_date' => \Carbon\Carbon::parse($row->entry_date)->format('d M Y'),
+                'erp_vendor' => (string) ($row->vendor_name ?: '—'),
+                'erp_invoice' => (string) ($row->invoice_num ?: '—'),
+                'erp_ref' => (string) ($row->reference ?: ''),
+                'erp_dir' => (string) $row->bank_direction,
+                'erp_amount' => (string) $row->amount,
+                'erp_paise' => $erpSigned,
+                'erp_label' => 'Row '.$row->source_row.' ('.\App\Support\Money::format($row->amount).')',
+                'bank_ids' => array_column($candLines, 'id'),
+                'bank_lines' => $candLines,
+                'reason' => (string) ($item['ev']['explanation'] ?? $row->match_rule ?? 'Suggested counterpart'),
+                'rule' => (string) ($row->match_rule ?? ''),
+                'exact_balance' => $exactBalance,
+                'unique_claim' => $uniqueClaim,
+            ];
+            $byErp[$eid] = $entry;
+            if ($safeBatch) {
+                $batch[] = $entry;
+            }
+        }
+
+        return ['by_erp' => $byErp, 'batch' => $batch];
+    }
+
     private function manualAuditStats(Collection $groups): array
     {
         $erpCount = $bankCount = $erpAbs = $bankAbs = $varianceAbs = $exactGroups = $varianceGroups = 0;

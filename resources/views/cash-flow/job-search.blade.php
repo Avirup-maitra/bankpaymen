@@ -19,6 +19,7 @@
                 autocomplete="off"
                 placeholder="Type job code (e.g. 71136) or project name (e.g. IOCL Vallur)…"
                 data-job-search-input
+                role="combobox"
                 aria-autocomplete="list"
                 aria-expanded="false"
                 aria-controls="cf-search-results"

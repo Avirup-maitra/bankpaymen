@@ -40,9 +40,14 @@ class JobSbuMappingImport
         return $this->commitRows($rows, $user?->id, basename($path));
     }
 
+    private static function normalizeHeader($value): string
+    {
+        return trim((string) preg_replace('/[\s\-\x{00a0}]+/u', '_', strtolower(trim((string) $value))), '_');
+    }
+
     public static function matchesHeaders(array $headerRow): bool
     {
-        $normalized = array_map(fn ($v) => strtolower(trim(str_replace(' ', '_', (string) $v))), $headerRow);
+        $normalized = array_map([self::class, 'normalizeHeader'], $headerRow);
         $hasJob = in_array('job', $normalized, true) || in_array('job_code', $normalized, true);
         $hasSbu = in_array('sbu', $normalized, true) || in_array('sbu_name', $normalized, true);
 
@@ -59,43 +64,75 @@ class JobSbuMappingImport
             throw new \RuntimeException('Job & SBU workbook contains no data rows.');
         }
 
-        $rawHeaders = array_map(fn ($v) => strtolower(trim(str_replace(' ', '_', (string) $v))), array_shift($rows));
-        $colJob = $this->findColumn($rawHeaders, ['job_code', 'job']);
-        $colSbu = $this->findColumn($rawHeaders, ['sbu_name', 'sbu']);
-        $colLoc = $this->findColumn($rawHeaders, ['location', 'site']);
-        $colClient = $this->findColumn($rawHeaders, ['client_name', 'client', 'customer']);
+        $headerIndex = null;
+        $rawHeaders = [];
+        $colJob = $colSbu = $colLoc = $colClient = null;
+        $nonEmptyChecked = 0;
 
-        if ($colJob === null || $colSbu === null) {
+        foreach ($rows as $idx => $candidate) {
+            if (! array_filter($candidate, fn ($v) => $v !== null && trim((string) $v) !== '')) {
+                continue;
+            }
+            $nonEmptyChecked++;
+            $norm = array_map([self::class, 'normalizeHeader'], $candidate);
+            $j = $this->findColumn($norm, ['job_code', 'job']);
+            $s = $this->findColumn($norm, ['sbu_name', 'sbu']);
+            if ($j !== null && $s !== null) {
+                $headerIndex = $idx;
+                $rawHeaders = $norm;
+                $colJob = $j;
+                $colSbu = $s;
+                $colLoc = $this->findColumn($norm, ['location', 'site']);
+                $colClient = $this->findColumn($norm, ['client_name', 'client', 'customer']);
+                break;
+            }
+            if ($nonEmptyChecked >= 10) {
+                break;
+            }
+        }
+
+        if ($headerIndex === null || $colJob === null || $colSbu === null) {
             throw new \RuntimeException('Missing required columns: JOB (or job_code) and SBU (or sbu_name).');
         }
 
         $parsed = [];
         $sbus = [];
         $duplicates = 0;
-        $line = 1;
+        $line = $headerIndex + 1;
 
-        foreach ($rows as $row) {
+        foreach (array_slice($rows, $headerIndex + 1) as $row) {
             $line++;
             if (! array_filter($row, fn ($v) => $v !== null && trim((string) $v) !== '')) {
                 continue;
             }
 
             $rawJob = trim((string) ($row[$colJob] ?? ''));
-            $sbu = $this->cleanText((string) ($row[$colSbu] ?? ''), 190);
-            $location = $colLoc !== null ? $this->cleanText((string) ($row[$colLoc] ?? ''), 255) : null;
-            $client = $colClient !== null ? $this->cleanText((string) ($row[$colClient] ?? ''), 255) : null;
+            $sbuRaw = (string) ($row[$colSbu] ?? '');
+            $sbu = $this->cleanText($sbuRaw, 190);
+            $locRaw = $colLoc !== null ? (string) ($row[$colLoc] ?? '') : '';
+            $clientRaw = $colClient !== null ? (string) ($row[$colClient] ?? '') : '';
+            $location = $colLoc !== null ? $this->cleanText($locRaw, 255) : null;
+            $client = $colClient !== null ? $this->cleanText($clientRaw, 255) : null;
 
             if ($rawJob === '' || $sbu === '' || $sbu === null) {
                 throw new \RuntimeException("Row {$line}: both Job Code and SBU are required.");
             }
-            if (str_starts_with($rawJob, '=') || str_starts_with($sbu, '=')) {
-                throw new \RuntimeException("Row {$line}: formula values are not allowed in Job/SBU master.");
+            foreach ([$rawJob, ltrim($sbuRaw), ltrim($locRaw), ltrim($clientRaw)] as $cellVal) {
+                if ($cellVal !== '' && preg_match('/^[=\t\r]/', $cellVal)) {
+                    throw new \RuntimeException("Row {$line}: formula values are not allowed in Job/SBU master.");
+                }
             }
 
             foreach ($this->expandJobCodes($rawJob, $line) as $code) {
                 if (isset($parsed[$code])) {
-                    if ($parsed[$code]['sbu_name'] === $sbu) {
+                    if (mb_strtoupper($parsed[$code]['sbu_name']) === mb_strtoupper($sbu)) {
                         $duplicates++;
+                        if ($parsed[$code]['location'] === null && $location !== null) {
+                            $parsed[$code]['location'] = $location;
+                        }
+                        if ($parsed[$code]['client_name'] === null && $client !== null) {
+                            $parsed[$code]['client_name'] = $client;
+                        }
 
                         continue;
                     }
@@ -108,7 +145,7 @@ class JobSbuMappingImport
                     'location' => $location ?: null,
                     'client_name' => $client ?: null,
                 ];
-                $sbus[$sbu] = true;
+                $sbus[mb_strtoupper($sbu)] = true;
             }
         }
 
@@ -187,11 +224,11 @@ class JobSbuMappingImport
             return [$rawJob];
         }
 
-        $parts = preg_split('/\s*(?:&|,|\/)\s*/', $rawJob) ?: [];
+        $parts = preg_split('/\s*(?:&|,|\/|;|\band\b)\s*/i', $rawJob) ?: [];
         $codes = array_values(array_filter(array_map('trim', $parts), fn ($v) => $v !== ''));
         if ($codes !== []) {
             foreach ($codes as $code) {
-                if (! preg_match('/^[A-Za-z0-9_-]{2,60}$/D', $code)) {
+                if (! preg_match('/^[A-Za-z0-9_-]{1,60}$/D', $code)) {
                     $codes = [];
                     break;
                 }

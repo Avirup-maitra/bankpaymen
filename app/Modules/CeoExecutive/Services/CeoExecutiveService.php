@@ -167,6 +167,10 @@ class CeoExecutiveService
         usort($sbuList, fn ($a, $b) => Currency::paise($b['collections']) <=> Currency::paise($a['collections']));
 
         $searchNeedle = $search !== null ? mb_strtolower(trim($search)) : '';
+        $hasFilter = ($sbuFilter !== null && $sbuFilter !== '')
+            || $searchNeedle !== ''
+            || ($filter !== null && $filter !== '' && $filter !== 'all');
+
         $filteredJobs = array_values(array_filter($enrichedJobs, function ($j) use ($filter, $searchNeedle, $sbuFilter) {
             if ($sbuFilter !== null && $sbuFilter !== '' && strcasecmp($j['sbu'], $sbuFilter) !== 0) {
                 return false;
@@ -177,6 +181,7 @@ class CeoExecutiveService
                     return false;
                 }
             }
+
             return match ($filter) {
                 'profit' => $j['effective_pnl_paise'] > 0 && ! $j['is_loss'],
                 'loss' => $j['is_loss'] || $j['has_overrun'],
@@ -186,13 +191,148 @@ class CeoExecutiveService
             };
         }));
 
-        $totals = $base['totals'];
-        $totals['unbaselined_count'] = $unbaselinedCount;
-        $totals['verified_reports_count'] = count(array_filter($enrichedJobs, fn ($j) => $j['controls_verified']));
-        $totals['review_reports_count'] = count($enrichedJobs) - $totals['verified_reports_count'];
+        if ($hasFilter) {
+            $filteredTotalsPaise = [
+                'collections' => 0,
+                'transfers' => 0,
+                'retained_at_ho' => 0,
+                'paid_vendors' => 0,
+                'paid_net' => 0,
+                'closing' => 0,
+                'contract_value' => 0,
+                'projected_pnl' => 0,
+                'baselined_count' => 0,
+                'cash_margin' => 0,
+                'projected_extra_cost' => 0,
+                'remaining_cost_to_complete' => 0,
+                'net_cash_needed_to_finish' => 0,
+                'bank_paid' => 0,
+                'bank_rejected' => 0,
+                'brs_cleared' => 0,
+                'old_jobs_count' => 0,
+                'loss_jobs_count' => 0,
+                'profit_jobs_count' => 0,
+                'unbaselined_count' => 0,
+                'verified_reports_count' => 0,
+                'review_reports_count' => 0,
+            ];
+            $sbuFilteredAcc = [];
 
-        $bankRejectedJobs = array_values(array_filter($enrichedJobs, fn ($j) => Currency::paise($j['bank_rejected']) > 0));
-        usort($bankRejectedJobs, fn ($a, $b) => Currency::paise($b['bank_rejected']) <=> Currency::paise($a['bank_rejected']));
+            foreach ($filteredJobs as $j) {
+                $colP = Currency::paise($j['collections']);
+                $trnP = Currency::paise($j['transfers']);
+                $venP = Currency::paise($j['paid_vendors']);
+                $filteredTotalsPaise['collections'] += $colP;
+                $filteredTotalsPaise['transfers'] += $trnP;
+                $filteredTotalsPaise['retained_at_ho'] += ($colP - $trnP);
+                $filteredTotalsPaise['paid_vendors'] += $venP;
+                $filteredTotalsPaise['paid_net'] += Currency::paise($j['paid_net']);
+                $filteredTotalsPaise['closing'] += Currency::paise($j['closing']);
+                $filteredTotalsPaise['cash_margin'] += Currency::paise($j['cash_margin']);
+                $filteredTotalsPaise['bank_paid'] += Currency::paise($j['bank_paid']);
+                $filteredTotalsPaise['bank_rejected'] += Currency::paise($j['bank_rejected']);
+                $filteredTotalsPaise['brs_cleared'] += Currency::paise($j['brs_cleared']);
+                if ($j['contract_value'] !== null) {
+                    $filteredTotalsPaise['contract_value'] += Currency::paise($j['contract_value']);
+                }
+                if ($j['projected_pnl'] !== null) {
+                    $filteredTotalsPaise['projected_pnl'] += Currency::paise($j['projected_pnl']);
+                    $filteredTotalsPaise['baselined_count']++;
+                } else {
+                    $filteredTotalsPaise['unbaselined_count']++;
+                }
+                if ($j['projected_extra_cost'] !== null && Currency::paise($j['projected_extra_cost']) > 0) {
+                    $filteredTotalsPaise['projected_extra_cost'] += Currency::paise($j['projected_extra_cost']);
+                }
+                if ($j['remaining_cost_to_complete'] !== null) {
+                    $filteredTotalsPaise['remaining_cost_to_complete'] += Currency::paise($j['remaining_cost_to_complete']);
+                }
+                if ($j['net_cash_needed_to_finish'] !== null) {
+                    $filteredTotalsPaise['net_cash_needed_to_finish'] += Currency::paise($j['net_cash_needed_to_finish']);
+                }
+                if ($j['is_old_job']) {
+                    $filteredTotalsPaise['old_jobs_count']++;
+                }
+                if ($j['is_loss']) {
+                    $filteredTotalsPaise['loss_jobs_count']++;
+                } elseif ($j['effective_pnl_paise'] > 0) {
+                    $filteredTotalsPaise['profit_jobs_count']++;
+                }
+                if ($j['controls_verified']) {
+                    $filteredTotalsPaise['verified_reports_count']++;
+                } else {
+                    $filteredTotalsPaise['review_reports_count']++;
+                }
+
+                $sKey = trim((string) ($j['sbu'] ?? '')) ?: 'Unspecified';
+                $sbuFilteredAcc[$sKey] ??= [
+                    'sbu' => $sKey,
+                    'job_count' => 0,
+                    'collections' => 0,
+                    'transfers' => 0,
+                    'paid_vendors' => 0,
+                    'effective_pnl' => 0,
+                    'bank_paid' => 0,
+                    'brs_cleared' => 0,
+                    'loss_count' => 0,
+                    'old_count' => 0,
+                ];
+                $sbuFilteredAcc[$sKey]['job_count']++;
+                $sbuFilteredAcc[$sKey]['collections'] += $colP;
+                $sbuFilteredAcc[$sKey]['transfers'] += $trnP;
+                $sbuFilteredAcc[$sKey]['paid_vendors'] += $venP;
+                $sbuFilteredAcc[$sKey]['effective_pnl'] += $j['effective_pnl_paise'];
+                $sbuFilteredAcc[$sKey]['bank_paid'] += Currency::paise($j['bank_paid']);
+                $sbuFilteredAcc[$sKey]['brs_cleared'] += Currency::paise($j['brs_cleared']);
+                if ($j['is_loss']) {
+                    $sbuFilteredAcc[$sKey]['loss_count']++;
+                }
+                if ($j['is_old_job']) {
+                    $sbuFilteredAcc[$sKey]['old_count']++;
+                }
+            }
+
+            $totals = $base['totals'];
+            foreach ($filteredTotalsPaise as $tk => $tv) {
+                $totals[$tk] = str_ends_with($tk, '_count') ? $tv : Currency::decimal($tv);
+            }
+            $sbuList = [];
+            foreach ($sbuFilteredAcc as $row) {
+                $sbuList[] = [
+                    'sbu' => $row['sbu'],
+                    'job_count' => $row['job_count'],
+                    'mapped_jobs_count' => (int) ($sbuMappedTotals[$row['sbu']] ?? $row['job_count']),
+                    'collections' => Currency::decimal($row['collections']),
+                    'transfers' => Currency::decimal($row['transfers']),
+                    'paid_vendors' => Currency::decimal($row['paid_vendors']),
+                    'effective_pnl' => Currency::decimal($row['effective_pnl']),
+                    'bank_paid' => Currency::decimal($row['bank_paid']),
+                    'brs_cleared' => Currency::decimal($row['brs_cleared']),
+                    'loss_count' => $row['loss_count'],
+                    'old_count' => $row['old_count'],
+                ];
+            }
+            usort($sbuList, fn ($a, $b) => Currency::paise($b['collections']) <=> Currency::paise($a['collections']));
+
+            $profitLeaders = array_values(array_filter($filteredJobs, fn ($r) => $r['effective_pnl_paise'] > 0));
+            usort($profitLeaders, fn ($a, $b) => $b['effective_pnl_paise'] <=> $a['effective_pnl_paise']);
+            $lossMakers = array_values(array_filter($filteredJobs, fn ($r) => $r['is_loss'] || $r['has_overrun']));
+            usort($lossMakers, fn ($a, $b) => $a['effective_pnl_paise'] <=> $b['effective_pnl_paise']);
+            $oldJobs = array_values(array_filter($filteredJobs, fn ($r) => $r['is_old_job']));
+            usort($oldJobs, fn ($a, $b) => ($b['schedule_variance_days'] ?? 0) <=> ($a['schedule_variance_days'] ?? 0) ?: $b['time_lapsed_days'] <=> $a['time_lapsed_days']);
+            $bankRejectedJobs = array_values(array_filter($filteredJobs, fn ($j) => Currency::paise($j['bank_rejected']) > 0));
+            usort($bankRejectedJobs, fn ($a, $b) => Currency::paise($b['bank_rejected']) <=> Currency::paise($a['bank_rejected']));
+        } else {
+            $totals = $base['totals'];
+            $totals['unbaselined_count'] = $unbaselinedCount;
+            $totals['verified_reports_count'] = count(array_filter($enrichedJobs, fn ($j) => $j['controls_verified']));
+            $totals['review_reports_count'] = count($enrichedJobs) - $totals['verified_reports_count'];
+            $profitLeaders = $base['profit_leaders'];
+            $lossMakers = $base['loss_makers'];
+            $oldJobs = $base['old_jobs'];
+            $bankRejectedJobs = array_values(array_filter($enrichedJobs, fn ($j) => Currency::paise($j['bank_rejected']) > 0));
+            usort($bankRejectedJobs, fn ($a, $b) => Currency::paise($b['bank_rejected']) <=> Currency::paise($a['bank_rejected']));
+        }
 
         $utilization = $this->computeUtilization(
             Currency::paise($totals['collections']),
@@ -203,23 +343,19 @@ class CeoExecutiveService
         );
 
         return [
-            'job_count' => $base['job_count'],
+            'job_count' => $hasFilter ? count($filteredJobs) : $base['job_count'],
+            'total_job_count' => $base['job_count'],
             'filtered_count' => count($filteredJobs),
             'totals' => $totals,
             'utilization' => $utilization,
             'jobs' => $enrichedJobs,
             'filtered_jobs' => $filteredJobs,
-            'profit_leaders' => $base['profit_leaders'],
-            'loss_makers' => $base['loss_makers'],
-            'old_jobs' => $base['old_jobs'],
+            'profit_leaders' => array_slice($profitLeaders, 0, 8),
+            'loss_makers' => array_slice($lossMakers, 0, 8),
+            'old_jobs' => array_slice($oldJobs, 0, 8),
             'bank_rejected_jobs' => array_slice($bankRejectedJobs, 0, 8),
             'sbu_summary' => $sbuList,
             'sbu_options' => array_keys($sbuOptions),
-            'quick_jobs' => $allReports->take(40)->map(fn ($r) => [
-                'job_code' => $r->job_code,
-                'job_name' => $r->job_name,
-                'sbu' => $r->sbu,
-            ])->values()->all(),
         ];
     }
 

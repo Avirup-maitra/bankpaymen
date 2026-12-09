@@ -45,6 +45,13 @@ class BankStatementImport
                     } catch (\RuntimeException $e) {
                         throw new \RuntimeException($file->getClientOriginalName().': '.$e->getMessage(), 0, $e);
                     }
+                    $detectedBank = $parsed['controls']['detected_bank_type'] ?? null;
+                    if ($detectedBank && $detectedBank !== $bank) {
+                        throw new \RuntimeException(
+                            $file->getClientOriginalName().': Statement header carries '.($parsed['controls']['detected_ifsc'] ?? $detectedBank)
+                            .' ('.$detectedBank.'), but you selected '.$bank.'. Choose Bank = '.$detectedBank.' before importing.'
+                        );
+                    }
                     if ($replacement) {
                         if ($replacement->bank_type !== $bank || $replacement->account_number !== $parsed['account_number']
                             || $parsed['date_from'] !== $replacement->date_from->toDateString() || $parsed['date_to'] !== $replacement->date_to->toDateString()) {

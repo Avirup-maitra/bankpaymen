@@ -17,8 +17,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('/', [\App\Http\Controllers\CeoExecutiveController::class, 'index'])->name('index');
         Route::get('/search', [\App\Http\Controllers\CeoExecutiveController::class, 'search'])->name('search');
         Route::get('/export', [\App\Http\Controllers\CeoExecutiveController::class, 'portfolioExport'])->name('export-portfolio');
-        Route::get('/jobs/{job}', [\App\Http\Controllers\CeoExecutiveController::class, 'job'])->where('job', '[A-Za-z0-9]+')->name('job');
-        Route::get('/jobs/{job}/export', [\App\Http\Controllers\CeoExecutiveController::class, 'export'])->where('job', '[A-Za-z0-9]+')->name('export');
+        Route::get('/jobs/{job}', [\App\Http\Controllers\CeoExecutiveController::class, 'job'])->where('job', '[A-Za-z0-9_-]+')->name('job');
+        Route::get('/jobs/{job}/export', [\App\Http\Controllers\CeoExecutiveController::class, 'export'])->where('job', '[A-Za-z0-9_-]+')->name('export');
     });
 
     Route::get('/cash-flow', [\App\Http\Controllers\JobCashFlowController::class, 'index'])->name('cash-flow.index');
@@ -38,10 +38,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/cash-flow/sync-links', [\App\Http\Controllers\JobCashFlowController::class, 'syncLinks'])->name('cash-flow.sync-links');
     Route::get('/cash-flow/search', [\App\Http\Controllers\JobCashFlowController::class, 'search'])->name('cash-flow.search');
     Route::get('/cash-flow/updates', [\App\Http\Controllers\JobCashFlowController::class, 'updates'])->name('cash-flow.updates');
-    Route::get('/cash-flow/jobs/{job}', [\App\Http\Controllers\JobCashFlowController::class, 'job'])->where('job', '[A-Za-z0-9]+')->name('cash-flow.job');
-    Route::post('/cash-flow/jobs/{job}', [\App\Http\Controllers\JobCashFlowController::class, 'store'])->where('job', '[A-Za-z0-9]+')->name('cash-flow.job.store');
-    Route::post('/cash-flow/jobs/{job}/profile', [\App\Http\Controllers\JobCashFlowController::class, 'saveProfile'])->where('job', '[A-Za-z0-9]+')->name('cash-flow.job.profile');
-    Route::get('/cash-flow/jobs/{job}/updates', [\App\Http\Controllers\JobCashFlowController::class, 'updates'])->where('job', '[A-Za-z0-9]+')->name('cash-flow.job.updates');
+    Route::get('/cash-flow/jobs/{job}', [\App\Http\Controllers\JobCashFlowController::class, 'job'])->where('job', '[A-Za-z0-9_-]+')->name('cash-flow.job');
+    Route::post('/cash-flow/jobs/{job}', [\App\Http\Controllers\JobCashFlowController::class, 'store'])->where('job', '[A-Za-z0-9_-]+')->name('cash-flow.job.store');
+    Route::post('/cash-flow/jobs/{job}/profile', [\App\Http\Controllers\JobCashFlowController::class, 'saveProfile'])->where('job', '[A-Za-z0-9_-]+')->name('cash-flow.job.profile');
+    Route::get('/cash-flow/jobs/{job}/updates', [\App\Http\Controllers\JobCashFlowController::class, 'updates'])->where('job', '[A-Za-z0-9_-]+')->name('cash-flow.job.updates');
     Route::get('/cash-flow/{report}', [\App\Http\Controllers\JobCashFlowController::class, 'show'])->name('cash-flow.show');
     Route::delete('/cash-flow/{report}', [\App\Http\Controllers\JobCashFlowController::class, 'destroy'])->name('cash-flow.destroy');
     Route::get('/cash-flow/{report}/export', [\App\Http\Controllers\JobCashFlowController::class, 'export'])->name('cash-flow.export');
@@ -63,6 +63,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/reconciliation/brs/{session}', [\App\Http\Controllers\DirectBrsController::class, 'show'])->name('brs.show');
     Route::post('/reconciliation/brs/{session}/resolve', [\App\Http\Controllers\DirectBrsController::class, 'resolve'])->name('brs.resolve');
     Route::post('/reconciliation/brs/{session}/manual-match', [\App\Http\Controllers\DirectBrsController::class, 'manualMatch'])->name('brs.manual-match');
+    Route::post('/reconciliation/brs/{session}/manual-match-batch', [\App\Http\Controllers\DirectBrsController::class, 'manualMatchBatch'])->name('brs.manual-match-batch');
     Route::post('/reconciliation/brs/{session}/unmatch', [\App\Http\Controllers\DirectBrsController::class, 'unmatchManual'])->name('brs.unmatch');
     Route::post('/reconciliation/brs/{session}/approve-review', [\App\Http\Controllers\DirectBrsController::class, 'approveReview'])->name('brs.approve-review');
     Route::post('/reconciliation/brs/{session}/approve-all', [\App\Http\Controllers\DirectBrsController::class, 'approveAllReady'])->name('brs.approve-all');
@@ -113,6 +114,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // Transactions
     Route::get('/transactions', [BankTransactionController::class, 'index'])->name('transactions.index');
     Route::get('/transactions/export', [BankTransactionController::class, 'export'])->name('transactions.export');
+    Route::get('/transactions/supplier-history', [\App\Http\Controllers\SupplierPaymentHistoryController::class, 'index'])->name('transactions.supplier-history');
+    Route::get('/transactions/supplier-history/export', [\App\Http\Controllers\SupplierPaymentHistoryController::class, 'export'])->name('transactions.supplier-history.export');
     Route::get('/transactions/{bankTransaction}', [BankTransactionController::class, 'show'])->name('transactions.show');
     Route::post('/transactions/{bankTransaction}/job', [BankTransactionController::class, 'assignJob'])->name('transactions.job');
     Route::delete('/transactions/{bankTransaction}', [BankTransactionController::class, 'destroy'])

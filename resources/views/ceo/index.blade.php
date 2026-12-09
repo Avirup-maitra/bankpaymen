@@ -263,14 +263,14 @@
             <form method="GET" action="{{ route('ceo.index') }}" class="cf-inline ceo-sbu-filter">
                 @if($activeFilter !== 'all')<input type="hidden" name="filter" value="{{ $activeFilter }}">@endif
                 @if(request()->filled('q'))<input type="hidden" name="q" value="{{ request('q') }}">@endif
-                <label>Filter SBU
-                    <select name="sbu" onchange="this.form.submit()">
-                        <option value="">All SBUs</option>
-                        @foreach($brief['sbu_options'] as $sbuOpt)
-                            <option value="{{ $sbuOpt }}" @selected(strcasecmp($activeSbu, $sbuOpt) === 0)>{{ $sbuOpt }}</option>
-                        @endforeach
-                    </select>
-                </label>
+                <label for="ceo-sbu-select">Filter SBU</label>
+                <select id="ceo-sbu-select" name="sbu">
+                    <option value="">All SBUs</option>
+                    @foreach($brief['sbu_options'] as $sbuOpt)
+                        <option value="{{ $sbuOpt }}" @selected(strcasecmp($activeSbu, $sbuOpt) === 0)>{{ $sbuOpt }}</option>
+                    @endforeach
+                </select>
+                <button class="button secondary" type="submit">Apply SBU</button>
             </form>
         @endif
 

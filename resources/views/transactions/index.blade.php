@@ -2,6 +2,7 @@
 <script src="{{ asset('js/transaction-tools.js') }}?v={{ filemtime(public_path('js/transaction-tools.js')) }}" defer></script>
 <div class="payment-overview transaction-workspace">
     <div class="overview-heading"><div><p class="eyebrow">PAYMENT OPERATIONS</p><h1>Transactions</h1><p class="muted">Explore bank responses, payment references and account movements.</p></div>
+<a class="button primary" href="{{ route('transactions.supplier-history', ['supplier'=>request('beneficiary') ?: request('vendor_name'), 'name_mode'=>request('beneficiary') ? 'exact' : 'contains', 'date_from'=>request('date_from'), 'date_to'=>request('date_to')]) }}">Supplier payment history →</a>
 @can('reconciliation.view')
 <a class="button secondary" href="{{ route('reconciliation.index') }}">Reconcile payments →</a>
 @endcan
@@ -56,7 +57,7 @@
             <th>Bank / debit account</th><th>References</th><th>Job &amp; BRS link</th><th><a href="{{ request()->fullUrlWithQuery(['sort'=>'bank_status','direction'=>request('direction')==='asc'?'desc':'asc','page'=>1]) }}">Status ↕</a></th><th>Actions</th></tr></thead>
             <tbody>@forelse($transactions as $txn)
                 <tr><td class="no-wrap">{{ $txn->transaction_date?->format('d M Y') ?? '—' }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($txn->amount) }}</td>
-                <td><strong>{{ $txn->beneficiary_name ?: 'Unnamed beneficiary' }}</strong><small>{{ $txn->beneficiary_account_no ?: 'No beneficiary account' }}</small><small>{{ $txn->ifsc }}</small></td>
+                <td><a class="text-link" href="{{ route('transactions.supplier-history',['supplier'=>$txn->beneficiary_name,'name_mode'=>'exact']) }}"><strong>{{ $txn->beneficiary_name ?: 'Unnamed beneficiary' }}</strong></a><small>{{ $txn->beneficiary_account_no ?: 'No beneficiary account' }}</small><small>{{ $txn->ifsc }}</small></td>
                 <td><span class="bank-label">{{ $txn->file?->bank_type }}</span><small class="account-number">{{ $txn->debit_account_no ?: 'Not provided' }}</small></td>
                 <td><span>{{ $txn->payment_ref_no ?: $txn->transaction_id ?: '—' }}</span>@if($txn->utr_bank_remarks)<small title="{{ $txn->utr_bank_remarks }}" class="reference-detail">{{ $txn->utr_bank_remarks }}</small>@endif</td>
                 <td>

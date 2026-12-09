@@ -73,7 +73,7 @@
     </div>
 
     @if($sbuCounts->isNotEmpty())
-        <section class="report-panel" style="margin-top:20px">
+        <section class="report-panel">
             <div class="panel-heading">
                 <div>
                     <p class="eyebrow">BUSINESS UNIT COVERAGE</p>
@@ -101,7 +101,8 @@
             </div>
             <form method="GET" action="{{ route('cash-flow.sbu.index') }}" class="cf-inline">
                 @if(request()->filled('sbu'))<input type="hidden" name="sbu" value="{{ request('sbu') }}">@endif
-                <input name="q" value="{{ request('q') }}" placeholder="Search job, SBU, location, client…" maxlength="100">
+                <label for="sbu-master-q" class="sr-only">Search job code, SBU, location or client</label>
+                <input id="sbu-master-q" name="q" value="{{ request('q') }}" placeholder="Search job, SBU, location, client…" maxlength="100">
                 <button class="button primary">Filter</button>
             </form>
         </div>

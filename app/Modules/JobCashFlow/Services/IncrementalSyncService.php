@@ -92,7 +92,7 @@ class IncrementalSyncService
      *
      * @return array{high: int, normal: int, dormant: int, total: int}
      */
-    public function recomputePriorities(User $user): array
+    public function recomputePriorities(User $user, bool $recordLog = true): array
     {
         $startedAt = now();
         $today = CarbonImmutable::today();
@@ -142,7 +142,7 @@ class IncrementalSyncService
         $counts = ['high' => 0, 'normal' => 0, 'dormant' => 0, 'total' => count($allCodes)];
         $now = now();
 
-        DB::transaction(function () use ($user, $allCodes, $reportsByJob, $profiles, $recentBankJobs, $ceoByJob, $existingStates, $today, $now, $startedAt, &$counts) {
+        DB::transaction(function () use ($user, $allCodes, $reportsByJob, $profiles, $recentBankJobs, $ceoByJob, $existingStates, $today, $now, $startedAt, $recordLog, &$counts) {
             $batch = [];
             foreach ($allCodes as $jobCode) {
                 $report = $reportsByJob->get($jobCode);
@@ -178,18 +178,20 @@ class IncrementalSyncService
                 );
             }
 
-            CashFlowDeltaLog::create([
-                'user_id' => $user->id,
-                'source_type' => 'priority_scan',
-                'source_name' => 'Priority Refresh Evaluation',
-                'jobs_updated' => $counts['total'],
-                'rows_inserted' => 0,
-                'rows_skipped_duplicate' => 0,
-                'status' => 'completed',
-                'metadata' => $counts,
-                'started_at' => $startedAt,
-                'finished_at' => now(),
-            ]);
+            if ($recordLog) {
+                CashFlowDeltaLog::create([
+                    'user_id' => $user->id,
+                    'source_type' => 'priority_scan',
+                    'source_name' => 'Priority Refresh Evaluation',
+                    'jobs_updated' => $counts['total'],
+                    'rows_inserted' => 0,
+                    'rows_skipped_duplicate' => 0,
+                    'status' => 'completed',
+                    'metadata' => $counts,
+                    'started_at' => $startedAt,
+                    'finished_at' => now(),
+                ]);
+            }
         });
 
         return $counts;
@@ -576,7 +578,7 @@ class IncrementalSyncService
             }
 
             if ($stats['jobs_updated'] > 0) {
-                $this->recomputePriorities($user);
+                $this->recomputePriorities($user, false);
             }
 
             return $stats;

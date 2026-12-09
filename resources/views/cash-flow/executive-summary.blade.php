@@ -144,30 +144,39 @@
                 @csrf
                 <label>Contract / Order Value (₹)
                     <input type="number" step="0.01" min="0" name="contract_value" value="{{ old('contract_value', $profile?->contract_value) }}" placeholder="e.g. 120000000.00">
+                    @error('contract_value')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Budgeted / Estimated Cost (₹)
                     <input type="number" step="0.01" min="0" name="budgeted_cost" value="{{ old('budgeted_cost', $profile?->budgeted_cost) }}" placeholder="e.g. 95000000.00">
+                    @error('budgeted_cost')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Work / Billing Progress (%)
                     <input type="number" step="0.1" min="0" max="100" name="progress_percent" value="{{ old('progress_percent', $profile?->progress_percent) }}" placeholder="0–100">
+                    @error('progress_percent')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Recoverable Claims / Retention (₹)
                     <input type="number" step="0.01" min="0" name="recoverable_claims" value="{{ old('recoverable_claims', $profile?->recoverable_claims) }}" placeholder="e.g. 8500000.00">
+                    @error('recoverable_claims')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Planned Start Date
                     <input type="date" name="planned_start_date" value="{{ old('planned_start_date', $profile?->planned_start_date?->toDateString()) }}">
+                    @error('planned_start_date')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Planned Completion Date
                     <input type="date" name="planned_end_date" value="{{ old('planned_end_date', $profile?->planned_end_date?->toDateString()) }}">
+                    @error('planned_end_date')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Forecast Completion Date (Future)
                     <input type="date" name="forecast_end_date" value="{{ old('forecast_end_date', $profile?->forecast_end_date?->toDateString()) }}">
+                    @error('forecast_end_date')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label>Actual Completion Date
                     <input type="date" name="actual_end_date" value="{{ old('actual_end_date', $profile?->actual_end_date?->toDateString()) }}">
+                    @error('actual_end_date')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <label class="cf-exec-notes">Management Notes (Cost overrun drivers / recovery action)
                     <textarea name="notes" rows="2" maxlength="2000" placeholder="Optional notes on delays, extra claims, or cost recovery plan…">{{ old('notes', $profile?->notes) }}</textarea>
+                    @error('notes')<small class="cf-neg">{{ $message }}</small>@enderror
                 </label>
                 <div class="cf-exec-submit">
                     <button class="button primary" type="submit">Save job baseline &amp; recalculate</button>

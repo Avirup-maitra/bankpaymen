@@ -13,6 +13,7 @@ class BankStatementParser
         $header = null;
         $columns = [];
         $accounts = [];
+        $detectedIfsc = null;
         $aliases = [
             'no' => 'sequence', 'sno' => 'sequence', 'srno' => 'sequence', 'srlno' => 'sequence',
             'transactionid' => 'id', 'tranid' => 'id', 'txnid' => 'id',
@@ -29,16 +30,26 @@ class BankStatementParser
         foreach (array_slice($rows, 0, 50, true) as $index => $row) {
             $cells = array_values(array_map(fn ($v) => trim((string) $v), $row));
             foreach ($cells as $cIdx => $text) {
-                if (preg_match('/Transactions List.*?\(INR\)\s*-\s*[\'_]?([0-9]{5,50})\s*$/i', $text, $m)
-                    || preg_match('/^(?:Account(?:\s*(?:Number|No\.?))?|A\/C(?:\s*No\.?)?)\s*[:#-]\s*[\'_]?([0-9]{5,50})\s*$/i', $text, $m)) {
+                if (preg_match('/Transactions List.*?\(INR\)\s*-\s*[\'"_\s\x{00A0}]*([0-9]{5,50})\s*$/iu', $text, $m)
+                    || preg_match('/^(?:Account(?:\s*(?:Number|No\.?))?|A\/C(?:\s*No\.?)?)\s*[:#-]\s*[\'"_\s\x{00A0}]*([0-9]{5,50})\b/iu', $text, $m)) {
                     $accounts[] = $m[1];
                 } elseif (preg_match('/^(?:Account\s*(?:Number|No\.?)|A\/C(?:\s*No\.?)?)\s*[:#-]?$/i', $text)) {
                     for ($next = $cIdx + 1; $next < count($cells) && $next <= $cIdx + 3; $next++) {
-                        $cand = ltrim($cells[$next], "'_ \t");
+                        $cand = ErpWorkbook::cleanAccountPrefix($cells[$next]) ?? '';
                         if ($cand !== '') {
                             if (preg_match('/^([0-9]{5,50})\b/', $cand, $nm)) {
                                 $accounts[] = $nm[1];
                             }
+                            break;
+                        }
+                    }
+                }
+                if (preg_match('/^IFS\s*Code\s*[:#-]\s*([A-Z]{4}0[A-Z0-9]{6})\b/i', $text, $im)) {
+                    $detectedIfsc = strtoupper($im[1]);
+                } elseif (preg_match('/^IFS\s*Code\s*[:#-]?$/i', $text)) {
+                    for ($next = $cIdx + 1; $next < count($cells) && $next <= $cIdx + 3; $next++) {
+                        if (preg_match('/^([A-Z]{4}0[A-Z0-9]{6})\b/i', $cells[$next], $im)) {
+                            $detectedIfsc = strtoupper($im[1]);
                             break;
                         }
                     }
@@ -135,12 +146,13 @@ class BankStatementParser
                 if ($narration === '' || mb_strlen($narration) > 10000 || str_starts_with($narration, '=')) {
                     throw new \RuntimeException('Description is missing, too long, or contains a formula.');
                 }
-                $id = trim((string) $cell('id'));
-                $refCol = trim((string) $cell('ref_col'));
-                $refColClean = preg_match('/^(?:-|0+|NIL|N\/?A|NONE)$/i', $refCol) ? '' : $refCol;
-                if ($id === '' && $refColClean !== '') {
-                    $id = $refColClean;
+                $rawId = trim((string) $cell('id'));
+                if (strlen($rawId) > 100) {
+                    throw new \RuntimeException('Transaction ID or posted date is too long.');
                 }
+                $refCol = preg_replace('/\s+/', ' ', trim((string) $cell('ref_col')));
+                $refColClean = preg_match('/^(?:-|0+|NIL|N\/?A|NONE)$/i', $refCol) ? '' : $refCol;
+                $id = $rawId !== '' ? $rawId : ($refColClean !== '' ? mb_substr($refColClean, 0, 100) : '');
                 $posted = trim((string) $cell('posted'));
                 $sequence = trim((string) $cell('sequence'));
                 if (strlen($sequence) > 50) {
@@ -167,13 +179,17 @@ class BankStatementParser
                     $current = self::paise($balance);
                     if ($previousBalance !== null) {
                         $balanceChecks++;
-                        if ($previousBalance + $change !== $current) {
+                        $balanceDiffPaise = $current - $previousBalance - $change;
+                        if ($balanceDiffPaise !== 0) {
                             $balanceErrors[] = $sourceRow;
-                            $balanceReviewRows[] = $sourceRow;
-                            if ($lines) {
-                                $balanceReviewRows[] = end($lines)['source_row'];
+                            $isDisplayRounding = abs($balanceDiffPaise) <= 10 && max(abs($previousBalance), abs($current)) >= 1000000000;
+                            if (! $isDisplayRounding) {
+                                $balanceReviewRows[] = $sourceRow;
+                                if ($lines) {
+                                    $balanceReviewRows[] = end($lines)['source_row'];
+                                }
                             }
-                            $balanceDifferences[] = ['row' => $sourceRow, 'expected' => self::decimal($previousBalance + $change), 'actual' => self::decimal($current), 'difference' => self::decimal($current - $previousBalance - $change)];
+                            $balanceDifferences[] = ['row' => $sourceRow, 'expected' => self::decimal($previousBalance + $change), 'actual' => self::decimal($current), 'difference' => self::decimal($balanceDiffPaise)];
                         }
                     }
                     if (! $lines) {
@@ -259,7 +275,9 @@ class BankStatementParser
                 'balance_review_rows' => array_values(array_unique($balanceReviewRows)), 'sequence_gaps' => $sequenceGaps,
                 'in_file_duplicate_rows' => $inFileDuplicates, 'in_file_duplicate_debit' => self::decimal($dupDebits), 'in_file_duplicate_credit' => self::decimal($dupCredits),
                 'unique_debit_total' => self::decimal($debits - $dupDebits), 'unique_credit_total' => self::decimal($credits - $dupCredits),
-                'dominant_month' => $dominantMonth, 'spillover_dates' => $spilloverDates, 'parser_version' => 3]];
+                'dominant_month' => $dominantMonth, 'spillover_dates' => $spilloverDates, 'detected_ifsc' => $detectedIfsc,
+                'detected_bank_type' => $detectedIfsc && str_starts_with($detectedIfsc, 'SBIN') ? 'SBI' : ($detectedIfsc && str_starts_with($detectedIfsc, 'ICIC') ? 'ICICI' : null),
+                'parser_version' => 3]];
     }
 
     public static function money($value): string

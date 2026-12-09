@@ -378,11 +378,51 @@ class DirectBrsPaymentBridge
 
     private function accountNumbersForQuery(BankStatement $statement): array
     {
-        $acct = trim((string) $statement->account_number);
-        if ($acct === '') {
+        return self::accountNumbersForBank((string) $statement->bank_type, (string) $statement->account_number);
+    }
+
+    /**
+     * Preserve strict leading-zero account behavior for ICICI while normalizing cross-width CBS zero padding
+     * (11 <-> 17 digits) strictly for SBI corporate accounts (>= 10 unpadded digits).
+     *
+     * @return array<int, string>
+     */
+    public static function accountNumbersForBank(string $bankType, string $account): array
+    {
+        $acct = trim($account);
+        if ($acct === '' || ! preg_match('/^[0-9]{5,30}$/D', $acct)) {
             return [];
         }
-        return preg_match('/^[0-9]{5,30}$/D', $acct) ? [$acct] : [];
+        $candidates = [$acct];
+        if (strtoupper(trim($bankType)) === 'SBI') {
+            $unpadded = ltrim($acct, '0');
+            if ($unpadded !== '' && strlen($unpadded) >= 10 && strlen($unpadded) <= 17) {
+                $padded17 = str_pad($unpadded, 17, '0', STR_PAD_LEFT);
+                if ($acct === $unpadded || $acct === $padded17) {
+                    $candidates[] = $unpadded;
+                    $candidates[] = $padded17;
+                }
+            }
+        }
+
+        return array_values(array_unique($candidates));
+    }
+
+    public static function accountNumbersMatch(string $bankType, string $a, string $b): bool
+    {
+        $a = trim($a);
+        $b = trim($b);
+        if ($a === '' || $b === '') {
+            return false;
+        }
+        if ($a === $b) {
+            return true;
+        }
+        if (strtoupper(trim($bankType)) !== 'SBI') {
+            return false;
+        }
+
+        return in_array($b, self::accountNumbersForBank($bankType, $a), true);
     }
 
     private function key(?string $value): string

@@ -46,7 +46,7 @@ class ErpReconciliationController extends Controller
     {
         Gate::authorize('operate-payments');
         abort_unless(in_array($kind, ['mapping', 'cashbook']), 404);
-        $request->validate(['files' => 'required|array|min:1|max:5', 'files.*' => 'required|file|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html|max:10240', 'amount_column' => 'nullable|in:debit,credit']);
+        $request->validate(['files' => 'required|array|min:1|max:5', 'files.*' => 'required|file|extensions:csv,xlsx,xls,doc,rtf|mimes:csv,txt,xlsx,xls,html,doc,rtf|max:10240', 'amount_column' => 'nullable|in:debit,credit']);
         $batch = (string) Str::uuid();
         $count = 0;
         try {

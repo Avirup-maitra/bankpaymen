@@ -19,9 +19,10 @@ class BrsApprovalEvidence
         $statement = $statement->fresh();
         $hash = hash_init('sha256');
         foreach ([DirectBrsReconciliationService::class, DirectBrsPeriod::class, DirectBrsPaymentBridge::class, StatementReferences::class,
-            StatementTaxonomy::class, BankStatementParser::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, IciciReconciliationRules::class] as $class) {
+            StatementTaxonomy::class, BankStatementParser::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, AutoBrsRuleEngine::class, IciciReconciliationRules::class, SbiReconciliationRules::class, BrsAmountTolerance::class] as $class) {
             hash_update($hash, hash_file('sha256', (new \ReflectionClass($class))->getFileName()));
         }
+        hash_update($hash, json_encode(['rounding_limit_paise' => BrsAmountTolerance::limit()], JSON_THROW_ON_ERROR));
         $mapping = BankAccountMapping::where('user_id', $book->user_id)->where('erp_bank_name', $book->erp_bank_name)->first();
         foreach ([$book->only(['id', 'user_id', 'erp_bank_name', 'bank_type', 'account_number', 'file_hash', 'opening_balance', 'closing_balance', 'controls']),
             $statement->only(['id', 'user_id', 'bank_type', 'account_number', 'file_hash', 'status', 'controls']),
@@ -34,7 +35,8 @@ class BrsApprovalEvidence
             DB::table('bank_statement_lines')->where('bank_statement_id', $statement->id)
                 ->select(['id', 'source_row', 'statement_transaction_id', 'value_date', 'narration', 'direction', 'amount', 'balance', 'references', 'identity_hash']),
             DB::table('bank_transactions as p')->join('bank_files as f', 'f.id', '=', 'p.bank_file_id')
-                ->where('p.debit_account_no', $statement->account_number)->where('f.created_by', $statement->user_id)->where('f.bank_type', $statement->bank_type)
+                ->whereIn('p.debit_account_no', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
+                ->where('f.created_by', $statement->user_id)->where('f.bank_type', $statement->bank_type)
                 ->select(['p.id', 'p.bank_file_id', 'p.debit_account_no', 'p.invoice_id', 'p.transaction_id', 'p.payment_ref_no', 'p.customer_ref_no',
                     'p.instrument_no', 'p.utr_bank_remarks', 'p.beneficiary_name', 'p.amount', 'p.transaction_date', 'p.liquidation_date',
                     'p.bank_status', 'p.import_status', 'p.payment_identity', 'p.deleted_at', 'f.source_type', 'f.file_hash', 'f.status']),
@@ -83,7 +85,7 @@ class BrsApprovalEvidence
         abort_unless($actor->is_active && $actor->hasAccess('reconciliation.approve')
             && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
         $summary = $session->summary ?? [];
-        if (($summary['matching_mode'] ?? '') === 'icici_automatic') {
+        if (in_array($summary['matching_mode'] ?? '', ['icici_automatic', 'sbi_automatic'], true)) {
             throw ValidationException::withMessages(['approval' => 'This run finalizes qualifying transactions automatically. Resolve the remaining source exceptions and re-run.']);
         }
         if (($summary['engine_version'] ?? 0) < 4 || empty($summary['maker_id']) || empty($summary['approval_source_hash'])) {

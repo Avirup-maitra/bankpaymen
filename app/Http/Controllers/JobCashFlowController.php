@@ -75,21 +75,18 @@ class JobCashFlowController extends Controller
             $selectedData['executive'] = $analytics->buildExecutiveMetrics($selectedReport, $selectedData, $selectedProfile);
         }
 
-        $portfolioData = $selectedReport === null && $jobs->isNotEmpty()
-            ? $analytics->buildPortfolioSummary($jobs->getCollection(), $jobSummaries)
-            : null;
+        $portfolioData = null;
         $ceoPortfolio = null;
         if ($selectedReport === null && $jobs->isNotEmpty()) {
             $allPortfolioReports = $jobs->total() === $jobs->count()
                 ? $jobs->getCollection()
                 : (clone $jobsQuery)->orderBy('job_code')->get();
+            $allPortfolioSummaries = $jobs->total() === $jobs->count()
+                ? $jobSummaries
+                : $analytics->summarizeReports($allPortfolioReports);
+            $portfolioData = $analytics->buildPortfolioSummary($allPortfolioReports, $allPortfolioSummaries);
             $ceoPortfolio = $analytics->buildCeoPortfolioExecutive($request->user(), $allPortfolioReports);
         }
-
-        $quickJobs = CashFlowReport::currentJobs($request->user())
-            ->orderBy('job_code')
-            ->limit(30)
-            ->get(['id', 'job_code', 'job_name', 'sbu']);
 
         return view('cash-flow.index', [
             'jobs' => $jobs,
@@ -102,7 +99,6 @@ class JobCashFlowController extends Controller
             'selectedProfile' => $selectedProfile,
             'portfolioData' => $portfolioData,
             'ceoPortfolio' => $ceoPortfolio,
-            'quickJobs' => $quickJobs,
             'updatesVersion' => $version,
         ]);
     }
@@ -232,9 +228,13 @@ class JobCashFlowController extends Controller
 
     public function storeConsolidated(Request $request, CashFlowConsolidatedImport $importer, CashFlowImport $singleImporter)
     {
-        $request->validate([
-            'file' => 'required|file|max:25600|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html,text/html,text/plain,application/octet-stream,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        ]);
+        try {
+            $request->validate([
+                'file' => 'required|file|max:25600|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html,text/html,text/plain,application/octet-stream,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ]);
+        } catch (ValidationException $e) {
+            return back()->withErrors(['consolidated_file' => $e->validator->errors()->first()]);
+        }
 
         $uploaded = $request->file('file');
         try {
@@ -268,9 +268,13 @@ class JobCashFlowController extends Controller
 
     public function storeBaselines(Request $request, CashFlowBaselineImport $importer)
     {
-        $request->validate([
-            'file' => 'required|file|max:10240|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html',
-        ]);
+        try {
+            $request->validate([
+                'file' => 'required|file|max:10240|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html',
+            ]);
+        } catch (ValidationException $e) {
+            return back()->withErrors(['baseline_file' => $e->validator->errors()->first()]);
+        }
 
         try {
             $res = $importer->import($request->user(), $request->file('file'));
@@ -390,9 +394,13 @@ class JobCashFlowController extends Controller
 
     public function sbuImport(Request $request, JobSbuMappingImport $importer)
     {
-        $request->validate([
-            'file' => 'required|file|max:10240|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html',
-        ]);
+        try {
+            $request->validate([
+                'file' => 'required|file|max:10240|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html',
+            ]);
+        } catch (ValidationException $e) {
+            return back()->withErrors(['sbu_file' => $e->validator->errors()->first()]);
+        }
 
         try {
             $res = $importer->importUploaded($request->user(), $request->file('file'));
@@ -464,6 +472,7 @@ class JobCashFlowController extends Controller
             'tierCounts' => $tierCounts,
             'totalStates' => $totalStates,
             'activeTier' => $tier,
+            'searchQ' => (string) $request->input('q', ''),
             'reductionPct' => $totalStates > 0 ? round((1 - ($tierCounts['high'] / $totalStates)) * 100, 1) : 0.0,
             'oracleConfigured' => trim((string) config('bankfiles.oracle_sync.endpoint', '')) !== '',
             'pipelineHealth' => app(\App\Modules\JobCashFlow\Services\AutomationHealthService::class)->inspect(),
@@ -479,9 +488,13 @@ class JobCashFlowController extends Controller
 
     public function incrementalDelta(Request $request, IncrementalSyncService $sync, CashFlowImport $singleImporter)
     {
-        $request->validate([
-            'file' => 'required|file|max:25600|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html,text/html,text/plain,application/octet-stream,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        ]);
+        try {
+            $request->validate([
+                'file' => 'required|file|max:25600|extensions:csv,xlsx,xls|mimes:csv,txt,xlsx,xls,html,text/html,text/plain,application/octet-stream,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ]);
+        } catch (ValidationException $e) {
+            return back()->withErrors(['delta_file' => $e->validator->errors()->first()]);
+        }
 
         $uploaded = $request->file('file');
         try {
@@ -640,8 +653,8 @@ class JobCashFlowController extends Controller
             'budgeted_cost' => 'nullable|numeric|min:0|max:99999999999999.99',
             'planned_start_date' => 'nullable|date_format:Y-m-d',
             'planned_end_date' => 'nullable|date_format:Y-m-d'.($request->filled('planned_start_date') ? '|after_or_equal:planned_start_date' : ''),
-            'forecast_end_date' => 'nullable|date_format:Y-m-d',
-            'actual_end_date' => 'nullable|date_format:Y-m-d',
+            'forecast_end_date' => 'nullable|date_format:Y-m-d'.($request->filled('planned_start_date') ? '|after_or_equal:planned_start_date' : ''),
+            'actual_end_date' => 'nullable|date_format:Y-m-d'.($request->filled('planned_start_date') ? '|after_or_equal:planned_start_date' : ''),
             'progress_percent' => 'nullable|numeric|min:0|max:100',
             'recoverable_claims' => 'nullable|numeric|min:0|max:99999999999999.99',
             'notes' => 'nullable|string|max:2000',
@@ -670,10 +683,6 @@ class JobCashFlowController extends Controller
         $profile = CashFlowJobProfile::where('user_id', $report->user_id)->where('job_code', $report->job_code)->first();
         $data['executive'] = $analytics->buildExecutiveMetrics($report, $data, $profile);
         $related = CashFlowReport::visible($request->user())->snapshots()->where('job_code', $report->job_code)->where('period_from', $report->period_from)->where('period_to', $report->period_to)->where('id', '<>', $report->id)->count();
-        $quickJobs = CashFlowReport::currentJobs($request->user())
-            ->orderBy('job_code')
-            ->limit(30)
-            ->get(['id', 'job_code', 'job_name', 'sbu']);
 
         return view('cash-flow.show', array_merge([
             'report' => $report,
@@ -685,7 +694,6 @@ class JobCashFlowController extends Controller
                 ->paginate(50)->withQueryString(),
             'kinds' => CashFlowLine::KINDS,
             'related' => $related,
-            'quickJobs' => $quickJobs,
             'jobContext' => false,
             'dashboardUrl' => route('cash-flow.show', $report),
             'updatesVersion' => null,

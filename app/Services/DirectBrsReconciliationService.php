@@ -53,8 +53,9 @@ class DirectBrsReconciliationService
                     throw ValidationException::withMessages(['erp_file' => 'Upload an ERP bank account master mapping for '.$cashBook->erp_bank_name.' before reconciliation.']);
                 }
                 if (! preg_match('/^[0-9]{5,30}$/D', $statement->account_number)
-                    || $mapping->account_number !== $statement->account_number || $mapping->bank_type !== $statement->bank_type
-                    || ($cashBook->account_number !== '' && $cashBook->account_number !== $mapping->account_number)
+                    || $mapping->bank_type !== $statement->bank_type
+                    || ! DirectBrsPaymentBridge::accountNumbersMatch($statement->bank_type, $mapping->account_number, $statement->account_number)
+                    || ($cashBook->account_number !== '' && ! DirectBrsPaymentBridge::accountNumbersMatch($mapping->bank_type, $cashBook->account_number, $mapping->account_number))
                     || (! in_array($cashBook->bank_type, ['', 'UNMAPPED'], true) && $cashBook->bank_type !== $mapping->bank_type)) {
                     throw ValidationException::withMessages(['bank_statement_id' => 'Account or bank mismatch. The ERP ledger mapping must exactly match the statement bank and full account number, including leading zeros.']);
                 }
@@ -314,18 +315,24 @@ class DirectBrsReconciliationService
                 }
 
                 // Secondary passes strictly on unclaimed remainder (never promote to auto-matched; all stay in review):
-                // 1) Consolidated same-vendor + same-date N:1 payouts (e.g. Salary + TA/Arrears paid in one NEFT/RTGS)
-                $this->matchVendorDateBatches($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, max($tolerance, 15));
-                // 2) Delayed bank clearing 4..15d beyond narrow tolerance (e.g. month-end payroll cleared next month)
-                $this->matchDelayedSuggestions($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, $bridge, $tolerance, 15);
-                // 3) 1:N split bank tranches (e.g. >₹5 Cr RTGS / GST / EPFO splits)
-                $this->matchSplitBankTranches($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, max($tolerance, 5));
-                // 4) K===K equal-amount duplicate tickets/invoices for the same verified party (e.g. 2x ₹29,252 JCC or 4x ₹199 Balmer)
+                // 1) K===K equal-amount duplicate tickets/invoices first (prevent net batches from swallowing identical pairs)
                 $this->matchEqualCountPartyDuplicates($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, $tolerance);
-                $automatic = $statement->bank_type === 'ICICI' && config('bankfiles.icici_automatic_brs', true);
-                $automaticSummary = $automatic
-                    ? app(IciciReconciliationRules::class)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults)
-                    : null;
+                // 2) Consolidated same-vendor + same-date N:1 payouts (e.g. Salary + TA/Arrears or net-of-TDS paid in one NEFT/RTGS)
+                $this->matchVendorDateBatches($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, max($tolerance, 15));
+                // 3) Delayed bank clearing 4..15d beyond narrow tolerance (e.g. month-end payroll cleared next month)
+                $this->matchDelayedSuggestions($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, $bridge, $tolerance, 15);
+                // 4) 1:N split bank tranches (e.g. >₹5 Cr RTGS / GST / EPFO / SBI BG splits)
+                $this->matchSplitBankTranches($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, max($tolerance, 5));
+
+                $isIciciAuto = $statement->bank_type === 'ICICI' && config('bankfiles.icici_automatic_brs', true);
+                $isSbiAuto = $statement->bank_type === 'SBI' && config('bankfiles.sbi_automatic_brs', true);
+                $automatic = $isIciciAuto || $isSbiAuto;
+                $matchingMode = $isIciciAuto ? 'icici_automatic' : ($isSbiAuto ? 'sbi_automatic' : 'review');
+                $automaticSummary = match (true) {
+                    $isIciciAuto => app(IciciReconciliationRules::class)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults),
+                    $isSbiAuto => app(SbiReconciliationRules::class)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults),
+                    default => null,
+                };
                 $previousSessionId = DirectBrsSession::where('erp_cash_book_id', $cashBook->id)
                     ->where('bank_statement_id', $statement->id)->max('id');
 
@@ -370,10 +377,29 @@ class DirectBrsReconciliationService
                     }
                     $serialized = $result;
                     $serialized['match_evidence'] = $result['match_evidence'] === null ? null : json_encode($result['match_evidence'], JSON_THROW_ON_ERROR);
-                    $snapshots[] = ['direct_brs_session_id' => $session->id, 'erp_cash_book_entry_id' => $erp->id,
-                        'created_at' => $stamp, 'updated_at' => $stamp] + $serialized;
-                    $erpWrites[] = array_replace($erp->getAttributes(), $serialized, ['checked_at' => $stamp, 'updated_at' => $stamp,
-                        'resolution_status' => 'open', 'review_note' => null]);
+                    $snapshots[] = [
+                        'direct_brs_session_id' => $session->id,
+                        'erp_cash_book_entry_id' => $erp->id,
+                        'brs_status' => $serialized['brs_status'],
+                        'matched_statement_line_id' => $serialized['matched_statement_line_id'] ?? null,
+                        'match_group_id' => $serialized['match_group_id'] ?? null,
+                        'match_rule' => $serialized['match_rule'] ?? null,
+                        'discrepancy_type' => $serialized['discrepancy_type'] ?? null,
+                        'match_evidence' => $serialized['match_evidence'],
+                        'resolution_status' => $serialized['resolution_status'] ?? 'open',
+                        'review_note' => $serialized['review_note'] ?? null,
+                        'created_at' => $stamp,
+                        'updated_at' => $stamp,
+                    ];
+                    $erpPayload = array_intersect_key($serialized, array_flip([
+                        'brs_status', 'matched_statement_line_id', 'match_rule', 'discrepancy_type', 'match_evidence', 'match_group_id',
+                    ]));
+                    $erpWrites[] = array_replace($erp->getAttributes(), $erpPayload, [
+                        'checked_at' => $stamp,
+                        'updated_at' => $stamp,
+                        'resolution_status' => $serialized['resolution_status'] ?? 'open',
+                        'review_note' => $serialized['review_note'] ?? null,
+                    ]);
                 }
                 foreach ($allBank as $sl) {
                     if (isset($period['duplicate_rows'][$sl->source_row])) {
@@ -440,8 +466,21 @@ class DirectBrsReconciliationService
                         }
                     }
                     $plan['erp_entry_ids'] = $plan['erp_entry_ids'] === null ? null : json_encode($plan['erp_entry_ids'], JSON_THROW_ON_ERROR);
-                    $bankWrites[] = ['direct_brs_session_id' => $session->id, 'bank_statement_line_id' => $sl->id,
-                        'created_at' => $stamp, 'updated_at' => $stamp] + $plan;
+                    $bankWrites[] = [
+                        'direct_brs_session_id' => $session->id,
+                        'bank_statement_line_id' => $sl->id,
+                        'brs_status' => $plan['brs_status'],
+                        'erp_cash_book_entry_id' => $plan['erp_cash_book_entry_id'] ?? null,
+                        'erp_entry_ids' => $plan['erp_entry_ids'],
+                        'variance_amount' => $plan['variance_amount'] ?? '0.00',
+                        'match_rule' => $plan['match_rule'] ?? null,
+                        'discrepancy_note' => $plan['discrepancy_note'] ?? null,
+                        'resolution_status' => $plan['resolution_status'] ?? 'open',
+                        'review_note' => $plan['review_note'] ?? null,
+                        'evidence' => is_array($plan['evidence'] ?? null) ? json_encode($plan['evidence'], JSON_THROW_ON_ERROR) : ($plan['evidence'] ?? null),
+                        'created_at' => $stamp,
+                        'updated_at' => $stamp,
+                    ];
                 }
                 foreach (array_chunk($erpWrites, 300) as $chunk) {
                     DB::table('erp_cash_book_entries')->upsert($chunk, ['id'], ['brs_status', 'matched_statement_line_id', 'match_rule', 'discrepancy_type',
@@ -458,6 +497,12 @@ class DirectBrsReconciliationService
                     - $unresolved['erp_dr'] + $unresolved['erp_cr']
                     + $unresolved['bank_dr'] - $unresolved['bank_cr']
                     + $sisoDr - $sisoCr;
+                $rounding = $automaticSummary['rounding'] ?? ['limit'=>'0.00','group_count'=>0,'net'=>'0.00','absolute'=>'0.00'];
+                $roundingNet = BankStatementParser::paise($rounding['net']);
+                $roundingAbs = BankStatementParser::paise($rounding['absolute']);
+                $unadjustedProof = $reconciled !== null && $period['erp_closing'] !== null
+                    ? BankStatementParser::decimal($reconciled - BankStatementParser::paise($period['erp_closing'])) : null;
+                if ($reconciled !== null) $reconciled += $roundingNet;
                 $proof = $reconciled !== null && $period['erp_closing'] !== null
                     ? BankStatementParser::decimal($reconciled - BankStatementParser::paise($period['erp_closing'])) : null;
                 $breaksSumPaise = array_sum(array_map(fn ($b) => BankStatementParser::paise($b['difference']), $period['balance_breaks']));
@@ -469,9 +514,10 @@ class DirectBrsReconciliationService
                 $session->update(['status' => $status, 'matched_count' => $matchedCount, 'matched_amount' => BankStatementParser::decimal($matchedPaise),
                     'unpresented_erp_dr_amount' => BankStatementParser::decimal($unpresentedDr), 'uncredited_erp_cr_amount' => BankStatementParser::decimal($uncreditedCr),
                     'unbooked_bank_dr_amount' => BankStatementParser::decimal($unbookedDr), 'unbooked_bank_cr_amount' => BankStatementParser::decimal($unbookedCr),
-                    'variance_amount' => BankStatementParser::decimal($variance), 'proof_difference' => $proof,
-                    'summary' => ['engine_version' => $automatic ? 5 : 4, 'matching_mode' => $automatic ? 'icici_automatic' : 'review',
+                    'variance_amount' => BankStatementParser::decimal($variance + $roundingAbs), 'proof_difference' => $proof,
+                    'summary' => ['engine_version' => $automatic ? 6 : 4, 'matching_mode' => $matchingMode,
                         'automatic_rules' => $automaticSummary, 'previous_session_id' => $previousSessionId,
+                        'rounding_adjustments' => $rounding, 'unadjusted_proof_difference' => $unadjustedProof,
                         'maker_id' => $actor->id, 'erp_snapshots' => true, 'reference_candidate_limit_rows' => count($overflows),
                         'period_from' => $period['from'], 'period_to' => $period['to'],
                         'bank_opening' => $period['bank_opening'], 'erp_opening' => $period['erp_opening'], 'opening_difference' => $period['opening_difference'],
@@ -510,6 +556,7 @@ class DirectBrsReconciliationService
             });
         } finally {
             $lock->release();
+            $this->syncCashFlowLinks($actor->id, $cashBook->user_id);
         }
     }
 
@@ -602,6 +649,7 @@ class DirectBrsReconciliationService
             });
         } finally {
             $lock->release();
+            $this->syncCashFlowLinks($actor->id, $session->user_id);
         }
     }
 
@@ -650,6 +698,7 @@ class DirectBrsReconciliationService
             });
         } finally {
             $lock->release();
+            $this->syncCashFlowLinks($actor->id, $session->user_id);
         }
     }
 
@@ -866,173 +915,16 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $erpIds, $bankIds, $cleanNote, $actor, $allowVariance) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
-
-                $erpStates = DB::table('direct_brs_erp_states as s')
-                    ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
-                    ->where('s.direct_brs_session_id', $session->id)
-                    ->whereIn('s.erp_cash_book_entry_id', $erpIds)
-                    ->select([
-                        's.id as state_id', 's.erp_cash_book_entry_id', 's.brs_status', 's.matched_statement_line_id',
-                        's.match_group_id', 's.match_rule', 's.discrepancy_type', 's.match_evidence', 's.resolution_status', 's.review_note',
-                        'e.amount', 'e.bank_direction',
-                    ])->get();
-
-                if ($erpStates->count() !== count($erpIds)) {
-                    throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries do not belong to this BRS session.']);
-                }
-                foreach ($erpStates as $es) {
-                    if (in_array($es->brs_status, ['matched', 'batch_matched', 'out_of_period'], true)) {
-                        throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries are already matched or outside the period. Refresh and try again.']);
-                    }
-                }
-
-                $bankStates = DirectBrsLineState::where('direct_brs_session_id', $session->id)
-                    ->whereIn('bank_statement_line_id', $bankIds)
-                    ->with('statementLine:id,amount,direction,source_row')
-                    ->get();
-
-                if ($bankStates->count() !== count($bankIds)) {
-                    throw ValidationException::withMessages(['manual_match' => 'One or more selected bank statement lines do not belong to this BRS session.']);
-                }
-                foreach ($bankStates as $bs) {
-                    if (! $bs->statementLine || in_array($bs->brs_status, ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'], true)) {
-                        throw ValidationException::withMessages(['manual_match' => 'One or more selected bank lines are already matched or excluded (sweep/duplicate/out-of-period).']);
-                    }
-                }
-
-                $erpNet = 0;
-                $erpAbs = 0;
-                foreach ($erpStates as $es) {
-                    $p = BankStatementParser::paise((string) $es->amount);
-                    $erpAbs += $p;
-                    $erpNet += $p * ($es->bank_direction === 'DR' ? 1 : -1);
-                }
-                $bankNet = 0;
-                $bankAbs = 0;
-                foreach ($bankStates as $bs) {
-                    $p = BankStatementParser::paise((string) $bs->statementLine->amount);
-                    $bankAbs += $p;
-                    $bankNet += $p * ($bs->statementLine->direction === 'DR' ? 1 : -1);
-                }
-
-                $variancePaise = $bankNet - $erpNet;
-                $absVariance = abs($variancePaise);
-                $maxAuthorizedVariance = 500; // ₹5.00 hard ceiling for rounding / small bank charge variances
-                if ($erpNet === 0 || $bankNet === 0 || ($variancePaise !== 0 && (! $allowVariance || $absVariance > $maxAuthorizedVariance))) {
-                    $msg = $variancePaise !== 0 && $absVariance <= $maxAuthorizedVariance
-                        ? sprintf(
-                            'Amounts differ by ₹%s (ERP ₹%s vs Bank ₹%s). Tick "Authorize rounding variance" and explain the difference to match.',
-                            BankStatementParser::decimal($absVariance),
-                            BankStatementParser::decimal($erpNet),
-                            BankStatementParser::decimal($bankNet)
-                        )
-                        : sprintf(
-                            'Amounts do not balance: ERP net ₹%s vs Bank net ₹%s (difference ₹%s). Signed paise must balance within ₹5.00 even with variance authorization.',
-                            BankStatementParser::decimal($erpNet),
-                            BankStatementParser::decimal($bankNet),
-                            BankStatementParser::decimal($erpNet - $bankNet)
-                        );
-                    throw ValidationException::withMessages(['manual_match' => $msg]);
-                }
-
-                sort($erpIds);
-                sort($bankIds);
-                $isGroup = count($erpIds) > 1 || count($bankIds) > 1;
-                $targetStatus = $isGroup ? 'batch_matched' : 'matched';
-                $groupId = (string) Str::uuid();
-                $stamp = now();
-
-                $prevBankMap = [];
-                foreach ($bankStates as $bs) {
-                    $prevBankMap[$bs->bank_statement_line_id] = [
-                        'brs_status' => $bs->brs_status,
-                        'match_rule' => $bs->match_rule,
-                        'discrepancy_note' => $bs->discrepancy_note,
-                        'variance_amount' => $bs->variance_amount,
-                        'resolution_status' => $bs->resolution_status,
-                        'review_note' => $bs->review_note,
-                    ];
+                $fingerprint = $session->summary['approval_source_hash'] ?? '';
+                if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
+                    throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before making new manual matches.']);
                 }
 
                 $isLatestSession = (int) DirectBrsSession::where('erp_cash_book_id', $session->erp_cash_book_id)
                     ->where('bank_statement_id', $session->bank_statement_id)
                     ->max('id') === (int) $session->id;
 
-                $leaderWritten = false;
-                foreach ($erpStates as $es) {
-                    $existingEv = $es->match_evidence ? json_decode($es->match_evidence, true) : [];
-                    $isLeader = ! $leaderWritten;
-                    $leaderWritten = true;
-                    $evidence = [
-                        'decision' => 'manual_side_by_side',
-                        'explanation' => ($variancePaise !== 0
-                            ? 'Manually matched side-by-side with authorized ₹'.BankStatementParser::decimal($absVariance).' variance by '.$actor->name.': '
-                            : 'Manually matched side-by-side by '.$actor->name.': ').$cleanNote,
-                        'erp_entry_ids' => $erpIds,
-                        'group_statement_line_ids' => $bankIds,
-                        'individual_allocation_known' => ! $isGroup,
-                        'signed_erp_paise' => $erpNet,
-                        'signed_bank_paise' => $bankNet,
-                        'manual_variance_paise' => $isLeader ? $variancePaise : 0,
-                        'manual_variance_group_leader' => $isLeader,
-                        'manual_matched_by' => $actor->id,
-                        'manual_matched_at' => $stamp->toIso8601String(),
-                        'manual_note' => $cleanNote,
-                        'previous_erp_state' => [
-                            'brs_status' => $es->brs_status,
-                            'match_rule' => $es->match_rule,
-                            'discrepancy_type' => $es->discrepancy_type,
-                            'matched_statement_line_id' => $es->matched_statement_line_id,
-                            'match_group_id' => $es->match_group_id,
-                            'resolution_status' => $es->resolution_status,
-                            'review_note' => $es->review_note,
-                            'explanation' => is_array($existingEv) ? ($existingEv['explanation'] ?? null) : null,
-                        ],
-                        'previous_bank_states' => $prevBankMap,
-                    ];
-                    $evJson = json_encode($evidence, JSON_THROW_ON_ERROR);
-
-                    DB::table('direct_brs_erp_states')->where('id', $es->state_id)->update([
-                        'brs_status' => $targetStatus,
-                        'matched_statement_line_id' => $bankIds[0],
-                        'match_group_id' => $groupId,
-                        'match_rule' => 'manual_side_by_side',
-                        'discrepancy_type' => null,
-                        'match_evidence' => $evJson,
-                        'resolution_status' => 'approved',
-                        'review_note' => $cleanNote,
-                        'updated_at' => $stamp,
-                    ]);
-
-                    if ($isLatestSession) {
-                        DB::table('erp_cash_book_entries')->where('id', $es->erp_cash_book_entry_id)->update([
-                            'brs_status' => $targetStatus,
-                            'matched_statement_line_id' => $bankIds[0],
-                            'match_group_id' => $groupId,
-                            'match_rule' => 'manual_side_by_side',
-                            'discrepancy_type' => null,
-                            'match_evidence' => $evJson,
-                            'resolution_status' => 'approved',
-                            'review_note' => $cleanNote,
-                            'updated_at' => $stamp,
-                        ]);
-                    }
-                }
-
-                foreach ($bankStates as $idx => $bs) {
-                    $bs->update([
-                        'brs_status' => $targetStatus,
-                        'erp_cash_book_entry_id' => count($erpIds) === 1 ? $erpIds[0] : null,
-                        'erp_entry_ids' => $erpIds,
-                        'variance_amount' => ($idx === 0 && $absVariance > 0) ? BankStatementParser::decimal($absVariance) : '0.00',
-                        'match_rule' => 'manual_side_by_side',
-                        'resolution_status' => 'approved',
-                        'review_note' => $cleanNote,
-                        'discrepancy_note' => ($variancePaise !== 0
-                            ? 'Manual match (authorized variance ₹'.BankStatementParser::decimal($absVariance).'): '
-                            : 'Manual side-by-side match: ').$cleanNote,
-                    ]);
-                }
+                $res = $this->applyManualPairInTransaction($session, $isLatestSession, $erpIds, $bankIds, $cleanNote, $actor, $allowVariance);
 
                 $this->recalculateSessionTotals($session);
 
@@ -1042,25 +934,301 @@ class DirectBrsReconciliationService
                     'entity_type' => 'direct_brs_session',
                     'entity_id' => $session->id,
                     'metadata' => [
-                        'group_id' => $groupId,
-                        'erp_entry_ids' => $erpIds,
-                        'bank_line_ids' => $bankIds,
-                        'net_amount' => BankStatementParser::decimal($erpNet),
+                        'group_id' => $res['group_id'],
+                        'erp_entry_ids' => $res['erp_ids'],
+                        'bank_line_ids' => $res['bank_ids'],
+                        'net_amount' => BankStatementParser::decimal($res['erp_net']),
                         'note' => $cleanNote,
                     ],
                 ]);
 
                 return [
-                    'matched_count' => count($erpIds),
-                    'bank_count' => count($bankIds),
-                    'status' => $targetStatus,
-                    'amount' => BankStatementParser::decimal($erpAbs),
-                    'group_id' => $groupId,
+                    'matched_count' => $res['matched_count'],
+                    'bank_count' => $res['bank_count'],
+                    'status' => $res['status'],
+                    'amount' => $res['amount'],
+                    'group_id' => $res['group_id'],
                 ];
             });
         } finally {
             $lock->release();
+            $this->syncCashFlowLinks($actor->id, $session->user_id);
         }
+    }
+
+    /**
+     * Atomically confirm multiple non-overlapping Suggested Counterpart groups in a single audit-logged transaction.
+     *
+     * @param  array<int, array{erp_entry_ids: array<int, int>, bank_line_ids: array<int, int>}>  $pairs
+     */
+    public function manualMatchBatch(DirectBrsSession $session, array $pairs, string $note, User $actor, bool $allowVariance = false): array
+    {
+        abort_unless($actor->is_active && $actor->hasAccess('reconciliation.approve')
+            && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+
+        $cleanNote = trim($note);
+        if (! $pairs || count($pairs) > 200 || $cleanNote === '' || mb_strlen($cleanNote) > 2000) {
+            throw ValidationException::withMessages(['manual_match' => 'Select 1–200 suggested counterpart pairs and enter an audit note (up to 2,000 chars).']);
+        }
+
+        $normalized = [];
+        $seenErp = [];
+        $seenBank = [];
+        foreach ($pairs as $pair) {
+            $eIds = array_values(array_unique(array_map('intval', array_filter($pair['erp_entry_ids'] ?? [], fn ($v) => ctype_digit((string) $v) || is_int($v)))));
+            $bIds = array_values(array_unique(array_map('intval', array_filter($pair['bank_line_ids'] ?? [], fn ($v) => ctype_digit((string) $v) || is_int($v)))));
+            if (! $eIds || ! $bIds || count($eIds) > 20 || count($bIds) > 20) {
+                throw ValidationException::withMessages(['manual_match' => 'Each suggested pair must include valid ERP and Bank IDs.']);
+            }
+            foreach ($eIds as $eid) {
+                if (isset($seenErp[$eid])) {
+                    throw ValidationException::withMessages(['manual_match' => 'Duplicate ERP entry detected across selected suggested pairs.']);
+                }
+                $seenErp[$eid] = true;
+            }
+            foreach ($bIds as $bid) {
+                if (isset($seenBank[$bid])) {
+                    throw ValidationException::withMessages(['manual_match' => 'Duplicate Bank line detected across selected suggested pairs.']);
+                }
+                $seenBank[$bid] = true;
+            }
+            $normalized[] = ['erp_ids' => $eIds, 'bank_ids' => $bIds];
+        }
+
+        $lock = Cache::lock('direct-brs-'.$session->user_id, 600);
+        if (! $lock->get()) {
+            throw ValidationException::withMessages(['manual_match' => 'Another BRS operation is active for this owner. Please wait.']);
+        }
+
+        try {
+            return DB::transaction(function () use ($session, $normalized, $cleanNote, $actor, $allowVariance) {
+                $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $fingerprint = $session->summary['approval_source_hash'] ?? '';
+                if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
+                    throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before confirming suggested pairs.']);
+                }
+
+                $isLatestSession = (int) DirectBrsSession::where('erp_cash_book_id', $session->erp_cash_book_id)
+                    ->where('bank_statement_id', $session->bank_statement_id)
+                    ->max('id') === (int) $session->id;
+
+                $erpTotal = 0;
+                $bankTotal = 0;
+                $absPaise = 0;
+                $groupIds = [];
+                foreach ($normalized as $pair) {
+                    $res = $this->applyManualPairInTransaction($session, $isLatestSession, $pair['erp_ids'], $pair['bank_ids'], $cleanNote, $actor, $allowVariance);
+                    $erpTotal += $res['matched_count'];
+                    $bankTotal += $res['bank_count'];
+                    $absPaise += $res['erp_abs'];
+                    $groupIds[] = $res['group_id'];
+                }
+
+                $this->recalculateSessionTotals($session);
+
+                AuditLog::create([
+                    'user_id' => $actor->id,
+                    'action' => 'direct_brs_manual_batch_matched',
+                    'entity_type' => 'direct_brs_session',
+                    'entity_id' => $session->id,
+                    'metadata' => [
+                        'pair_count' => count($groupIds),
+                        'group_ids' => $groupIds,
+                        'erp_count' => $erpTotal,
+                        'bank_count' => $bankTotal,
+                        'amount' => BankStatementParser::decimal($absPaise),
+                        'note' => $cleanNote,
+                    ],
+                ]);
+
+                return [
+                    'pair_count' => count($groupIds),
+                    'matched_count' => $erpTotal,
+                    'bank_count' => $bankTotal,
+                    'amount' => BankStatementParser::decimal($absPaise),
+                ];
+            });
+        } finally {
+            $lock->release();
+            $this->syncCashFlowLinks($actor->id, $session->user_id);
+        }
+    }
+
+    /** @return array{matched_count: int, bank_count: int, status: string, amount: string, erp_abs: int, erp_net: int, erp_ids: array<int, int>, bank_ids: array<int, int>, group_id: string} */
+    private function applyManualPairInTransaction(DirectBrsSession $session, bool $isLatestSession, array $erpIds, array $bankIds, string $cleanNote, User $actor, bool $allowVariance): array
+    {
+        $erpStates = DB::table('direct_brs_erp_states as s')
+            ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
+            ->where('s.direct_brs_session_id', $session->id)
+            ->whereIn('s.erp_cash_book_entry_id', $erpIds)
+            ->select([
+                's.id as state_id', 's.erp_cash_book_entry_id', 's.brs_status', 's.matched_statement_line_id',
+                's.match_group_id', 's.match_rule', 's.discrepancy_type', 's.match_evidence', 's.resolution_status', 's.review_note',
+                'e.amount', 'e.bank_direction',
+            ])->get();
+
+        if ($erpStates->count() !== count($erpIds)) {
+            throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries do not belong to this BRS session.']);
+        }
+        foreach ($erpStates as $es) {
+            if (in_array($es->brs_status, ['matched', 'batch_matched', 'out_of_period'], true)) {
+                throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries are already matched or outside the period. Refresh and try again.']);
+            }
+        }
+
+        $bankStates = DirectBrsLineState::where('direct_brs_session_id', $session->id)
+            ->whereIn('bank_statement_line_id', $bankIds)
+            ->with('statementLine:id,amount,direction,source_row')
+            ->get();
+
+        if ($bankStates->count() !== count($bankIds)) {
+            throw ValidationException::withMessages(['manual_match' => 'One or more selected bank statement lines do not belong to this BRS session.']);
+        }
+        foreach ($bankStates as $bs) {
+            if (! $bs->statementLine || in_array($bs->brs_status, ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'], true)) {
+                throw ValidationException::withMessages(['manual_match' => 'One or more selected bank lines are already matched or excluded (sweep/duplicate/out-of-period).']);
+            }
+        }
+
+        $erpNet = 0;
+        $erpAbs = 0;
+        foreach ($erpStates as $es) {
+            $p = BankStatementParser::paise((string) $es->amount);
+            $erpAbs += $p;
+            $erpNet += $p * ($es->bank_direction === 'DR' ? 1 : -1);
+        }
+        $bankNet = 0;
+        foreach ($bankStates as $bs) {
+            $p = BankStatementParser::paise((string) $bs->statementLine->amount);
+            $bankNet += $p * ($bs->statementLine->direction === 'DR' ? 1 : -1);
+        }
+
+        $variancePaise = $bankNet - $erpNet;
+        $absVariance = abs($variancePaise);
+        $maxAuthorizedVariance = BrsAmountTolerance::limit();
+        if (! BrsAmountTolerance::accepts($erpNet, $bankNet, $maxAuthorizedVariance) || ($variancePaise !== 0 && ! $allowVariance)) {
+            $msg = $variancePaise !== 0 && $absVariance <= $maxAuthorizedVariance
+                ? sprintf(
+                    'Amounts differ by ₹%s (ERP ₹%s vs Bank ₹%s). Tick "Authorize rounding variance" and explain the difference to match.',
+                    BankStatementParser::decimal($absVariance),
+                    BankStatementParser::decimal($erpNet),
+                    BankStatementParser::decimal($bankNet)
+                )
+                : sprintf(
+                    'Amounts do not balance: ERP net ₹%s vs Bank net ₹%s (difference ₹%s). Net directions must agree and the whole-group difference must not exceed the configured INR 1.00 maximum.',
+                    BankStatementParser::decimal($erpNet),
+                    BankStatementParser::decimal($bankNet),
+                    BankStatementParser::decimal($erpNet - $bankNet)
+                );
+            throw ValidationException::withMessages(['manual_match' => $msg]);
+        }
+
+        sort($erpIds);
+        sort($bankIds);
+        $isGroup = count($erpIds) > 1 || count($bankIds) > 1;
+        $targetStatus = $isGroup ? 'batch_matched' : 'matched';
+        $groupId = (string) Str::uuid();
+        $stamp = now();
+
+        $prevBankMap = [];
+        foreach ($bankStates as $bs) {
+            $prevBankMap[$bs->bank_statement_line_id] = [
+                'brs_status' => $bs->brs_status,
+                'match_rule' => $bs->match_rule,
+                'discrepancy_note' => $bs->discrepancy_note,
+                'variance_amount' => $bs->variance_amount,
+                'resolution_status' => $bs->resolution_status,
+                'review_note' => $bs->review_note,
+            ];
+        }
+
+        $leaderWritten = false;
+        foreach ($erpStates as $es) {
+            $existingEv = $es->match_evidence ? json_decode($es->match_evidence, true) : [];
+            $isLeader = ! $leaderWritten;
+            $leaderWritten = true;
+            $evidence = [
+                'decision' => 'manual_side_by_side',
+                'explanation' => ($variancePaise !== 0
+                    ? 'Manually matched side-by-side with authorized ₹'.BankStatementParser::decimal($absVariance).' variance by '.$actor->name.': '
+                    : 'Manually matched side-by-side by '.$actor->name.': ').$cleanNote,
+                'erp_entry_ids' => $erpIds,
+                'group_statement_line_ids' => $bankIds,
+                'individual_allocation_known' => ! $isGroup,
+                'signed_erp_paise' => $erpNet,
+                'signed_bank_paise' => $bankNet,
+                'manual_variance_paise' => $isLeader ? $variancePaise : 0,
+                'manual_variance_group_leader' => $isLeader,
+                'manual_matched_by' => $actor->id,
+                'manual_matched_at' => $stamp->toIso8601String(),
+                'manual_note' => $cleanNote,
+                'previous_erp_state' => [
+                    'brs_status' => $es->brs_status,
+                    'match_rule' => $es->match_rule,
+                    'discrepancy_type' => $es->discrepancy_type,
+                    'matched_statement_line_id' => $es->matched_statement_line_id,
+                    'match_group_id' => $es->match_group_id,
+                    'resolution_status' => $es->resolution_status,
+                    'review_note' => $es->review_note,
+                    'explanation' => is_array($existingEv) ? ($existingEv['explanation'] ?? null) : null,
+                ],
+                'previous_bank_states' => $prevBankMap,
+            ];
+            $evJson = json_encode($evidence, JSON_THROW_ON_ERROR);
+
+            DB::table('direct_brs_erp_states')->where('id', $es->state_id)->update([
+                'brs_status' => $targetStatus,
+                'matched_statement_line_id' => $bankIds[0],
+                'match_group_id' => $groupId,
+                'match_rule' => 'manual_side_by_side',
+                'discrepancy_type' => null,
+                'match_evidence' => $evJson,
+                'resolution_status' => 'approved',
+                'review_note' => $cleanNote,
+                'updated_at' => $stamp,
+            ]);
+
+            if ($isLatestSession) {
+                DB::table('erp_cash_book_entries')->where('id', $es->erp_cash_book_entry_id)->update([
+                    'brs_status' => $targetStatus,
+                    'matched_statement_line_id' => $bankIds[0],
+                    'match_group_id' => $groupId,
+                    'match_rule' => 'manual_side_by_side',
+                    'discrepancy_type' => null,
+                    'match_evidence' => $evJson,
+                    'resolution_status' => 'approved',
+                    'review_note' => $cleanNote,
+                    'updated_at' => $stamp,
+                ]);
+            }
+        }
+
+        foreach ($bankStates as $idx => $bs) {
+            $bs->update([
+                'brs_status' => $targetStatus,
+                'erp_cash_book_entry_id' => count($erpIds) === 1 ? $erpIds[0] : null,
+                'erp_entry_ids' => $erpIds,
+                'variance_amount' => ($idx === 0 && $absVariance > 0) ? BankStatementParser::decimal($absVariance) : '0.00',
+                'match_rule' => 'manual_side_by_side',
+                'resolution_status' => 'approved',
+                'review_note' => $cleanNote,
+                'discrepancy_note' => ($variancePaise !== 0
+                    ? 'Manual match (authorized variance ₹'.BankStatementParser::decimal($absVariance).'): '
+                    : 'Manual side-by-side match: ').$cleanNote,
+            ]);
+        }
+
+        return [
+            'matched_count' => count($erpIds),
+            'bank_count' => count($bankIds),
+            'status' => $targetStatus,
+            'amount' => BankStatementParser::decimal($erpAbs),
+            'erp_abs' => $erpAbs,
+            'erp_net' => $erpNet,
+            'erp_ids' => $erpIds,
+            'bank_ids' => $bankIds,
+            'group_id' => $groupId,
+        ];
     }
 
     /**
@@ -1110,7 +1278,7 @@ class DirectBrsReconciliationService
                 $isLatestSession = (int) DirectBrsSession::where('erp_cash_book_id', $session->erp_cash_book_id)
                     ->where('bank_statement_id', $session->bank_statement_id)
                     ->max('id') === (int) $session->id;
-                $isAutomatic = ($session->summary['matching_mode'] ?? '') === 'icici_automatic';
+                $isAutomatic = in_array($session->summary['matching_mode'] ?? '', ['icici_automatic', 'sbi_automatic'], true);
                 $stamp = now();
 
                 foreach ($erpStates as $es) {
@@ -1184,6 +1352,21 @@ class DirectBrsReconciliationService
             });
         } finally {
             $lock->release();
+            $this->syncCashFlowLinks($actor->id, $session->user_id);
+        }
+    }
+
+    private function syncCashFlowLinks(int ...$userIds): void
+    {
+        foreach (array_unique($userIds) as $uid) {
+            try {
+                app(JobModuleLinkService::class)->syncOwner($uid);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Cross-module cash-flow link refresh after BRS failed', [
+                    'user_id' => $uid,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 
@@ -1196,7 +1379,7 @@ class DirectBrsReconciliationService
         $summary = $session->summary ?? [];
         $matchedCount = $matchedPaise = $unpresentedDr = $uncreditedCr = $unbookedDr = $unbookedCr = $variance = $bounces = 0;
         $sisoDr = $sisoCr = $sisoCount = 0;
-        $manualVarianceNetPaise = 0;
+        $manualVarianceNetPaise = $manualVarianceAbsPaise = $autoRoundingNet = $autoRoundingAbs = $autoRoundingCount = 0;
         $unresolved = ['erp_dr' => 0, 'erp_cr' => 0, 'bank_dr' => 0, 'bank_cr' => 0];
         $exceptionReasons = [];
         $buckets = [];
@@ -1206,7 +1389,7 @@ class DirectBrsReconciliationService
             ->where('s.direct_brs_session_id', $session->id)
             ->select(['s.id', 's.brs_status', 's.match_rule', 's.discrepancy_type', 's.match_evidence', 'e.amount', 'e.bank_direction'])
             ->orderBy('s.id')
-            ->chunkById(1000, function ($rows) use (&$matchedCount, &$matchedPaise, &$unresolved, &$unpresentedDr, &$uncreditedCr, &$exceptionReasons, &$manualVarianceNetPaise, &$variance) {
+            ->chunkById(1000, function ($rows) use (&$matchedCount, &$matchedPaise, &$unresolved, &$unpresentedDr, &$uncreditedCr, &$exceptionReasons, &$manualVarianceNetPaise, &$manualVarianceAbsPaise, &$autoRoundingNet, &$autoRoundingAbs, &$autoRoundingCount, &$variance) {
                 foreach ($rows as $r) {
                     if ($r->brs_status === 'out_of_period') {
                         continue;
@@ -1220,7 +1403,16 @@ class DirectBrsReconciliationService
                             if (! empty($ev['manual_variance_group_leader']) && ! empty($ev['manual_variance_paise'])) {
                                 $mv = (int) $ev['manual_variance_paise'];
                                 $manualVarianceNetPaise += $mv;
+                                $manualVarianceAbsPaise += abs($mv);
                                 $variance += abs($mv);
+                            }
+                        }
+                        if ($r->match_rule !== 'manual_side_by_side' && $r->match_evidence) {
+                            $ev = json_decode($r->match_evidence, true);
+                            if (!empty($ev['rounding_group_leader']) && !empty($ev['rounding_adjustment_paise'])) {
+                                $delta = (int)$ev['rounding_adjustment_paise'];
+                                $autoRoundingNet += $delta; $autoRoundingAbs += abs($delta); $autoRoundingCount++;
+                                $variance += abs($delta);
                             }
                         }
                     } else {
@@ -1281,7 +1473,9 @@ class DirectBrsReconciliationService
 
         $bankClosing = $session->bank_closing_balance !== null ? BankStatementParser::paise((string) $session->bank_closing_balance) : null;
         $erpClosing = $session->erp_closing_balance !== null ? BankStatementParser::paise((string) $session->erp_closing_balance) : null;
-        $reconciled = $bankClosing === null ? null : $bankClosing - $unresolved['erp_dr'] + $unresolved['erp_cr'] + $unresolved['bank_dr'] - $unresolved['bank_cr'] + $sisoDr - $sisoCr + $manualVarianceNetPaise;
+        $reconciled = $bankClosing === null ? null : $bankClosing - $unresolved['erp_dr'] + $unresolved['erp_cr'] + $unresolved['bank_dr'] - $unresolved['bank_cr'] + $sisoDr - $sisoCr;
+        $unadjustedProof = $reconciled !== null && $erpClosing !== null ? BankStatementParser::decimal($reconciled - $erpClosing) : null;
+        if ($reconciled !== null) $reconciled += $manualVarianceNetPaise + $autoRoundingNet;
         $proof = ($reconciled !== null && $erpClosing !== null) ? BankStatementParser::decimal($reconciled - $erpClosing) : null;
 
         $breaksSumPaise = BankStatementParser::paise((string) ($summary['statement_breaks_total'] ?? '0.00'));
@@ -1293,12 +1487,16 @@ class DirectBrsReconciliationService
             : null;
 
         $checks = $summary['source_checks'] ?? [];
-        $status = ($checks || $proof !== '0.00' || $variance > 0)
+        $status = ($checks || $proof !== '0.00' || $variance > $autoRoundingAbs + $manualVarianceAbsPaise)
             ? 'CRITICAL_VARIANCE'
             : (array_sum($unresolved) > 0 ? 'DISCREPANCIES_FOUND' : 'TALLIED');
 
         $summary['reconciled_from_bank'] = $reconciled === null ? null : BankStatementParser::decimal($reconciled);
         $summary['manual_variance_net'] = BankStatementParser::decimal($manualVarianceNetPaise);
+        $summary['manual_variance_absolute'] = BankStatementParser::decimal($manualVarianceAbsPaise);
+        $summary['unadjusted_proof_difference'] = $unadjustedProof;
+        $summary['rounding_adjustments'] = ['limit'=>$summary['rounding_adjustments']['limit'] ?? '0.00',
+            'group_count'=>$autoRoundingCount, 'net'=>BankStatementParser::decimal($autoRoundingNet), 'absolute'=>BankStatementParser::decimal($autoRoundingAbs)];
         $summary['adjusted_proof_difference'] = $adjustedProof;
         $summary['unresolved_totals'] = array_map(fn ($v) => BankStatementParser::decimal($v), $unresolved);
         $summary['siso_sweeps'] = [
@@ -1641,6 +1839,7 @@ class DirectBrsReconciliationService
                 $byStmtDirAmt[$sl->direction.'|'.$sl->amount][] = $sl;
             }
         }
+        $refGroups = [];
         $groups = [];
         foreach ($erpEntries as $erp) {
             if (isset($claimedErp[$erp->id])) {
@@ -1648,9 +1847,14 @@ class DirectBrsReconciliationService
             }
             $vk = $this->canonicalVendorKey((string) $erp->vendor_name);
             if ($vk !== '') {
+                $ref = strtoupper(trim((string) $erp->reference));
+                if ($ref !== '' && $ref !== '-') {
+                    $refGroups[$erp->entry_date->toDateString().'|'.$vk.'|'.$ref][] = $erp;
+                }
                 $groups[$erp->entry_date->toDateString().'|'.$vk][] = $erp;
             }
         }
+        $this->allocateNetVendorGroups($refGroups, $byStmtDirAmt, $claimedErp, $claimedStmt, $erpResults, $stmtResults, $windowDays, 'N:1 Consolidated Voucher-Ref Vendor Batch');
         $this->allocateNetVendorGroups($groups, $byStmtDirAmt, $claimedErp, $claimedStmt, $erpResults, $stmtResults, $windowDays, 'N:1 Consolidated Vendor/Payroll Batch');
 
         $empBuckets = [];
@@ -1671,7 +1875,7 @@ class DirectBrsReconciliationService
             usort($list, fn ($a, $b) => $a->entry_date->timestamp <=> $b->entry_date->timestamp);
             $cluster = [$list[0]];
             for ($i = 1; $i < count($list); $i++) {
-                if (abs($list[$i]->entry_date->diffInDays($cluster[0]->entry_date)) <= 12) {
+                if (abs($list[$i]->entry_date->diffInDays($cluster[0]->entry_date)) <= 15) {
                     $cluster[] = $list[$i];
                 } else {
                     if (count($cluster) >= 2 && count($cluster) <= 10) {

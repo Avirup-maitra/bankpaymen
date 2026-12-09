@@ -68,6 +68,7 @@ document.querySelectorAll('[data-ceo-search-root]').forEach(root => {
     if (!input || !dropdown || !searchUrl) return;
 
     let timer = null;
+    let controller = null;
     let activeIndex = -1;
     let items = [];
 
@@ -75,6 +76,7 @@ document.querySelectorAll('[data-ceo-search-root]').forEach(root => {
         dropdown.hidden = true;
         dropdown.innerHTML = '';
         input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
         activeIndex = -1;
         items = [];
     };
@@ -83,20 +85,24 @@ document.querySelectorAll('[data-ceo-search-root]').forEach(root => {
         dropdown.innerHTML = '';
         items = [];
         activeIndex = -1;
+        input.removeAttribute('aria-activedescendant');
         if (!jobs.length) {
             const empty = document.createElement('div');
             empty.className = 'cf-search-empty';
+            empty.setAttribute('role', 'status');
             empty.textContent = 'No matching jobs found.';
             dropdown.appendChild(empty);
             dropdown.hidden = false;
             input.setAttribute('aria-expanded', 'true');
             return;
         }
-        jobs.forEach(job => {
+        jobs.forEach((job, idx) => {
             const link = document.createElement('a');
             link.href = job.job_url;
+            link.id = 'ceo-search-opt-' + idx;
             link.className = 'cf-search-item';
             link.setAttribute('role', 'option');
+            link.setAttribute('aria-selected', 'false');
 
             const main = document.createElement('span');
             main.className = 'cf-search-item-main';
@@ -125,13 +131,21 @@ document.querySelectorAll('[data-ceo-search-root]').forEach(root => {
     };
 
     const fetchJobs = async q => {
+        if (controller) controller.abort();
+        controller = new AbortController();
         try {
-            const resp = await fetch(searchUrl + '?q=' + encodeURIComponent(q), { headers: { Accept: 'application/json' } });
+            const resp = await fetch(searchUrl + '?q=' + encodeURIComponent(q), {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin',
+                signal: controller.signal,
+            });
             if (!resp.ok) return;
             const payload = await resp.json();
             renderResults(payload.jobs || []);
         } catch (err) {
-            console.error('Management Dashboard search lookup failed', err);
+            if (err.name !== 'AbortError') {
+                console.error('Management Dashboard search lookup failed', err);
+            }
         }
     };
 
@@ -170,7 +184,15 @@ document.querySelectorAll('[data-ceo-search-root]').forEach(root => {
         } else {
             return;
         }
-        items.forEach((el, idx) => el.classList.toggle('is-active', idx === activeIndex));
+        items.forEach((el, idx) => {
+            const active = idx === activeIndex;
+            el.classList.toggle('is-active', active);
+            el.setAttribute('aria-selected', active ? 'true' : 'false');
+            if (active) {
+                input.setAttribute('aria-activedescendant', el.id);
+                el.scrollIntoView({ block: 'nearest' });
+            }
+        });
     });
 
     document.addEventListener('click', e => {
@@ -183,7 +205,7 @@ try {
     const portfolioEl = document.getElementById('ceo-portfolio-payload');
     if (portfolioEl) {
         const brief = JSON.parse(portfolioEl.textContent);
-        const jobs = (brief.filtered_jobs && brief.filtered_jobs.length ? brief.filtered_jobs : brief.jobs).slice(0, 14);
+        const jobs = (Array.isArray(brief.filtered_jobs) ? brief.filtered_jobs : (brief.jobs || [])).slice(0, 14);
         const labels = jobs.map(j => j.job_code + ' · ' + (j.job_name.length > 15 ? j.job_name.slice(0, 14) + '…' : j.job_name));
         const jobTitleCallback = items => {
             if (!items.length) return '';
@@ -347,7 +369,11 @@ try {
     }
 
     if (charts.length) {
-        syncChartsTheme(charts);
+        syncChartsTheme(charts, (chart, dark) => {
+            if (chart.canvas.id === 'ceo-job-cumulative' && chart.data.datasets[2]) {
+                chart.data.datasets[2].borderColor = dark ? '#73bce9' : palette.balance;
+            }
+        });
     }
 } catch (error) {
     charts.forEach(c => c.destroy());

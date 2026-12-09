@@ -12,10 +12,13 @@ class PaymentHistory {
         $file->transactions()->chunkById(500,function($rows) use ($file) { foreach($rows as $t) $t->update(['payment_identity'=>self::identity($t,$file->bank_type)]); });
     }
     public static function latest(\Illuminate\Database\Eloquent\Builder $query): void {
-        $query->where(function($q){ $q->whereNull('payment_identity')->orWhereNotExists(function($newer){
+        $query->where(function($q){ $q->whereNull('payment_identity')->orWhere('payment_identity','')->orWhereNotExists(function($newer){
             $newer->selectRaw('1')->from('bank_transactions as newer')->join('bank_files as nf','nf.id','=','newer.bank_file_id')
+                ->join('bank_files as original_file','original_file.id','=','bank_transactions.bank_file_id')
                 ->whereColumn('newer.payment_identity','bank_transactions.payment_identity')->whereNull('newer.deleted_at')
-                ->whereColumn('newer.id','>','bank_transactions.id');
+                ->whereColumn('newer.id','>','bank_transactions.id')
+                ->whereColumn('nf.created_by','original_file.created_by')->whereColumn('nf.bank_type','original_file.bank_type')
+                ->whereRaw("CASE WHEN nf.source_type = 'DEMO' THEN 1 ELSE 0 END = CASE WHEN original_file.source_type = 'DEMO' THEN 1 ELSE 0 END");
             if (auth()->check() && !auth()->user()->canViewAllData()) $newer->where('nf.created_by',auth()->id());
         }); });
     }

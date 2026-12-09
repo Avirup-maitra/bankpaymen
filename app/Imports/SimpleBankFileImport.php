@@ -132,9 +132,9 @@ class SimpleBankFileImport implements ToCollection, WithHeadingRow, WithStartRow
                     // Normalized
                     'transaction_type' => $row['transaction_type'] ?? null,
                     'amount' => $amount,
-                    'debit_account_no' => $row['debit_account_no'] ?? null,
+                    'debit_account_no' => \App\Services\ErpWorkbook::cleanAccountPrefix($row['debit_account_no'] ?? null),
                     'ifsc' => $row['ifsc'] ?? null,
-                    'beneficiary_account_no' => $row['beneficiary_account_no'] ?? null,
+                    'beneficiary_account_no' => \App\Services\ErpWorkbook::cleanAccountPrefix($row['beneficiary_account_no'] ?? null),
                     'beneficiary_name' => $row['beneficiary_name'] ?? null,
                     'remarks_for_client' => $row['remarks_for_client'] ?? null,
                     'remarks_for_beneficiary' => $row['remarks_for_beneficiary'] ?? null,

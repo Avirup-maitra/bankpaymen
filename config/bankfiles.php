@@ -2,6 +2,8 @@
 
 return [
     'icici_automatic_brs' => env('ICICI_AUTOMATIC_BRS', true),
+    'sbi_automatic_brs' => env('SBI_AUTOMATIC_BRS', true),
+    'brs_rounding_tolerance' => env('BRS_ROUNDING_TOLERANCE', '1.00'),
     /*
     |--------------------------------------------------------------------------
     | Bank File Paths Configuration

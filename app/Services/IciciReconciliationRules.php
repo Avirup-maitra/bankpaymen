@@ -3,555 +3,412 @@
 namespace App\Services;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Str;
 
 /**
- * Reusable ICICI finalization policy. Each allocation is proposed before any row is
- * consumed. Exact paise, bounded dates, identified parties and reciprocal uniqueness
- * are mandatory; no session IDs, invoice IDs or source-row numbers are hard-coded.
+ * Deterministic Auto-BRS rule policy for ICICI corporate bank statements & H2H responses.
+ *
+ * Implements ICICI-specific statutory channels (GIB/DTAX, GST, EPFO, STAX), GRIPS, BALMER travel,
+ * Prepaid Cards, BG Stamp Paper, SBI MOPS Tender Fees, Worldline Labour cess, ICICI NTS Fee+SGST+CGST,
+ * LCAMD amendment/SFMS families, and BY CASH deposits on top of AutoBrsRuleEngine.
  */
-class IciciReconciliationRules
+class IciciReconciliationRules extends AutoBrsRuleEngine
 {
-    private array $identities = [];
-    private array $proposals = [];
-    private array $holds = [];
-    private array $usedErp = [];
-    private array $usedBank = [];
-
-    public function apply(Collection $erp, Collection $bank, array $bridge, array $period, int $tolerance, array &$er, array &$br): array
+    protected function rulePrefix(): string
     {
-        $this->identities = $this->proposals = $this->holds = $this->usedErp = $this->usedBank = [];
-        foreach ($er as $id => $p) {
-            if (in_array($p['brs_status'], ['matched', 'batch_matched'], true)) {
-                $this->usedErp[$id] = true;
+        return 'icici_';
+    }
+
+    protected function modeName(): string
+    {
+        return 'icici_automatic';
+    }
+
+    protected function purposeKey(array $em): ?string
+    {
+        $v = $em['vendor_upper'];
+        $d = $em['desc'];
+        $inv = $em['inv'];
+        if (str_contains($v, 'COMMISSIONER OF INCOME TAX') || str_contains($inv, 'IT-TDS') || str_contains($inv, 'IT TDS') || str_contains($d, 'TDS')) {
+            if (str_contains($v, 'COMMISSIONER OF INCOME TAX') || str_contains($d, 'INCOME TAX') || str_contains($inv, 'IT-TDS') || str_contains($inv, 'IT TDS')) {
+                return 'STAT:DTAX';
             }
         }
-        foreach ($br as $id => $p) {
-            if (in_array($p['brs_status'], ['matched', 'batch_matched'], true)) {
-                $this->usedBank[$id] = true;
+        if (str_contains($v.' '.$d.' '.$inv, 'GOODS AND SERVICES TAX') || preg_match('/\bGST\b/', $v.' '.$d.' '.$inv)) {
+            if (str_contains($v, 'GOODS AND SERVICES TAX') || preg_match('/\bGST\b/', $v.' '.$d)) {
+                return 'STAT:GST';
             }
         }
-        $availableE = $erp->reject(fn ($e) => isset($this->usedErp[$e->id]));
-        $availableB = $bank->reject(fn ($b) => isset($this->usedBank[$b->id]));
-        $byAmount = [];
-        foreach ($availableB as $b) {
-            $byAmount[$b->direction.'|'.$b->amount][] = $b;
+        if (str_contains($v, 'EPFO') || str_contains($v, 'PROVIDENT FUND') || str_contains($d, 'PROVIDENT FUND') || str_contains($inv, 'EPFO')) {
+            return 'STAT:EPFO';
         }
-        // Full beneficiary/check/UTR links and exact narration identities, including delayed clearing.
-        foreach ($availableE as $e) {
-            $pool = $byAmount[$e->bank_direction.'|'.$e->amount] ?? [];
-            if (count($pool) > 500) {
-                $this->holds[$e->id] = 'candidate_limit';
-                continue;
+        if (str_contains($v.' '.$d.' '.$inv, 'PROFESSIONAL TAX') || str_contains($v.' '.$d.' '.$inv, 'PTAX') || str_contains($v, 'COMMERCIAL TAX') || str_contains($v, 'SALES TAX')) {
+            return 'STAT:PTAX';
+        }
+        if (preg_match('/\/CARD?\/[0-9]{4}\b/', $inv) || str_contains($d, 'PREPAID CARD') || str_contains($d, 'CASH CARD')) {
+            return 'PURPOSE:PREPAID_CARD';
+        }
+        if ($em['dir'] === 'CR' && str_contains($v, 'ICICI') && (str_contains($inv, 'CARD-CANCEL') || str_contains($d, 'CARD CANCEL') || str_contains($d, 'PREPAID'))) {
+            return 'PURPOSE:PREPAID_POOL_CANCEL';
+        }
+        if (str_starts_with($inv, 'BALMER/')) {
+            return 'PURPOSE:BALMER_TRAVEL';
+        }
+        if ($em['dir'] === 'CR' && (str_contains($inv, '/CASH/') || str_contains($d, 'CASH IN HAND') || str_contains($d, 'BY CASH') || str_contains($d, 'CASH DEPOSIT'))) {
+            return 'PURPOSE:CASH_DEPOSIT';
+        }
+
+        return null;
+    }
+
+    protected function bankPurposeKey(array $bm): ?string
+    {
+        $n = $bm['nar'];
+        if (preg_match('/^GIB\/[0-9]+\/\s*(DTAX|GST|EPFO|STAX)\b/', $n, $m)) {
+            $tag = strtoupper($m[1]);
+
+            return 'STAT:'.($tag === 'STAX' ? 'PTAX' : $tag);
+        }
+        if (preg_match('/^(?:GRIPS\/|BIL\/ONL\/[0-9]+\/(?:GRIPS|DIRC\s+OF\s+A))/', $n)) {
+            return 'STAT:PTAX';
+        }
+        if (str_contains($n, 'PREPAID CARD')) {
+            return 'PURPOSE:PREPAID_CARD';
+        }
+        if ($bm['dir'] === 'CR' && str_contains($n, 'ICICI') && str_contains($n, 'PREPAID POOL')) {
+            return 'PURPOSE:PREPAID_POOL_CANCEL';
+        }
+        if (str_contains($n, 'BALMER LAWRIE')) {
+            return 'PURPOSE:BALMER_TRAVEL';
+        }
+        if ($bm['dir'] === 'CR' && preg_match('/^BY\s+CASH\b/', $n)) {
+            return 'PURPOSE:CASH_DEPOSIT';
+        }
+
+        return null;
+    }
+
+    protected function evaluatePairIdentity(array $em, array $bm, array $bridge, int $days, bool $delayed = false): ?array
+    {
+        $h2h = $em['h2h'] ?? null;
+
+        // Hard fail-closed typed reference conflict guards (ERP ref & H2H response)
+        if ($this->hasErpTypedRefConflict($em, $bm)) {
+            return null;
+        }
+        if ($h2h) {
+            if ($this->hasTypedReferenceConflict($h2h, $bm, $em)) {
+                return null;
             }
-            foreach ($pool as $b) {
-                if (! $this->within($e, $b, $tolerance, 15)) {
-                    continue;
-                }
-                $identity = $this->identity($e, $b);
-                $payment = $bridge['entries'][$e->id] ?? null;
-                $h2h = $payment && $this->paymentIdentity($e, $payment)
-                    && abs($this->day($b, 'value_date') - $this->dateDay($payment['date'])) <= $tolerance;
-                if (! $identity && $h2h && $this->nameEvidence($payment['beneficiary_name'], $b->narration)) {
-                    $identity = 'h2h_beneficiary';
-                }
-                $ref = $h2h && $this->paymentReference($payment, $b);
-                if (! $identity && ! $ref) {
-                    continue;
-                }
-                $rule = $ref ? 'icici_h2h_check_utr' : ($h2h ? 'icici_h2h_internal_sequence' : 'icici_'.$identity);
-                if ($this->day($b, 'value_date') - $this->day($e, 'entry_date') > $tolerance) {
-                    $rule = 'icici_delayed_identity';
-                }
-                $this->propose([$e->id], [$b->id], $rule, $erp, $bank, $bridge, $period, $er,
-                    ['identity' => $identity, 'h2h' => $h2h ? $payment : null]);
+            $link = $this->h2hMatchType($em, $bm, $h2h);
+            if ($link !== null) {
+                return ['rule' => $link, 'detail' => 'H2H response corroborated statement entry'];
             }
         }
-        // Apply the configured posting window first. Extended clearings are a fallback,
-        // and cannot compete with a supported candidate already in the primary window.
-        $primaryE = $primaryB = $primaryBCount = $primaryECount = [];
-        foreach ($this->proposals as $p) if ($p['rule'] !== 'icici_delayed_identity') {
-            foreach ($p['e'] as $id) { $primaryE[$id] = true; $primaryECount[$id] = ($primaryECount[$id] ?? 0) + 1; }
-            foreach ($p['b'] as $id) { $primaryB[$id] = true; $primaryBCount[$id] = ($primaryBCount[$id] ?? 0) + 1; }
-        }
-        $uniquePrimaryB = [];
-        foreach ($this->proposals as $key => $p) {
-            if ($p['rule'] === 'icici_delayed_identity'
-                && (isset($primaryE[$p['e'][0]]) || isset($primaryB[$p['b'][0]]))) {
-                unset($this->proposals[$key]);
-                continue;
+
+        // Statutory, Purpose, Travel & Cash rules require BOTH sides to agree
+        $erpPurp = $this->purposeKey($em);
+        $bankPurp = $this->bankPurposeKey($bm);
+        if ($erpPurp !== null && $erpPurp === $bankPurp) {
+            if ($erpPurp === 'PURPOSE:CASH_DEPOSIT' && $days > 0) {
+                return null;
             }
-            if ($p['rule'] !== 'icici_delayed_identity' && count($p['e']) === 1 && count($p['b']) === 1
-                && ($primaryECount[$p['e'][0]] ?? 0) === 1 && ($primaryBCount[$p['b'][0]] ?? 0) === 1) {
-                $uniquePrimaryB[$p['b'][0]] = true;
-            }
-        }
-        // Previously discovered net payroll, unique split and equal-count groups must independently pass the automatic policy.
-        $groups = [];
-        foreach ($er as $eid => $p) {
-            if ($p['brs_status'] !== 'review' || isset($this->usedErp[$eid])) {
-                continue;
-            }
-            $key = $p['match_group_id'] ?: 'single:'.$eid;
-            $groups[$key]['e'][] = $eid;
-            $ev = $p['match_evidence'] ?? [];
-            $sids = $ev['group_statement_line_ids'] ?? $ev['split_statement_line_ids'] ?? [$p['matched_statement_line_id']];
-            foreach (array_filter($sids) as $sid) {
-                $groups[$key]['b'][$sid] = true;
-            }
-            $groups[$key]['rule'] = $p['match_rule'];
-        }
-        foreach ($groups as $g) {
-            $eids = $g['e']; $sids = array_keys($g['b'] ?? []);
-            if (count($eids) + count($sids) <= 2 || ! $sids) {
-                continue;
-            }
-            $valid = true;
-            foreach ($eids as $eid) {
-                foreach ($sids as $sid) {
-                    $valid = $valid && isset($bank[$sid]) && $this->identity($erp[$eid], $bank[$sid])
-                        && $this->within($erp[$eid], $bank[$sid], $tolerance, 15);
-                }
-            }
-            if (! $valid) {
-                continue;
-            }
-            // A split must be unique across all eligible bank rows (excluding lines already uniquely claimed 1:1 in primary proposals).
-            if (count($eids) === 1 && count($sids) > 1) {
-                $e = $erp[$eids[0]];
-                $eligible = $availableB->filter(fn ($b) => $b->direction === $e->bank_direction
-                    && (! isset($uniquePrimaryB[$b->id]) || in_array($b->id, $sids, true))
-                    && $this->within($e, $b, $tolerance, 5) && $this->identity($e, $b)
-                    && BankStatementParser::paise($b->amount) < BankStatementParser::paise($e->amount))->values();
-                $sameDayPool = $eligible->filter(fn ($b) => $this->day($b, 'value_date') === $this->day($e, 'entry_date'))->values()->all();
-                $allFromSameDay = count($sameDayPool) >= count($sids)
-                    && ! array_diff($sids, array_map(fn ($b) => $b->id, $sameDayPool));
-                $pool = ($allFromSameDay && count($eligible) > 16) ? $sameDayPool : $eligible->all();
-                $unique = $this->uniqueSubset($pool, BankStatementParser::paise($e->amount));
-                if ($unique === null || array_diff($unique, $sids) || array_diff($sids, $unique)) {
-                    $this->holds[$e->id] = 'ambiguous_split';
-                    continue;
-                }
-            }
-            $rule = match ($g['rule']) {
-                'vendor_batch_sum_review' => 'icici_net_payroll_batch',
-                'split_bank_tranche_review' => 'icici_unique_split',
-                'equal_amount_party_review' => 'icici_equal_count_group',
-                default => 'icici_reference_batch',
+            $rule = match ($erpPurp) {
+                'STAT:DTAX' => 'statutory_DTAX',
+                'STAT:GST' => 'statutory_GST',
+                'STAT:EPFO' => 'statutory_EPFO',
+                'STAT:STAX' => 'statutory_STAX',
+                'STAT:PTAX' => 'professional_tax',
+                'PURPOSE:PREPAID_CARD', 'PURPOSE:PREPAID_POOL_CANCEL' => 'prepaid_card',
+                'PURPOSE:BALMER_TRAVEL' => 'travel_agent',
+                'PURPOSE:CASH_DEPOSIT' => 'cash_deposit',
+                default => 'exact_party',
             };
-            $complete = in_array($rule, ['icici_equal_count_group', 'icici_net_payroll_batch'], true);
-            $this->propose($eids, $sids, $rule, $erp, $bank, $bridge, $period, $er, ['individual_allocation_known' => false], $complete);
-        }
-        $this->feeAndLcGroups($availableE, $availableB, $erp, $bank, $bridge, $period, $er);
-        $this->dailyTransferGroups($availableE, $availableB, $erp, $bank, $bridge, $period, $er);
-        $this->equalCountPurposeGroups($availableE, $availableB, $erp, $bank, $bridge, $period, $er);
 
-        // A complete same-day group may replace only its wholly contained alternatives.
-        // Any external claim still blocks the entire group.
-        foreach ($this->proposals as $key => $group) {
-            if (! isset($this->proposals[$key]) || ! $group['complete_group']) {
+            return ['rule' => $rule, 'detail' => $erpPurp];
+        }
+
+        // BG Stamp paper / SBI MOPS Tender fee / Worldline labour
+        if (str_contains($bm['nar'], 'BG STAMP PAPER') && (str_contains($em['desc'], 'STAMP') || str_contains($em['vendor_upper'], 'STOCK HOLDING'))) {
+            return ['rule' => 'stamp_service', 'detail' => 'BG stamp paper'];
+        }
+        if (str_contains($bm['nar'], 'SBI MOPS') && str_contains($bm['nar'], 'TENDER') && (str_contains($em['desc'], 'TENDER') || str_contains($em['inv'], 'TENDER'))) {
+            return ['rule' => 'tender_fee', 'detail' => 'SBI MOPS tender fee'];
+        }
+        if (str_contains($bm['nar'], 'WORLDLINE') && preg_match('/\bLABO[U]?R\b/', $em['desc'].' '.$em['inv'])) {
+            return ['rule' => 'worldline_labor', 'detail' => 'Worldline labour'];
+        }
+
+        // Direct normalized party, legal-name variant, >=14-char prefix, or payroll abbreviation (salary context on bank or ERP)
+        $isPayrollContext = $em['is_emp'] && ($em['is_payroll'] || str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
+        $nameMatch = $this->nameEvidence($em['vendor_upper'], $bm, $isPayrollContext, $em['emp_variants']);
+        if ($nameMatch !== null) {
+            return ['rule' => $nameMatch, 'detail' => $nameMatch];
+        }
+
+        return null;
+    }
+
+    private function hasTypedReferenceConflict(array $h2h, array $bm, array $em): bool
+    {
+        $h2hKeys = $this->h2hTypedKeys($h2h);
+        if ($h2hKeys['utrs'] && $bm['utrs'] && ! array_intersect($h2hKeys['utrs'], $bm['utrs'])) {
+            return true;
+        }
+        if ($h2hKeys['cms'] && $bm['cms'] && ! array_intersect($h2hKeys['cms'], $bm['cms'])) {
+            if ($this->nameEvidence($em['vendor_upper'], $bm) === null || ! $this->strictBeneficiaryAgrees($em, $bm, $h2h)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function h2hMatchType(array $em, array $bm, array $h2h): ?string
+    {
+        $h2hKeys = $this->h2hTypedKeys($h2h);
+        $strongIdentity = $this->strictBeneficiaryAgrees($em, $bm, $h2h)
+            || $this->nameEvidence($em['vendor_upper'], $bm, $em['is_emp'], $em['emp_variants']) !== null;
+        if ($strongIdentity && $bm['utrs'] && array_intersect($bm['utrs'], $h2hKeys['utrs'])) {
+            return 'h2h_check_utr';
+        }
+        if ($strongIdentity && $bm['cms'] && array_intersect($bm['cms'], $h2hKeys['cms'])) {
+            return 'h2h_check_utr';
+        }
+        $benName = (string) ($h2h['beneficiary_name'] ?? '');
+        if ($benName !== '') {
+            if (str_starts_with($em['inv'], 'BALMER/') && str_contains(strtoupper($benName), 'BALMER LAWRIE') && str_contains($bm['nar'], 'BALMER LAWRIE')) {
+                return 'h2h_internal_sequence';
+            }
+            // Paid H2H employee non-salary payout (encashment/TA advance): allow employeeVariants when backed by Paid H2H beneficiary!
+            $allowEmpVariants = $em['is_emp'];
+            if ($this->nameEvidence($benName, $bm, $allowEmpVariants, $em['emp_variants']) !== null) {
+                return 'h2h_internal_sequence';
+            }
+            if ($this->nameEvidence($em['vendor_upper'], $bm, $allowEmpVariants, $em['emp_variants']) !== null) {
+                return 'h2h_internal_sequence';
+            }
+        }
+
+        return null;
+    }
+
+    protected function isPurposeOrPartySplitEligible(array $em, array $bm): bool
+    {
+        $ep = $this->purposeKey($em);
+        $bp = $this->bankPurposeKey($bm);
+        if ($ep !== null && $ep === $bp) {
+            return true;
+        }
+        $isPayrollContext = $em['is_emp'] && ($em['is_payroll'] || str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
+
+        return $this->nameEvidence($em['vendor_upper'], $bm, $isPayrollContext, $em['emp_variants']) !== null;
+    }
+
+    protected function isVendorHintMatch(array $em, array $bm): bool
+    {
+        if ($em['is_emp'] && $em['emp_variants']) {
+            if ($this->nameEvidence($em['vendor_upper'], $bm, true, $em['emp_variants']) !== null) {
+                return true;
+            }
+        }
+
+        return $this->isPurposeOrPartySplitEligible($em, $bm);
+    }
+
+    protected function runEqualCountPartyAndPurposeGroups(Collection $erp, Collection $bank, array $bridge, array $period, int $tolerance, array $er, array $br): void
+    {
+        parent::runEqualCountPartyAndPurposeGroups($erp, $bank, $bridge, $period, $tolerance, $er, $br);
+
+        // Also group unclaimed items sharing an identical deterministic purposeKey (GST/DTAX/Prepaid Card)
+        $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
+        $unclaimedBank = $bank->filter(fn ($b) => ! isset($this->claimedBank[$b->id]) && ! isset($this->blockedBankReasons[$b->id]));
+
+        $byPurpose = [];
+        foreach ($unclaimedErp as $e) {
+            $em = $this->erpMeta[$e->id];
+            $pk = $this->purposeKey($em);
+            if ($pk === null || $em['failed_h2h'] || $em['unpaid_h2h']) {
                 continue;
             }
-            foreach ($this->proposals as $otherKey => $other) {
-                if ($key !== $otherKey && ! array_diff($other['e'], $group['e']) && ! array_diff($other['b'], $group['b'])) {
-                    unset($this->proposals[$otherKey]);
-                }
-            }
+            $byPurpose[$em['date'].'|'.$em['dir'].'|'.$em['paise'].'|'.$pk][] = $em;
         }
-        $eu = $bu = $pu = [];
-        foreach ($er as $eid => $state) {
-            if (isset($this->usedErp[$eid], $state['match_evidence']['payment_bridge']['payment_id'])) {
-                $pu[$state['match_evidence']['payment_bridge']['payment_id']]['existing:'.$eid] = true;
-            }
+        $bankByDirAmt = [];
+        foreach ($unclaimedBank as $b) {
+            $bm = $this->bankMeta[$b->id];
+            $bankByDirAmt[$bm['dir'].'|'.$bm['paise']][] = $bm;
         }
-        foreach ($this->proposals as $key => $p) {
-            foreach ($p['e'] as $id) $eu[$id][$key] = true;
-            foreach ($p['b'] as $id) $bu[$id][$key] = true;
-            if ($pid = $p['evidence']['h2h']['payment_id'] ?? null) $pu[$pid][$key] = true;
-        }
-        $counts = [];
-        foreach ($this->proposals as $key => $p) {
-            $unique = true;
-            foreach ($p['e'] as $id) $unique = $unique && count($eu[$id]) === 1;
-            foreach ($p['b'] as $id) $unique = $unique && count($bu[$id]) === 1;
-            if ($pid = $p['evidence']['h2h']['payment_id'] ?? null) $unique = $unique && count($pu[$pid]) === 1;
-            if (! $unique) {
-                foreach ($p['e'] as $id) $this->holds[$id] = 'ambiguous_candidates';
+        foreach ($byPurpose as $k => $eList) {
+            if (count($eList) < 2) {
                 continue;
             }
-            $group = count($p['e']) > 1 || count($p['b']) > 1;
-            $gid = $group ? (string) Str::uuid() : null;
-            $note = 'Auto-reconciled: '.$p['rule'].'. Exact account, paise, date window and reciprocal allocation verified.';
-            foreach ($p['e'] as $id) {
-                $evidence = ['decision' => 'auto_reconciled', 'explanation' => $note, 'erp_entry_ids' => $p['e'],
-                    'group_statement_line_ids' => $p['b'], 'individual_allocation_known' => ! $group,
-                    'signed_erp_paise' => $p['sum'], 'signed_bank_paise' => $p['sum']] + $p['evidence'];
-                if ($p['evidence']['h2h'] ?? null) $evidence['payment_bridge'] = $p['evidence']['h2h'];
-                $er[$id] = ['brs_status' => $group ? 'batch_matched' : 'matched', 'matched_statement_line_id' => $p['b'][0],
-                    'match_rule' => $p['rule'], 'discrepancy_type' => null, 'match_evidence' => $evidence, 'match_group_id' => $gid];
-                $this->usedErp[$id] = true;
-                $counts[$p['rule']] = ($counts[$p['rule']] ?? 0) + 1;
-            }
-            foreach ($p['b'] as $id) {
-                $br[$id] = ['brs_status' => $group ? 'batch_matched' : 'matched',
-                    'erp_cash_book_entry_id' => count($p['e']) === 1 ? $p['e'][0] : null, 'erp_entry_ids' => $p['e'],
-                    'variance_amount' => '0.00', 'match_rule' => $p['rule'], 'discrepancy_note' => $note];
-                $this->usedBank[$id] = true;
-            }
-        }
-        $reasons = [];
-        foreach ($availableE as $e) {
-            if (isset($this->usedErp[$e->id])) continue;
-            $p = $er[$e->id] ?? null;
-            $reason = $this->holds[$e->id] ?? match ($p['brs_status'] ?? '') {
-                'amount_mismatch', 'direction_mismatch', 'date_mismatch' => $p['brs_status'],
-                'ambiguous' => 'ambiguous_candidates',
-                'review' => 'insufficient_identity',
-                default => 'no_bank_counterpart',
-            };
-            if (! empty($bridge['unpaid_entries'][$e->id])) $reason = 'h2h_rejection_conflict';
-            $reasons[$reason] = ($reasons[$reason] ?? 0) + 1;
-            $er[$e->id] = [
-                'brs_status' => 'manual_action', 'matched_statement_line_id' => null, 'match_group_id' => null,
-                'match_rule' => $p['match_rule'] ?? null, 'discrepancy_type' => $reason,
-                'match_evidence' => ['explanation' => self::reasonLabel($reason),
-                    'exception_reason' => $reason, 'candidate_evidence' => $p['match_evidence'] ?? null,
-                    'candidate_bank_line_id' => $p['matched_statement_line_id'] ?? null,
-                    'h2h_exceptions' => $bridge['unpaid_entries'][$e->id] ?? []],
-            ];
-        }
-        foreach ($availableB as $b) {
-            if (isset($this->usedBank[$b->id])) continue;
-            if (in_array($br[$b->id]['brs_status'] ?? '', ['review', 'ambiguous'], true)) {
-                $br[$b->id] = ['brs_status' => 'manual_action', 'erp_cash_book_entry_id' => null, 'erp_entry_ids' => null,
-                    'variance_amount' => '0.00', 'match_rule' => null,
-                    'discrepancy_note' => 'Manual action required: identity/allocation is not uniquely established; inspect the source evidence.'];
-            }
-        }
-        return ['version' => 1, 'rules' => $counts, 'erp_exception_reasons' => $reasons, 'proposals' => count($this->proposals)];
-    }
+            [, $dir, $paiseStr, $pk] = explode('|', $k, 4);
+            $paise = (int) $paiseStr;
+            $day = $eList[0]['day'];
+            $extErp = $unclaimedErp->filter(function ($oe) use ($dir, $paise, $day, $pk, $tolerance) {
+                $oem = $this->erpMeta[$oe->id];
 
-    private function propose(array $eids, array $bids, string $rule, Collection $erp, Collection $bank, array $bridge, array $period, array $existing, array $evidence = [], bool $complete = false): void
-    {
-        sort($eids); sort($bids);
-        $es = $bs = 0;
-        foreach ($eids as $id) {
-            if (isset($this->usedErp[$id]) || ! empty($bridge['unpaid_entries'][$id])
-                || in_array($existing[$id]['brs_status'] ?? '', ['amount_mismatch', 'direction_mismatch'], true)) return;
-            $e = $erp[$id];
-            $es += BankStatementParser::paise($e->amount) * ($e->bank_direction === 'DR' ? 1 : -1);
-        }
-        foreach ($bids as $id) {
-            if (! isset($bank[$id]) || isset($this->usedBank[$id])) return;
-            $b = $bank[$id];
-            if (isset($period['review_rows'][$b->source_row])) {
-                foreach ($eids as $eid) $this->holds[$eid] = 'source_balance_break';
-                return;
+                return $oem['dir'] === $dir && $oem['paise'] === $paise
+                    && ($oem['day'] !== $day || $this->purposeKey($oem) !== $pk)
+                    && abs($oem['day'] - $day) <= $tolerance;
+            })->count();
+            if ($extErp > 0) {
+                continue;
             }
-            foreach ($eids as $eid) if ($this->referenceConflict($erp[$eid], $b)) return;
-            $bs += BankStatementParser::paise($b->amount) * ($b->direction === 'DR' ? 1 : -1);
-        }
-        if ($es !== $bs || $es === 0) return;
-        $key = implode(',', $eids).'|'.implode(',', $bids);
-        if (! isset($this->proposals[$key]) || $complete) {
-            $this->proposals[$key] = ['e' => $eids, 'b' => $bids, 'rule' => $rule,
-                'sum' => $es, 'evidence' => $evidence, 'complete_group' => $complete];
-        }
-    }
 
-    public static function party(string $name): string
-    {
-        $name = strtoupper($name);
-        $name = preg_replace('/^\d{4,8}(?:\s*-\s*|\s+)/', '', $name);
-        $name = preg_replace('/(?:\(\s*PAN\b.*$|\bPAN\s*(?:NO\.?|NUMBER)?\s*[:.].*$|\bPAN\s+NO\.?\b.*$)/', '', $name);
-        $name = preg_replace('/^\s*(?:MR|MRS|MS|DR|SHRI|SRI)\b\.?\s*/', '', $name);
-        $name = preg_replace('/\b(?:PRIVATE|PVT|LIMITED|LTD|COMPANY|CO|AND|CMD)\b/', '', $name);
-        return preg_replace('/[^A-Z0-9]/', '', $name);
-    }
-
-    public function identity($e, $b): ?string
-    {
-        $key = $e->id.':'.$b->id;
-        if (array_key_exists($key, $this->identities)) return $this->identities[$key];
-        $n = strtoupper((string) $b->narration);
-        $text = strtoupper($e->vendor_name.' '.$e->invoice_num.' '.$e->description);
-        $isEmp = (bool) preg_match('/^(\d{4,8})[-\s]/', (string) $e->vendor_name, $em);
-        $isPayroll = $isEmp && preg_match('/SALARY|PAYROLL/', $n);
-        $isEmpCms = $isEmp && str_starts_with($n, 'CMS/') && str_starts_with(strtoupper((string) $e->invoice_num), $em[1].'/');
-        $identity = $this->nameEvidence((string) $e->vendor_name, $n, $isPayroll, $isEmpCms);
-        if (! $identity && str_starts_with(strtoupper((string) $e->invoice_num), 'BALMER/')
-            && str_contains(self::party($n), 'BALMERLAWRIE')) $identity = 'travel_agent';
-        if (! $identity && (str_contains($n, 'PREPAID CARD') || str_contains($n, 'PREPAID POOL'))
-            && (str_contains($text, 'CASH CARD') || str_contains($text, 'CARD-CANCEL') || preg_match('#/CAR(?:D)?/#', (string) $e->invoice_num) || str_contains($text, '-CARD-'))) $identity = 'prepaid_card';
-        if (! $identity && str_contains($n, 'BG STAMP PAPER') && str_contains($text, 'BG STAMP PAPER')) $identity = 'stamp_service';
-        if (! $identity && preg_match('#^GIB/\d+/\s*(DTAX|GST|EPFO|STAX)\b#', $n, $m)) {
-            $valid = match ($m[1]) {
-                'DTAX' => preg_match('/INCOME TAX|\bTDS\b|\/ITD\//', $text),
-                'GST' => preg_match('/GOODS AND SERVICES TAX|\bGST\b/', $text),
-                'EPFO' => preg_match('/PROVIDENT FUND|\bEPFO\b|\bPF-/', $text),
-                'STAX' => preg_match('/PROFESSIONAL TAX|P[.\s-]?TAX/', $text),
-            };
-            if ($valid) $identity = 'statutory_'.$m[1];
-        }
-        if (! $identity && preg_match('/PROFESSIONAL\s*TAX|P[.\s-]?TAX/', $text)
-            && preg_match('/GRIPS|SBI MOPS|DIRC OF A|DIRECTORAT/', $n)) $identity = 'professional_tax';
-        if (! $identity && str_contains($n, 'WORLDLINE') && preg_match('/\bALC\b|LABO[U]?R/', $text)) $identity = 'worldline_labor';
-        if (! $identity && str_contains($n, 'SBI MOPS') && preg_match('/TENDER\s*FEE/', $text)) $identity = 'tender_fee';
-        return $this->identities[$key] = $identity;
-    }
-
-    private function nameEvidence(string $name, string $narration, bool $payroll = false, bool $empCms = false): ?string
-    {
-        $party = self::party($name);
-        if (strlen($party) < 4 || in_array($party, ['ICICIBANK', 'BANK', 'SUPPLIER', 'CARD', 'SALARY', 'PAYMENT'], true)) return null;
-        $upper = strtoupper($narration);
-        $segments = preg_split('#/#', $upper) ?: [];
-        if (preg_match('/^CMS\/[^\/]*\/(.+)$/', $upper, $m)) $segments[] = trim($m[1]);
-        if (preg_match('/^TRF\s+TO\s+FD\/RD\s+[0-9]+\s+(.+)$/', $upper, $m)) $segments[] = trim($m[1]);
-        if (preg_match('/^(?:NEFT|RTGS)-[A-Z0-9]+-([^-]+)-/', $upper, $m)) $segments[] = $m[1];
-        $variants = [$party => 'exact_party'];
-        $raw = preg_replace('/^\d{4,8}(?:\s*-\s*|\s+)/', '', strtoupper($name));
-        $raw = preg_replace('/(?:\(\s*PAN\b.*$|\bPAN\s*(?:NO\.?|NUMBER)?\s*[:.].*$|\bPAN\s+NO\.?\b.*$)/', '', $raw);
-        $rawAlnum = preg_replace('/[^A-Z0-9]/', '', preg_replace('/^\s*(?:MR|MRS|MS|DR|SHRI|SRI)\b\.?\s*/', '', $raw));
-        if ($rawAlnum !== '') $variants[$rawAlnum] ??= 'exact_party';
-        if (preg_match('/\b(?:PRIVATE|PVT|LIMITED|LTD|COMPANY|CO)\b/', $raw)) {
-            // Compare whole legal-name variants; never remove CO/AND substrings from a person's name.
-            $legal = str_replace('&', ' AND ', $raw);
-            foreach (['PRIVATE', 'PVT', ''] as $pvt) foreach (['CO', 'COMPANY', ''] as $co) foreach (['INDIA', 'I'] as $india) foreach (['AND', ''] as $and) {
-                $v = preg_replace('/\b(?:PRIVATE|PVT)\b/', $pvt, $legal);
-                $v = preg_replace('/\b(?:CO|COMPANY)\b/', $co, $v);
-                $v = preg_replace('/\bINDIA\b/', $india, $v);
-                $v = preg_replace('/\bAND\b/', $and, $v);
-                foreach (['LTD', 'LIMITED', ''] as $ltd) {
-                    $c = preg_replace('/\b(?:LTD|LIMITED)\b/', $ltd, $v);
-                    $alnum = preg_replace('/[^A-Z0-9]/', '', $c);
-                    if ($alnum !== '') $variants[$alnum] ??= 'legal_name';
+            $sameDayBanks = [];
+            $extBank = 0;
+            foreach ($bankByDirAmt[$dir.'|'.$paise] ?? [] as $bm) {
+                if (abs($bm['day'] - $day) <= $tolerance) {
+                    if ($bm['day'] === $day && $this->bankPurposeKey($bm) === $pk) {
+                        $sameDayBanks[] = $bm;
+                    } else {
+                        $extBank++;
+                    }
                 }
             }
+            if ($extBank === 0 && count($sameDayBanks) === count($eList)) {
+                $this->propose(array_column($eList, 'id'), array_column($sameDayBanks, 'id'), 'icici_equal_count_group', $erp, $bank, $bridge, $er);
+            }
         }
-        if ($payroll) foreach ($this->employeeVariants($name) as $v) $variants[$v] ??= 'payroll_abbreviation';
-        if ($empCms) foreach ($this->employeeCmsMiddleVariants($name) as $v) $variants[$v] ??= 'payroll_abbreviation';
-        foreach ($segments as $segment) {
-            $keys = [self::party($segment), preg_replace('/[^A-Z0-9]/', '', $segment)];
-            foreach ($keys as $key) {
-                if ($key === '') continue;
-                if (isset($variants[$key])) return $variants[$key];
-                if (strlen($key) >= 14) {
-                    foreach ($variants as $variant => $_rule) {
-                        if (strlen($variant) > strlen($key) && str_starts_with($variant, $key)) {
-                            return 'truncated_party';
+    }
+
+    protected function bankSpecificFamilies(Collection $erp, Collection $bank, array $bridge, array $period, int $tolerance, array &$er, array &$br): void
+    {
+        $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
+        $unclaimedBank = $bank->filter(fn ($b) => ! isset($this->claimedBank[$b->id]) && ! isset($this->blockedBankReasons[$b->id]));
+
+        // 1. ICICI Fee / SISO Charge + 9% SGST + 9% CGST (consecutive rows or shared BANK_SERVICE ref)
+        $bankByDay = [];
+        foreach ($unclaimedBank as $b) {
+            $bm = $this->bankMeta[$b->id];
+            $bankByDay[$bm['dir'].'|'.$bm['day']][] = $bm;
+        }
+        foreach ($unclaimedErp as $e) {
+            $em = $this->erpMeta[$e->id];
+            $isFeeErp = str_contains($em['vendor_upper'], 'ICICI')
+                || str_contains($em['desc'], 'SISO')
+                || str_contains($em['desc'], 'CHARGE')
+                || str_contains($em['desc'], 'FEE');
+            if ($em['dir'] !== 'DR' || ! $isFeeErp || $em['failed_h2h'] || $em['unpaid_h2h']) {
+                continue;
+            }
+            for ($dOff = -1; $dOff <= 2; $dOff++) {
+                $dayBanks = $bankByDay['DR|'.($em['day'] + $dOff)] ?? [];
+                foreach ($dayBanks as $baseBm) {
+                    $baseP = $baseBm['paise'];
+                    if (intdiv($baseP * 118 + 50, 100) !== $em['paise'] && (int) round($baseP * 1.18) !== $em['paise']) {
+                        continue;
+                    }
+                    $gst9 = (int) round($baseP * 0.09);
+                    $sgst = null;
+                    $cgst = null;
+                    foreach ($dayBanks as $gb) {
+                        if ($gb['id'] === $baseBm['id'] || $gb['day'] !== $baseBm['day']) {
+                            continue;
                         }
+                        if (abs($gb['paise'] - $gst9) <= 2) {
+                            if (str_starts_with($gb['nar'], 'SGST')) {
+                                $sgst = $gb;
+                            } elseif (str_starts_with($gb['nar'], 'CGST')) {
+                                $cgst = $gb;
+                            }
+                        }
+                    }
+                    if (! $sgst || ! $cgst || ($baseBm['paise'] + $sgst['paise'] + $cgst['paise']) !== $em['paise']) {
+                        continue;
+                    }
+                    $rows = [$baseBm['source_row'], $sgst['source_row'], $cgst['source_row']];
+                    sort($rows);
+                    $isConsecutive = ($rows[1] === $rows[0] + 1) && ($rows[2] === $rows[1] + 1);
+                    $sharedRef = (bool) array_intersect($baseBm['svc_refs'], $sgst['svc_refs'], $cgst['svc_refs']);
+                    if ($isConsecutive || ($sharedRef && str_contains($em['vendor_upper'], 'ICICI'))) {
+                        $this->propose([$e->id], [$baseBm['id'], $sgst['id'], $cgst['id']], 'icici_fee_plus_gst', $erp, $bank, $bridge, $er);
+                        break 2;
                     }
                 }
             }
         }
-        return null;
-    }
+        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
-    private function employeeVariants(string $name): array
-    {
-        $raw = preg_replace('/^\d{4,8}(?:\s*-\s*|\s+)/', '', strtoupper($name));
-        $raw = preg_replace('/(?:\(\s*PAN\b.*$|\bPAN\s*(?:NO\.?|NUMBER)?\s*[:.].*$|\bPAN\s+NO\.?\b.*$)/', '', $raw);
-        $raw = preg_replace('/^\s*(?:MR|MRS|MS|DR|SHRI|SRI)\b\.?\s*/', '', $raw);
-        $words = preg_split('/[^A-Z]+/', trim($raw), -1, PREG_SPLIT_NO_EMPTY);
-        $out = [];
-        if (count($words) >= 2 && in_array($words[0], ['MD', 'SK'], true)) {
-            $rest = array_slice($words, 1);
-            $restJoined = implode('', $rest);
-            if (count($rest) >= 2 && strlen($restJoined) >= 7) {
-                $out[] = $restJoined;
+        // 2. LC / BG Amendment Commission + SFMS families (LCAMD/<ref> AND NTS/<lc-ref> + /BCH companion fees)
+        $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
+        $unclaimedBank = $bank->filter(fn ($b) => ! isset($this->claimedBank[$b->id]) && ! isset($this->blockedBankReasons[$b->id]));
+
+        foreach ($unclaimedErp as $e) {
+            $em = $this->erpMeta[$e->id];
+            if (! preg_match('/\bLCAMD\/([0-9A-Z]{4,16})\b/', $em['inv'].' '.$em['desc'], $lm)) {
+                continue;
             }
-        }
-        if (count($words) === 2 && strlen($words[0]) >= 3 && strlen($words[1]) >= 4) {
-            $out[] = $words[0].'KUMAR'.$words[1];
-            $out[] = $words[0].'KR'.$words[1];
-            return array_values(array_unique($out));
-        }
-        if (count($words) < 3 || count($words) > 4 || strlen($words[0]) < 4 || strlen(end($words)) < 2) return array_values(array_unique($out));
-        $first = array_shift($words); $last = array_pop($words);
-        $middle = implode('', $words);
-        $out[] = $first.$last;
-        $out[] = $first.implode('', array_map(fn ($w) => $w[0], $words)).$last;
-        $out[] = $first.str_replace(['KUMAR', 'CHANDRA'], ['KR', 'CH'], $middle).$last;
-        $out[] = $first.str_replace(['KR', 'CH'], ['KUMAR', 'CHANDRA'], $middle).$last;
-        return array_values(array_unique($out));
-    }
-
-    private function employeeCmsMiddleVariants(string $name): array
-    {
-        $raw = preg_replace('/^\d{4,8}(?:\s*-\s*|\s+)/', '', strtoupper($name));
-        $raw = preg_replace('/^\s*(?:MR|MRS|MS|DR|SHRI|SRI)\b\.?\s*/', '', $raw);
-        $words = preg_split('/[^A-Z]+/', trim($raw), -1, PREG_SPLIT_NO_EMPTY);
-        if (count($words) !== 3 || strlen($words[0]) < 4 || strlen($words[2]) < 4) return [];
-        if (! in_array($words[1], ['KUMAR', 'KR', 'CHANDRA', 'CH', 'PRASAD', 'KANTI', 'NATH'], true)) return [];
-        return [$words[0].$words[2], $words[0].str_replace(['KUMAR', 'CHANDRA'], ['KR', 'CH'], $words[1]).$words[2]];
-    }
-
-    private function paymentIdentity($e, array $p): bool
-    {
-        if ($p['invoice_verified'] ?? false) return true;
-        return ($p['link'] ?? '') === 'check_and_beneficiary'
-            && (self::party($e->vendor_name) === self::party($p['beneficiary_name'])
-                || (preg_match('/^\d{4,8}[-\s]/', (string)$e->vendor_name)
-                    && in_array(self::party($p['beneficiary_name']), $this->employeeVariants($e->vendor_name), true))
-                || (str_starts_with(strtoupper((string) $e->invoice_num), 'BALMER/') && self::party($p['beneficiary_name']) === 'BALMERLAWRIE'));
-    }
-
-    private function paymentReference(array $p, $b): bool
-    {
-        foreach ($b->references ?? [] as $ref) {
-            if (isset($p['keys']['TYPED:'.StatementReferences::key($ref)])) return true;
-        }
-        return false;
-    }
-
-    private function referenceConflict($e, $b): bool
-    {
-        foreach (['UTR', 'CMS'] as $type) {
-            $a = array_column(array_filter($e->references ?? [], fn ($r) => $r['type'] === $type), 'value');
-            $c = array_column(array_filter($b->references ?? [], fn ($r) => $r['type'] === $type), 'value');
-            if ($a && $c && ! array_intersect($a, $c)) return true;
-        }
-        return false;
-    }
-
-    private function within($e, $b, int $early, int $late): bool
-    {
-        $days = $this->day($b, 'value_date') - $this->day($e, 'entry_date');
-        return $days >= -$early && $days <= $late;
-    }
-
-    private function uniqueSubset(array $pool, int $target): ?array
-    {
-        if (count($pool) > 16) return null;
-        $hits = [];
-        $walk = function ($i, $left, $ids) use (&$walk, &$hits, $pool) {
-            if (count($hits) > 1) return;
-            if ($left === 0 && count($ids) >= 2) { $hits[] = $ids; return; }
-            if ($i >= count($pool) || $left <= 0 || count($ids) >= 5) return;
-            $walk($i + 1, $left - BankStatementParser::paise($pool[$i]->amount), [...$ids, $pool[$i]->id]);
-            $walk($i + 1, $left, $ids);
-        };
-        $walk(0, $target, []);
-        return count($hits) === 1 ? $hits[0] : null;
-    }
-
-    private function feeAndLcGroups($ae, $ab, $erp, $bank, $bridge, $period, $er): void
-    {
-        $ordered = $ab->sortBy('source_row')->values();
-        foreach ($ordered as $i => $b) {
-            if (! preg_match('/^SISO CHARGES FOR /i', $b->narration) || $b->direction !== 'DR') continue;
-            $next = [$ordered[$i+1] ?? null, $ordered[$i+2] ?? null];
-            if (! $next[0] || ! $next[1] || $next[0]->source_row !== $b->source_row+1 || $next[1]->source_row !== $b->source_row+2) continue;
-            $types = [];
-            foreach ($next as $tax) {
-                if ($tax->direction !== 'DR' || $this->day($tax,'value_date') !== $this->day($b,'value_date')
-                    || ! preg_match('/^(CGST|SGST)\d+$/', $tax->narration, $m)
-                    || BankStatementParser::paise($tax->amount)*100 !== BankStatementParser::paise($b->amount)*9) continue 2;
-                $types[$m[1]] = true;
-            }
-            if (count($types) !== 2) continue;
-            foreach ($ae as $e) {
-                if ($e->bank_direction === 'DR' && $this->day($e,'entry_date') === $this->day($b,'value_date')
-                    && self::party((string)$e->description) === self::party($b->narration)) {
-                    $this->propose([$e->id], [$b->id,$next[0]->id,$next[1]->id], 'icici_fee_plus_gst', $erp,$bank,$bridge,$period,$er,
-                        ['base_charge_paise'=>BankStatementParser::paise($b->amount),'tax_rate_each_percent'=>9]);
+            $refTail = $lm[1];
+            $matches = [];
+            foreach ($unclaimedBank as $b) {
+                $bm = $this->bankMeta[$b->id];
+                if ($bm['dir'] === $em['dir'] && abs($bm['day'] - $em['day']) <= max($tolerance, 5) && str_contains($bm['full'], $refTail)) {
+                    $matches[] = $bm;
                 }
             }
-        }
-        $services = [];
-        foreach ($ab as $b) {
-            if (preg_match('#^NTS/(?:DE-)?([A-Z0-9]+)[ /-]#i', $b->narration, $m)) {
-                $services[$this->day($b,'value_date').'|'.$m[1]][] = $b;
+            if (count($matches) >= 2 && array_sum(array_column($matches, 'paise')) === $em['paise']) {
+                $this->propose([$e->id], array_column($matches, 'id'), 'icici_lc_invoice_fee_family', $erp, $bank, $bridge, $er);
             }
         }
-        $families = [];
-        foreach ($ae as $e) if ($e->invoice_num) {
-            $base = preg_replace('#/BCH$#i', '', $e->invoice_num);
-            $families[$this->day($e,'entry_date').'|'.$base][] = $e;
-        }
-        foreach ($families as $family) {
-            if (count($family)<2 || count($family)>10) continue;
-            $principal = null;
-            foreach ($family as $e) if (! preg_match('#/BCH$#i', $e->invoice_num) && self::party($e->vendor_name)!=='ICICIBANK') $principal=$e;
-            if (! $principal) continue;
-            foreach ($services as $service) {
-                if (count($service)<2 || count($service)>10 || ! $this->within($principal,$service[0],3,3)) continue;
-                $named = false;
-                foreach ($service as $b) $named = $named || (bool)$this->identity($principal,$b);
-                if (! $named) continue;
-                $this->propose(array_map(fn($e)=>$e->id,$family), array_map(fn($b)=>$b->id,$service),
-                    'icici_lc_invoice_fee_family',$erp,$bank,$bridge,$period,$er,['individual_allocation_known'=>false]);
-            }
-        }
-    }
 
-    private function dailyTransferGroups($ae, $ab, $erp, $bank, $bridge, $period, $er): void
-    {
-        $groups = [];
-        foreach ($ae as $e) {
-            if (! preg_match('/FUND TRANSFER|AMOUNT REMITTED TO HO/i', (string)$e->description)) continue;
-            $groups[$this->day($e,'entry_date').'|'.$e->bank_direction.'|'.self::party($e->vendor_name)][]=$e;
-        }
-        foreach ($groups as $entries) {
-            $e=$entries[0];
-            $lines=$ab->filter(fn($b)=>$b->direction===$e->bank_direction && $this->day($b,'value_date')===$this->day($e,'entry_date')
-                && in_array($this->identity($e,$b),['exact_party','exact_remitter','legal_name'],true))->values()->all();
-            if (count($entries)+count($lines)<3 || count($entries)>100 || count($lines)>100 || !$lines) continue;
-            $this->propose(array_map(fn($e)=>$e->id,$entries),array_map(fn($b)=>$b->id,$lines),
-                'icici_daily_transfer_group',$erp,$bank,$bridge,$period,$er,['individual_allocation_known'=>false],true);
-        }
-    }
-
-    private function equalCountPurposeGroups($ae, $ab, $erp, $bank, $bridge, $period, $er): void
-    {
-        $erpGroups = [];
-        foreach ($ae as $e) {
-            $text = strtoupper($e->vendor_name.' '.$e->invoice_num.' '.$e->description);
-            if (preg_match('#/CAR(?:D)?/#', (string) $e->invoice_num) || str_contains($text, 'CASH CARD')) {
-                $erpGroups['prepaid_card|'.$this->day($e, 'entry_date').'|'.$e->bank_direction.'|'.$e->amount][] = $e;
+        // NTS/<lcRef> bank groups matched against exact-net Principal LC invoice + /BCH companion fee rows
+        $ntsFamilies = [];
+        foreach ($unclaimedBank as $b) {
+            $bm = $this->bankMeta[$b->id];
+            if (preg_match('/^NTS\/([0-9A-Z]{6,24})\b/', $bm['nar'], $nm)) {
+                $ntsFamilies[$bm['dir'].'|'.$nm[1]][] = $bm;
             }
         }
-        $bankGroups = [];
-        foreach ($ab as $b) {
-            $n = strtoupper((string) $b->narration);
-            if (str_contains($n, 'PREPAID CARD') || str_contains($n, 'PREPAID POOL')) {
-                $bankGroups['prepaid_card|'.$this->day($b, 'value_date').'|'.$b->direction.'|'.$b->amount][] = $b;
+        foreach ($ntsFamilies as $ntsKey => $bGroup) {
+            if (count($bGroup) < 2) {
+                continue;
+            }
+            $dir = $bGroup[0]['dir'];
+            $bDays = array_column($bGroup, 'day');
+            if ((max($bDays) - min($bDays)) > max($tolerance, 5)) {
+                continue;
+            }
+            $bSum = array_sum(array_column($bGroup, 'paise'));
+            $principals = [];
+            foreach ($unclaimedErp as $e) {
+                $em = $this->erpMeta[$e->id];
+                if ($em['dir'] !== $dir || $em['failed_h2h'] || $em['unpaid_h2h'] || ! str_contains($em['inv'], '/LC/')) {
+                    continue;
+                }
+                if (abs($em['day'] - $bGroup[0]['day']) > max($tolerance, 5)) {
+                    continue;
+                }
+                // Ignore /BCH fee rows as principals when the parent invoice exists
+                if (preg_match('/\/(?:BCH|CHG|FEE)$/', $em['inv'])) {
+                    continue;
+                }
+                $partyVerified = false;
+                foreach ($bGroup as $bm) {
+                    if ($this->nameEvidence($em['vendor_upper'], $bm) !== null) {
+                        $partyVerified = true;
+                        break;
+                    }
+                }
+                if (! $partyVerified) {
+                    continue;
+                }
+                $eGroup = [$em];
+                foreach ($unclaimedErp as $ce) {
+                    $cem = $this->erpMeta[$ce->id];
+                    if ($cem['id'] !== $em['id'] && $cem['dir'] === $dir && ! $cem['failed_h2h'] && ! $cem['unpaid_h2h']
+                        && str_starts_with($cem['inv'], $em['inv'].'/') && abs($cem['day'] - $em['day']) <= 5) {
+                        $eGroup[] = $cem;
+                    }
+                }
+                if (array_sum(array_column($eGroup, 'paise')) === $bSum) {
+                    $principals[] = array_column($eGroup, 'id');
+                }
+            }
+            if (count($principals) === 1) {
+                $this->propose($principals[0], array_column($bGroup, 'id'), 'icici_lc_invoice_fee_family', $erp, $bank, $bridge, $er);
             }
         }
-        foreach ($erpGroups as $k => $entries) {
-            $lines = $bankGroups[$k] ?? [];
-            if (count($entries) >= 2 && count($entries) === count($lines)) {
-                $this->propose(
-                    array_map(fn ($e) => $e->id, $entries),
-                    array_map(fn ($b) => $b->id, $lines),
-                    'icici_equal_count_group',
-                    $erp,
-                    $bank,
-                    $bridge,
-                    $period,
-                    $er,
-                    ['individual_allocation_known' => false, 'identity' => 'prepaid_card'],
-                    true
-                );
-            }
-        }
-    }
-
-    private function day($row, string $field): int { return $this->dateDay($row->getRawOriginal($field)); }
-    private function dateDay(string $date): int { return (int)floor(strtotime(substr($date,0,10).' UTC')/86400); }
-
-    public static function reasonLabel(string $reason): string
-    {
-        return match ($reason) {
-            'source_balance_break' => 'Manual action required: candidate touches a source running-balance break.',
-            'h2h_rejection_conflict' => 'Manual action required: rejected/unpaid H2H response conflicts with settlement evidence.',
-            'ambiguous_split', 'ambiguous_candidates', 'candidate_limit' => 'Manual action required: competing allocations cannot be uniquely established.',
-            'amount_mismatch' => 'Manual action required: ERP and bank amounts differ; no rounding adjustment was posted.',
-            'direction_mismatch' => 'Manual action required: ERP and bank debit/credit directions conflict.',
-            'date_mismatch' => 'Manual action required: reference clearing lies outside the permitted date window.',
-            'insufficient_identity' => 'Manual action required: amount/date agree but party or payment identity is not established.',
-            default => 'Manual action required: no uniquely supported bank counterpart; check missing source coverage or outstanding payment.',
-        };
+        $this->commitTier($erp, $bank, $bridge, $er, $br);
     }
 }

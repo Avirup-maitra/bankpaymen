@@ -10,7 +10,7 @@
             <form class="statement-upload" method="POST" enctype="multipart/form-data" action="{{ route('statements.store') }}">@csrf
                 @if($replacement)<div class="notice">Replacing {{ $replacement->original_filename }}. Upload one corrected file for the same bank account and full date period. The original file and its previous results remain in history.<input type="hidden" name="replace_statement_id" value="{{ $replacement->id }}"></div>@endif
                 <label>Bank<select name="bank_type" required><option value="ICICI" @selected(old('bank_type', $replacement?->bank_type)==='ICICI')>ICICI</option><option value="SBI" @selected(old('bank_type', $replacement?->bank_type)==='SBI')>SBI (same column structure)</option></select></label>
-                <label>Account number, if absent from the file<input name="account_number" type="text" inputmode="numeric" maxlength="50" pattern="[0-9]{5,50}" value="{{ old('account_number', $replacement?->account_number) }}" placeholder="Keep leading zeros"></label>
+                <label>Account number, if absent from the file<input name="account_number" type="text" inputmode="numeric" maxlength="50" pattern="['_ ]*[0-9]{5,50}" value="{{ old('account_number', $replacement?->account_number) }}" placeholder="Keep leading zeros (_ optional)"></label>
                 <p class="muted">The account in the statement header takes precedence. An entered account must agree with it. For a CSV without an account header, enter the complete account number.</p>
                 <label>Statement files<input type="file" name="files[]" accept=".xlsx,.xls,.csv" multiple required></label>
                 <button class="button primary">Upload statements</button>

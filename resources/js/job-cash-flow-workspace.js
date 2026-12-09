@@ -66,6 +66,7 @@ if (searchRoot) {
     const closeDropdown = () => {
         dropdown.hidden = true;
         input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
         activeIndex = -1;
     };
 
@@ -76,8 +77,9 @@ if (searchRoot) {
         .replace(/"/g, '&quot;');
 
     const renderResults = jobs => {
+        input.removeAttribute('aria-activedescendant');
         if (!jobs.length) {
-            dropdown.innerHTML = '<div class="cf-search-empty">No matching jobs found. Try another job code or project name.</div>';
+            dropdown.innerHTML = '<div class="cf-search-empty" role="status">No matching jobs found. Try another job code or project name.</div>';
             dropdown.hidden = false;
             input.setAttribute('aria-expanded', 'true');
             activeIndex = -1;
@@ -86,7 +88,7 @@ if (searchRoot) {
 
         dropdown.innerHTML = jobs.map((job, idx) => {
             const href = targetMode === 'job' ? job.job_url : job.index_url;
-            return `<a class="cf-search-item" role="option" data-index="${idx}" href="${escapeHtml(href)}">
+            return `<a id="cf-search-opt-${idx}" class="cf-search-item" role="option" aria-selected="false" data-index="${idx}" href="${escapeHtml(href)}">
                 <div class="cf-search-item-main">
                     <strong>${escapeHtml(job.job_code)} · ${escapeHtml(job.job_name)}</strong>
                     <small>${escapeHtml(job.sbu)} · ${escapeHtml(job.period)}</small>
@@ -151,7 +153,15 @@ if (searchRoot) {
         } else {
             return;
         }
-        items.forEach((el, idx) => el.classList.toggle('is-active', idx === activeIndex));
+        items.forEach((el, idx) => {
+            const active = idx === activeIndex;
+            el.classList.toggle('is-active', active);
+            el.setAttribute('aria-selected', active ? 'true' : 'false');
+            if (active) {
+                input.setAttribute('aria-activedescendant', el.id);
+                el.scrollIntoView({ block: 'nearest' });
+            }
+        });
     });
 
     document.addEventListener('click', event => {

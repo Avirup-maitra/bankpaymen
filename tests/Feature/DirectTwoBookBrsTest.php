@@ -26,6 +26,7 @@ class DirectTwoBookBrsTest extends TestCase
     {
         parent::setUp();
         config()->set('bankfiles.icici_automatic_brs', false);
+        config()->set('bankfiles.sbi_automatic_brs', false);
         Storage::fake('local');
         $this->owner = User::factory()->create(['role' => 'UPLOADER', 'is_active' => true]);
     }
@@ -703,10 +704,10 @@ class DirectTwoBookBrsTest extends TestCase
         $this->assertSame('00000035204728870', $session->statement->account_number);
         $this->assertSame(0, ErpCashBookEntry::forBrsSession($session)->where('result.brs_status', 'unpresented')->count());
 
-        // Exact full-account H2H can match. Shortened SBI account digits do not silently alias.
+        // Full SBI account digits (11 <-> 17 CBS padding) bridge via H2H across padded and unpadded representations.
         $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-1', 'brs_status' => 'matched', 'match_rule' => 'payment_response_bridge']);
-        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-2', 'brs_status' => 'review', 'match_rule' => 'amount_date_vendor_review']);
-        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-3', 'brs_status' => 'review', 'match_rule' => 'amount_date_vendor_review']);
+        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-2', 'brs_status' => 'matched', 'match_rule' => 'payment_response_bridge']);
+        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-3', 'brs_status' => 'review', 'match_rule' => 'payment_response_review']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-4', 'brs_status' => 'matched']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'INV-SBI-5', 'brs_status' => 'matched']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'TDS-26Q-01', 'brs_status' => 'review', 'match_rule' => 'amount_date_vendor_review']);

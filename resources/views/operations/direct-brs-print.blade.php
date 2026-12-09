@@ -43,8 +43,8 @@
             @if($q !== '') <span class="badge">Filter: "{{ $q }}"</span> @endif
         </div>
         <div style="display:flex;gap:8px">
-            <a class="btn" href="{{ route('brs.show', [$session, 'tab' => $tab, 'rule' => $rule, 'q' => $q]) }}">← Back to Session #{{ $session->id }}</a>
-            <a class="btn" href="{{ route('brs.export', [$session, 'tab' => $tab, 'rule' => $rule, 'q' => $q]) }}">Download Section CSV ↓</a>
+            <a class="btn" href="{{ route('brs.show', ['session'=>$session,'tab'=>$tab] + request()->except(['session','tab'])) }}">← Back to Session #{{ $session->id }}</a>
+            <a class="btn" href="{{ route('brs.export', ['session'=>$session,'tab'=>$tab] + request()->except(['session','tab'])) }}">Download Section CSV ↓</a>
             <button type="button" class="btn primary" onclick="window.print()">Print / Save as PDF 🖨</button>
         </div>
     </div>
@@ -77,6 +77,10 @@
         @endif
     </div>
 
+    <p><strong>Rounding adjustments:</strong> Automatic limit ₹{{ $session->summary['rounding_adjustments']['limit'] ?? '0.00' }} per allocation;
+        {{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }} adjusted allocation(s);
+        signed automatic adjustment ₹{{ $session->summary['rounding_adjustments']['net'] ?? '0.00' }};
+        signed manual adjustment ₹{{ $session->summary['manual_variance_net'] ?? '0.00' }}. Source amounts are unchanged.</p>
     @if($tab === 'manual_matched')
     <h2>Side-by-Side Manually Reconciled Audit &amp; Criteria Register ({{ number_format($manualGroups->count()) }} group(s))</h2>
     @if($manualGroups->isNotEmpty())

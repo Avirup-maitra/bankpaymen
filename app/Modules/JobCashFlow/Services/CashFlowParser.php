@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
+use PhpOffice\PhpSpreadsheet\RichText\RichText;
 
 class CashFlowParser
 {
@@ -23,7 +24,9 @@ class CashFlowParser
     public function parse(UploadedFile $file): array
     {
         $path = $file->getRealPath();
-        $type = IOFactory::identify($path, ['Xlsx', 'Xls']);
+        $prefix = (string) file_get_contents($path, false, null, 0, 4096);
+        $isHtml = preg_match('/<(?:!doctype\s+html|html|table)\b/i', $prefix) === 1;
+        $type = $isHtml ? 'Html' : IOFactory::identify($path, ['Xlsx', 'Xls', 'Html']);
         if ($type === 'Xlsx') {
             $zip = new \ZipArchive;
             if ($zip->open($path) !== true) {
@@ -42,12 +45,14 @@ class CashFlowParser
             }
         }
         $reader = IOFactory::createReader($type);
-        $info = $reader->listWorksheetInfo($path);
-        if (count($info) !== 1) {
-            throw new \RuntimeException('Upload one report worksheet per file.');
-        }
-        if ($info[0]['totalRows'] > 10050 || $info[0]['totalColumns'] > 12) {
-            throw new \RuntimeException('Limit: 10,000 detail rows and 12 columns.');
+        if (! $isHtml) {
+            $info = $reader->listWorksheetInfo($path);
+            if (count($info) !== 1) {
+                throw new \RuntimeException('Upload one report worksheet per file.');
+            }
+            if ($info[0]['totalRows'] > 10050) {
+                throw new \RuntimeException('Limit: 10,000 detail rows.');
+            }
         }
         $reader->setReadDataOnly(false); // Merge ranges define invoice ownership across cheque rows.
         $reader->setReadEmptyCells(false);
@@ -61,16 +66,21 @@ class CashFlowParser
         $book = $reader->load($path);
         try {
             $sheet = $book->getSheet(0);
-            $rows = $sheet->rangeToArray('A1:'.$info[0]['lastColumnLetter'].$info[0]['totalRows'], null, false, false, false);
+            $maxRow = $isHtml ? min(10050, max(1, (int) $sheet->getHighestRow())) : max(1, (int) $info[0]['totalRows']);
+            $maxColIdx = min(12, Coordinate::columnIndexFromString($isHtml ? $sheet->getHighestColumn() : $info[0]['lastColumnLetter']));
+            $maxCol = Coordinate::stringFromColumnIndex(max(1, $maxColIdx));
+            $rows = $sheet->rangeToArray('A1:'.$maxCol.$maxRow, null, false, false, false);
             $anchors = [];
             foreach ($sheet->getMergeCells() as $range) {
                 [$start,$end] = Coordinate::rangeBoundaries($range);
                 if ((int) $end[1] > 10050) {
                     throw new \RuntimeException('Merged range exceeds the report row limit.');
                 }
-                if ($start[0] === $end[0] && $start[0] <= 4 && $end[1] > $start[1]) {
+                if ($start[0] <= 4 && $end[1] > $start[1]) {
                     for ($r = $start[1] + 1; $r <= $end[1]; $r++) {
-                        $anchors[$r][$start[0] - 1] = (int) $start[1];
+                        for ($col = $start[0]; $col <= min(4, $end[0]); $col++) {
+                            $anchors[$r][$col - 1] = (int) $start[1];
+                        }
                     }
                 }
             }
@@ -83,6 +93,9 @@ class CashFlowParser
 
     private static function text($value, int $max = 255): string
     {
+        if ($value instanceof RichText) {
+            $value = $value->getPlainText();
+        }
         if (! is_string($value) && ! is_int($value) && ! is_float($value) && $value !== null) {
             throw new \RuntimeException('Invalid cell value.');
         }
@@ -119,11 +132,15 @@ class CashFlowParser
         $lines = [];
         $kind = null;
         $sbu = null;
+        $collectionSbuRows = [];
         $titles = ['summary of cash flow report' => 'summary', 'bnr corporate fund collection' => 'collection', 'fund transfer from ho to zone' => 'transfer', 'site expenses against fund' => 'expense'];
         foreach ($rows as $i => $raw) {
             $rowNo = $i + 1;
             try {
-                foreach ($raw as $value) {
+                foreach ($raw as &$value) {
+                    if ($value instanceof RichText) {
+                        $value = $value->getPlainText();
+                    }
                     if (is_bool($value)) {
                         throw new \RuntimeException('Boolean cells are not valid report values.');
                     }
@@ -131,6 +148,7 @@ class CashFlowParser
                         throw new \RuntimeException('Formula or Excel error cell detected. Export source values from ERP; formulas are not evaluated.');
                     }
                 }
+                unset($value);
                 $r = array_pad($raw, 7, null);
                 if (! array_filter($r, fn ($v) => $v !== null && trim((string) $v) !== '')) {
                     continue;
@@ -178,10 +196,12 @@ class CashFlowParser
                     continue;
                 }
                 // All footer columns must match the known total-row shape. Blank identities are never silently carried forward.
+                $colAText = self::text($r[0]);
+                $colAIsTotalLabel = $colAText === '' || preg_match('/^(?:grand\s+|sub\s+)?total\s*:?$/i', $colAText) === 1;
                 $footer = match ($kind) {
-                    'summary' => self::text($r[0]) === '' && self::text($r[1]) === '' && self::text($r[2]) === '' && $r[3] !== null && $r[4] !== null && $r[5] !== null,
-                    'collection','transfer' => count(array_filter(array_slice($r, 0, 5), fn ($v) => self::text($v) !== '')) === 0 && $r[5] !== null,
-                    'expense' => count(array_filter([$r[0], $r[1], $r[2], $r[4], $r[5]], fn ($v) => self::text($v) !== '')) === 0 && $r[3] !== null && $r[6] !== null,
+                    'summary' => $colAIsTotalLabel && self::text($r[1]) === '' && self::text($r[2]) === '' && $r[3] !== null && $r[4] !== null && $r[5] !== null,
+                    'collection','transfer' => $colAIsTotalLabel && count(array_filter(array_slice($r, 1, 4), fn ($v) => self::text($v) !== '')) === 0 && $r[5] !== null,
+                    'expense' => $colAIsTotalLabel && count(array_filter([$r[1], $r[2], $r[4], $r[5]], fn ($v) => self::text($v) !== '')) === 0 && $r[3] !== null && $r[6] !== null,
                 };
                 if ($footer) {
                     if (isset($totals[$kind])) {
@@ -242,8 +262,8 @@ class CashFlowParser
                     'flow_date' => $kind === 'expense' ? ErpWorkbook::date($r[5]) : $invoiceDate, 'amount' => $amount];
                 if ($kind !== 'expense') {
                     $line['job_code'] = self::required($r[3], 'Job code', 60);
-                    if ($kind === 'collection' && self::required($r[4], 'SBU') !== $sbu) {
-                        throw new \RuntimeException('Collection SBU differs from the summary.');
+                    if ($kind === 'collection') {
+                        $collectionSbuRows[] = ['row' => $rowNo, 'sbu' => self::required($r[4], 'SBU')];
                     }
                 }
                 $lines[] = $line;
@@ -267,7 +287,13 @@ class CashFlowParser
         if (! $months || ! $lines) {
             throw new \RuntimeException('The report contains no summary or detail data.');
         }
-        if (! preg_match('/^([A-Za-z0-9]+)\s*-\s*(.+)$/u', $meta['job'], $job)) {
+        foreach ($collectionSbuRows as $csRow) {
+            if ($csRow['sbu'] !== $sbu) {
+                throw new \RuntimeException('Row '.$csRow['row'].': Collection SBU differs from the summary.');
+            }
+        }
+        if (! preg_match('/^([A-Za-z0-9_-]{1,60})\s+-\s+(.+)$/u', $meta['job'], $job)
+            && ! preg_match('/^([A-Za-z0-9_]{1,60})\s*-\s*(.+)$/u', $meta['job'], $job)) {
             throw new \RuntimeException('Job Code header must include code and description.');
         }
         $from = ErpWorkbook::date($meta['period_from']);

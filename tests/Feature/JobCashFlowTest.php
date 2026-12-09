@@ -635,4 +635,60 @@ class JobCashFlowTest extends TestCase
             ->assertSee('Running in Profit')
             ->assertSee('cf-exec-pnl');
     }
+
+    public function test_parser_handles_richtext_hyphen_job_codes_total_footer_styled_cols_and_form_validation(): void
+    {
+        $rows = $this->rows();
+        $rows[3][0] = 'Job Code: JOB-001 - Hyphen RichText Project';
+        $rows[8][1] = 'JOB-001';
+        $rows[9][1] = 'JOB-001';
+        $rows[14][3] = 'JOB-001';
+        $rows[18][3] = 'JOB-001';
+        $rows[10][0] = 'Grand Total';
+        $rows[15][0] = 'Total';
+        $rows[19][0] = 'Total';
+        $rows[25][0] = 'Sub Total';
+
+        $book = new Spreadsheet;
+        $sheet = $book->getActiveSheet();
+        $sheet->fromArray($rows, null, 'A1', true);
+        $rt = new \PhpOffice\PhpSpreadsheet\RichText\RichText;
+        $rt->createTextRun('Supplier A Rich')->getFont()->setBold(true);
+        $sheet->setCellValue('C23', $rt);
+        $sheet->getStyle('N1')->getFont()->setBold(true); // Empty styled col past L
+        foreach (['A', 'B', 'C', 'D'] as $col) {
+            $sheet->mergeCells($col.'23:'.$col.'24');
+        }
+        $path = tempnam(sys_get_temp_dir(), 'cf-rt-');
+        try {
+            (new Xlsx($book))->save($path);
+            $uploaded = UploadedFile::fake()->createWithContent('rich-job.xlsx', file_get_contents($path));
+        } finally {
+            $book->disconnectWorksheets();
+            @unlink($path);
+        }
+
+        $report = app(CashFlowImport::class)->import($this->owner, $uploaded);
+        $this->assertSame('JOB-001', $report->job_code);
+        $this->assertSame('Supplier A Rich', CashFlowLine::where('report_id', $report->id)->where('invoice_number', 'EX001')->firstOrFail()->party_name);
+
+        // {job} routes support hyphens & underscores and portfolio summary includes job_url
+        $this->actingAs($this->owner)->get(route('cash-flow.job', 'JOB-001'))->assertOk()->assertSee('JOB-001');
+        $summary = app(CashFlowAnalytics::class)->buildPortfolioSummary(
+            collect([$report]),
+            app(CashFlowAnalytics::class)->summarizeReports(collect([$report]))
+        );
+        $this->assertSame(route('cash-flow.job', 'JOB-001'), $summary['jobs'][0]['job_url']);
+
+        // saveProfile validates forecast/actual dates >= planned_start_date
+        $this->post(route('cash-flow.job.profile', 'JOB-001'), [
+            'planned_start_date' => '2026-05-01',
+            'forecast_end_date' => '2026-04-01',
+        ])->assertSessionHasErrors('forecast_end_date');
+
+        // Upload form validation errors route to form-specific error keys cleanly
+        $badTxt = UploadedFile::fake()->createWithContent('bad.png', 'invalid');
+        $this->post(route('cash-flow.consolidated'), ['file' => $badTxt])->assertSessionHasErrors('consolidated_file');
+        $this->post(route('cash-flow.baselines'), ['file' => $badTxt])->assertSessionHasErrors('baseline_file');
+    }
 }

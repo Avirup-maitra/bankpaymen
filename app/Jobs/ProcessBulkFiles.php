@@ -35,6 +35,7 @@ class ProcessBulkFiles implements ShouldQueue
             : null;
 
         $failure = null;
+        $ownersToSync = [];
         foreach ($this->fileIds as $fileId) {
             $bankFile = BankFile::find($fileId);
             if (!$bankFile || !in_array($bankFile->status, ['RECEIVED','FAILED','PROCESSING'], true)) {
@@ -42,7 +43,10 @@ class ProcessBulkFiles implements ShouldQueue
             }
 
             try {
-                $service->processFile($bankFile);
+                $service->processFile($bankFile, false);
+                if ($bankFile->created_by) {
+                    $ownersToSync[(int) $bankFile->created_by] = true;
+                }
             } catch (\Throwable $e) {
                 $failure = $e;
                 Log::error("Error processing file {$fileId}: {$e->getMessage()}");
@@ -53,6 +57,17 @@ class ProcessBulkFiles implements ShouldQueue
             }
 
             $session?->refreshStats();
+        }
+
+        foreach (array_keys($ownersToSync) as $ownerId) {
+            try {
+                app(\App\Services\JobModuleLinkService::class)->syncOwner($ownerId);
+                if ($owner = \App\Models\User::find($ownerId)) {
+                    app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class)->recomputePriorities($owner, false);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Batch cross-module sync failed', ['owner_id' => $ownerId, 'error' => $e->getMessage()]);
+            }
         }
 
         $session?->refreshStats();

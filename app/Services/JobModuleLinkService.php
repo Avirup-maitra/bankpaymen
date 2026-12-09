@@ -4,7 +4,11 @@ namespace App\Services;
 
 use App\Models\BankStatementLine;
 use App\Models\BankTransaction;
+use App\Models\DirectBrsLineState;
+use App\Models\DirectBrsSession;
+use App\Models\ErpCashBookEntry;
 use App\Models\ExpectedPayment;
+use App\Models\User;
 use App\Modules\JobCashFlow\Models\CashFlowLine;
 use App\Modules\JobCashFlow\Models\CashFlowReport;
 use App\Services\BankStatementParser as Currency;
@@ -29,7 +33,10 @@ class JobModuleLinkService
 
         try {
             return DB::transaction(function () use ($userId, $specificReport) {
-                $knownJobCodes = CashFlowReport::where('user_id', $userId)
+                $owner = User::find($userId);
+                $seeAll = $owner && $owner->canViewAllData();
+
+                $knownJobCodes = CashFlowReport::when(! $seeAll, fn ($q) => $q->where('user_id', $userId))
                     ->distinct()
                     ->pluck('job_code')
                     ->filter(fn ($code) => is_string($code) && $code !== '')
@@ -50,7 +57,7 @@ class JobModuleLinkService
                     ->pluck('id')
                     ->all();
 
-                if ($specificReport && $specificReport->user_id === $userId && ! in_array($specificReport->id, $reportIds, true)) {
+                if ($specificReport && ($seeAll || $specificReport->user_id === $userId) && ! in_array($specificReport->id, $reportIds, true)) {
                     $reportIds[] = $specificReport->id;
                 }
 
@@ -58,7 +65,7 @@ class JobModuleLinkService
                     ->pluck('job_code', 'id')
                     ->all();
 
-                $expectedPayments = ExpectedPayment::where('user_id', $userId)->get();
+                $expectedPayments = ExpectedPayment::when(! $seeAll, fn ($q) => $q->where('user_id', $userId))->get();
                 $epExactIndex = [];
                 $epNumIndex = [];
                 $epById = [];
@@ -74,7 +81,8 @@ class JobModuleLinkService
                 }
 
                 $transactions = BankTransaction::query()
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $userId)
+                    ->whereHas('file', fn ($q) => $q
+                        ->when(! $seeAll, fn ($u) => $u->where('created_by', $userId))
                         ->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->orderBy('id')
                     ->get();
@@ -99,13 +107,86 @@ class JobModuleLinkService
                 if ($txnById !== []) {
                     $stmtLines = BankStatementLine::query()
                         ->whereIn('bank_transaction_id', array_keys($txnById))
-                        ->whereHas('statement', fn ($q) => $q->where('user_id', $userId)->where('status', '<>', 'superseded'))
+                        ->whereHas('statement', fn ($q) => $q->when(! $seeAll, fn ($u) => $u->where('user_id', $userId))->where('status', '<>', 'superseded'))
                         ->orderBy('id')
                         ->get();
                     foreach ($stmtLines as $stmtLine) {
                         $tid = (int) $stmtLine->bank_transaction_id;
                         if (! isset($statementByTxnId[$tid]) || $stmtLine->status === 'matched') {
                             $statementByTxnId[$tid] = $stmtLine;
+                        }
+                    }
+                }
+
+                // Bridge Two-Book Auto-BRS v5 (DirectBrsSession / DirectBrsLineState / ErpCashBookEntry) into Cash Flow
+                $latestDirectSessionIds = DirectBrsSession::query()
+                    ->when(! $seeAll, fn ($q) => $q->where('user_id', $userId))
+                    ->selectRaw('MAX(id) as max_id')
+                    ->groupBy('erp_cash_book_id', 'bank_statement_id')
+                    ->pluck('max_id')
+                    ->filter()
+                    ->all();
+
+                $directStmtStatusByLineId = [];
+                $directErpExactIndex = [];
+                $directErpNumIndex = [];
+                $directLineByPaymentId = [];
+
+                if ($latestDirectSessionIds !== [] && $reportIds !== []) {
+                    $matchedLineStates = DirectBrsLineState::query()
+                        ->whereIn('direct_brs_session_id', $latestDirectSessionIds)
+                        ->whereIn('brs_status', ['matched', 'batch_matched', 'review'])
+                        ->with('statementLine:id,bank_statement_id,bank_transaction_id,source_row,value_date,amount')
+                        ->get();
+                    foreach ($matchedLineStates as $dls) {
+                        $sl = $dls->statementLine;
+                        if (! $sl) {
+                            continue;
+                        }
+                        $lid = (int) $sl->id;
+                        $rank = in_array($dls->brs_status, ['matched', 'batch_matched'], true) ? 2 : 1;
+                        if (! isset($directStmtStatusByLineId[$lid]) || $rank > $directStmtStatusByLineId[$lid]['rank']) {
+                            $directStmtStatusByLineId[$lid] = ['rank' => $rank, 'brs_status' => $dls->brs_status, 'line' => $sl];
+                        }
+                        if ($rank === 2 && $sl->bank_transaction_id && isset($txnById[(int) $sl->bank_transaction_id])) {
+                            $directLineByPaymentId[(int) $sl->bank_transaction_id] = $sl;
+                        }
+                    }
+
+                    $directErpRows = DB::table('direct_brs_erp_states as s')
+                        ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
+                        ->whereIn('s.direct_brs_session_id', $latestDirectSessionIds)
+                        ->whereIn('s.brs_status', ['matched', 'batch_matched', 'review'])
+                        ->whereNotNull('s.matched_statement_line_id')
+                        ->select([
+                            'e.id', 'e.reference', 'e.invoice_num', 'e.amount', 'e.entry_date',
+                            's.brs_status', 's.matched_statement_line_id', 's.match_evidence',
+                        ])
+                        ->cursor();
+
+                    foreach ($directErpRows as $der) {
+                        $ev = $der->match_evidence ? json_decode($der->match_evidence, true) : null;
+                        $pid = is_array($ev) ? ($ev['payment_bridge']['payment_id'] ?? null) : null;
+                        $slObj = $directStmtStatusByLineId[(int) $der->matched_statement_line_id]['line'] ?? null;
+                        if ($pid && $slObj && in_array($der->brs_status, ['matched', 'batch_matched'], true)) {
+                            $directLineByPaymentId[(int) $pid] = $slObj;
+                        }
+                        foreach ([$der->reference, $der->invoice_num] as $rawRef) {
+                            foreach ($this->referenceKeys((string) $rawRef) as $bucket => $key) {
+                                $entry = [
+                                    'id' => (int) $der->id,
+                                    'amount' => (string) $der->amount,
+                                    'entry_date' => (string) $der->entry_date,
+                                    'brs_status' => (string) $der->brs_status,
+                                    'stmt_line_id' => (int) $der->matched_statement_line_id,
+                                    'payment_id' => $pid ? (int) $pid : null,
+                                ];
+                                if ($bucket === 'exact') {
+                                    $directErpExactIndex[$key][] = $entry;
+                                } else {
+                                    $directErpNumIndex[$key][] = $entry;
+                                }
+                            }
                         }
                     }
                 }
@@ -190,8 +271,26 @@ class JobModuleLinkService
                         }
                     }
 
-                    $stmtLine = $txn ? ($statementByTxnId[$txn->id] ?? null) : null;
-                    $linkStatus = $this->resolveStatus($ep, $txn, $stmtLine);
+                    $stmtLine = $txn ? ($statementByTxnId[$txn->id] ?? $directLineByPaymentId[$txn->id] ?? null) : null;
+                    $directMatch = null;
+                    if (! $stmtLine) {
+                        $directMatch = $this->matchDirectBrsErp($line, $linePaise, $directErpExactIndex, $directErpNumIndex);
+                        if ($directMatch) {
+                            $stmtLine = $directStmtStatusByLineId[$directMatch['stmt_line_id']]['line'] ?? null;
+                            if (! $txn && $directMatch['payment_id'] && isset($txnById[$directMatch['payment_id']])) {
+                                $txn = $txnById[$directMatch['payment_id']];
+                            }
+                            if (! $rule) {
+                                $rule = 'direct_brs_erp_match';
+                            }
+                        }
+                    }
+
+                    $directBrsStatus = $stmtLine
+                        ? ($directStmtStatusByLineId[$stmtLine->id]['brs_status'] ?? ($directMatch['brs_status'] ?? null))
+                        : null;
+
+                    $linkStatus = $this->resolveStatus($ep, $txn, $stmtLine, $directBrsStatus);
 
                     if ($ep) {
                         $stats['erp_linked']++;
@@ -348,8 +447,11 @@ class JobModuleLinkService
         return [null, $ep ? 'expected_register_only' : null];
     }
 
-    private function resolveStatus(?ExpectedPayment $ep, ?BankTransaction $txn, ?BankStatementLine $stmtLine): string
+    private function resolveStatus(?ExpectedPayment $ep, ?BankTransaction $txn, ?BankStatementLine $stmtLine, ?string $directBrsStatus = null): string
     {
+        if ($directBrsStatus !== null) {
+            return in_array($directBrsStatus, ['matched', 'batch_matched'], true) ? 'brs_cleared' : 'brs_review';
+        }
         if ($stmtLine) {
             return ($stmtLine->status === 'matched' || $stmtLine->approved_at !== null) ? 'brs_cleared' : 'brs_review';
         }
@@ -366,6 +468,40 @@ class JobModuleLinkService
         }
 
         return $ep ? 'erp_only' : 'unlinked';
+    }
+
+    /**
+     * @param  array<string, array<int, array<string, mixed>>>  $exactIndex
+     * @param  array<string, array<int, array<string, mixed>>>  $numIndex
+     * @return array<string, mixed>|null
+     */
+    private function matchDirectBrsErp(CashFlowLine $line, int $linePaise, array $exactIndex, array $numIndex): ?array
+    {
+        foreach ($this->lineCandidateRefs($line) as $rawRef) {
+            $keys = $this->referenceKeys($rawRef);
+            foreach (['exact', 'num'] as $bucket) {
+                $key = $keys[$bucket] ?? null;
+                if (! $key) {
+                    continue;
+                }
+                $pool = $bucket === 'exact' ? ($exactIndex[$key] ?? []) : ($numIndex[$key] ?? []);
+                $candidates = [];
+                foreach ($pool as $entry) {
+                    if (Currency::paise($entry['amount']) !== $linePaise) {
+                        continue;
+                    }
+                    if ($entry['entry_date'] !== '' && abs($line->flow_date->diffInDays(Carbon::parse($entry['entry_date'])->startOfDay(), false)) > 30) {
+                        continue;
+                    }
+                    $candidates[$entry['id']] = $entry;
+                }
+                if (count($candidates) === 1) {
+                    return reset($candidates);
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

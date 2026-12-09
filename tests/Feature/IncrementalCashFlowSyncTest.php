@@ -311,4 +311,24 @@ class IncrementalCashFlowSyncTest extends TestCase
             ->assertOk()
             ->assertJsonStructure(['version']);
     }
+
+    public function test_background_priority_refresh_avoids_delta_log_spam_and_incremental_filters_work(): void
+    {
+        app(CashFlowImport::class)->import($this->uploader, $this->baseReportFile('99001', 'Alpha Water', 'SBU-ALPHA'));
+        app(CashFlowImport::class)->import($this->uploader, $this->baseReportFile('99002', 'Beta Power', 'SBU-BETA'));
+
+        $sync = app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class);
+        $sync->recomputePriorities($this->uploader, false);
+        $this->assertSame(2, CashFlowSyncState::where('user_id', $this->uploader->id)->count());
+        $this->assertSame(0, CashFlowDeltaLog::where('source_type', 'priority_scan')->count());
+
+        $this->actingAs($this->uploader)->get(route('cash-flow.incremental.index', ['q' => '99001']))
+            ->assertOk()
+            ->assertSee('99001')
+            ->assertDontSee('99002');
+
+        $badDelta = UploadedFile::fake()->createWithContent('bad.jpg', 'not-csv');
+        $this->post(route('cash-flow.incremental.delta'), ['file' => $badDelta])
+            ->assertSessionHasErrors('delta_file');
+    }
 }

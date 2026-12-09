@@ -4,7 +4,7 @@
         <div>
             <p class="eyebrow">TWO-BOOK BRS DISCREPANCY REPORT</p>
             <h1>{{ $session->cashBook->erp_bank_name }} <span class="account-number">{{ $session->statement->account_number }}</span></h1>
-            <p class="muted">ERP Book: <strong>{{ $session->cashBook->original_filename }}</strong> ↔ Bank Statement: <strong>{{ $session->statement->original_filename }}</strong> (±{{ $session->date_tolerance }}d primary window@if($isAutomatic); uniquely supported delayed clearings up to 15d@endif)</p>
+            <p class="muted">ERP Book: <strong>{{ $session->cashBook->original_filename }}</strong> ↔ Bank Statement: <strong>{{ $session->statement->original_filename }}</strong> (±{{ $session->date_tolerance }}d primary window @if($isAutomatic); uniquely supported delayed clearings up to 15d @endif)</p>
         </div>
         <div class="template-links">
             <a class="button secondary" href="{{ route('brs.index') }}">All BRS sessions</a>
@@ -68,12 +68,27 @@
         <div class="metric"><span>Sweep In / Out (SISO)</span><strong>{{ number_format($sisoSummary['count']) }} txns</strong><small>In: ₹{{ \App\Support\Money::format($sisoSummary['cr']) }} · Out: ₹{{ \App\Support\Money::format($sisoSummary['dr']) }} (Excluded)</small></div>
     </div>
 
+    @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
+    <section class="report-panel">
+        <h2>Rounding adjustments</h2>
+        <p>Finance-authorized automatic limit: <strong>₹{{ $session->summary['rounding_adjustments']['limit'] ?? '0.00' }}</strong> per complete allocation.
+            <strong>{{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }}</strong> allocation(s) used the tolerance.
+            Signed adjustment: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</strong>;
+            total absolute difference: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['absolute'] ?? '0.00') }}</strong>.</p>
+        <p class="muted">Adjustment = signed bank amount minus signed ERP amount, with debits positive and credits negative. Original amounts remain unchanged; this report does not post an ERP journal. Filter Auto-Reconciled by “With rounding adjustment” to inspect affected rows.</p>
+    </section>
+    @endif
     <section class="report-panel">
         <div class="panel-heading"><div><p class="eyebrow">ACCOUNTING PROOF BRIDGE</p><h2>Closing Balance Reconciliation Proof</h2></div></div>
         <div class="table-scroll">
             <table class="enterprise-table">
                 <thead><tr><th>BRS Line Item</th><th>Amount (INR)</th><th>Interpretation</th></tr></thead>
                 <tbody>
+                    @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
+                    <tr><td>Memo: Automatic rounding adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</td><td>Signed bank minus ERP difference; counted once per allocation.</td></tr>
+                    <tr><td>Memo: Manually authorized adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['manual_variance_net'] ?? '0.00') }}</td><td>Recorded separately from automatic tolerance.</td></tr>
+                    <tr><td>Proof difference before authorized adjustments</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['unadjusted_proof_difference'] ?? $session->proof_difference) }}</td><td>Add the signed adjustments above, then subtract opening difference and statement breaks to obtain adjusted allocation proof.</td></tr>
+                    @endif
                     <tr><td>Closing Balance as per Bank Statement ({{ $session->statement->original_filename }})</td><td class="amount no-wrap">{{ $session->bank_closing_balance !== null ? '₹'.\App\Support\Money::format($session->bank_closing_balance) : 'N/A' }}</td><td><small>Derived opening: {{ ($session->summary['bank_opening'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['bank_opening']) : '—' }}</small></td></tr>
                     <tr><td>Less: All Unresolved ERP Debits</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format($proofTotals['erp_dr']) }}</td><td><small>@if($isAutomatic){{ $erpCounts['manual_action'] ?? 0 }} ERP exceptions across both directions @else {{ $erpCounts['unpresented'] ?? 0 }} unpresented + {{ ($erpCounts['review'] ?? 0) + ($erpCounts['ambiguous'] ?? 0) }} review/ambiguous @endif</small></td></tr>
                     <tr><td>Add: All Unresolved ERP Credits</td><td class="amount no-wrap">+₹{{ \App\Support\Money::format($proofTotals['erp_cr']) }}</td><td><small>Deposits / transfers in transit</small></td></tr>
@@ -114,8 +129,8 @@
             <div><h2>Discrepancy & Match Explorer</h2></div>
             @can('reconciliation.export')
             <div class="brs-section-actions">
-                <a class="button secondary" href="{{ route('brs.export', array_filter([$session, 'tab' => $tab, 'rule' => ($rule ?? 'all') !== 'all' ? $rule : null, 'q' => $q ?: null, 'erp_q' => $erpQ ?: null, 'bank_q' => $bankQ ?: null, 'dir' => ($dir ?? 'ALL') !== 'ALL' ? $dir : null])) }}">Download Section CSV ↓</a>
-                <a class="button primary" target="_blank" rel="noopener" href="{{ route('brs.print', array_filter([$session, 'tab' => $tab, 'rule' => ($rule ?? 'all') !== 'all' ? $rule : null, 'q' => $q ?: null, 'erp_q' => $erpQ ?: null, 'bank_q' => $bankQ ?: null, 'dir' => ($dir ?? 'ALL') !== 'ALL' ? $dir : null])) }}">Print Section Report 🖨</a>
+                <a class="button secondary" href="{{ route('brs.export', ['session'=>$session,'tab'=>$tab] + request()->except(['erp_page','stmt_page','page','session','tab'])) }}">Download Section CSV ↓</a>
+                <a class="button primary" target="_blank" rel="noopener" href="{{ route('brs.print', ['session'=>$session,'tab'=>$tab] + request()->except(['erp_page','stmt_page','page','session','tab'])) }}">Print Section Report 🖨</a>
             </div>
             @endcan
         </div>
@@ -154,6 +169,53 @@
         @endif
 
         @if($tab === 'manual_match')
+            @if(!empty($batchSuggestions))
+            <details class="report-panel" open id="brs-suggested-pairs-card">
+                <summary style="cursor:pointer;font-weight:700">Suggested Exact Counterparts ({{ number_format(count($batchSuggestions)) }} Non-Overlapping Ready Pairs)</summary>
+                <p class="muted" style="margin:6px 0 10px">System-identified unique 1:1 or 1:N signed-paise counterparts that omit counterparty narration on the bank side (e.g. Clearing-GL RTGS/NEFT). Verify advice and confirm selected items atomically, or click <strong>Load Pair</strong> to inspect side-by-side.</p>
+                @can('reconciliation.approve')
+                <form id="brs-suggested-batch-form" method="POST" action="{{ route('brs.manual-match-batch', $session) }}">@csrf
+                    <input type="hidden" name="erp_q" value="{{ $erpQ }}">
+                    <input type="hidden" name="bank_q" value="{{ $bankQ }}">
+                    <input type="hidden" name="dir" value="{{ $dir }}">
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
+                        <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="brs-sug-select-all"> Select all ({{ count($batchSuggestions) }})</label>
+                        <input type="text" name="manual_note" maxlength="2000" required value="{{ old('manual_note', 'Verified Clearing-GL / settlement advice matches') }}" placeholder="Audit reason for batch confirmation" style="flex:1 1 260px">
+                        <button type="submit" class="button primary">Confirm Selected Suggested Matches</button>
+                    </div>
+                </form>
+                @endcan
+                <div class="table-scroll" style="max-height:280px">
+                    <table class="enterprise-table" id="brs-suggested-pairs-table">
+                        <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>ERP Entry</th><th>Suggested Bank Statement Line(s)</th><th class="num">Amount</th><th>Basis / Action</th></tr></thead>
+                        <tbody>
+                        @foreach($batchSuggestions as $sug)
+                            <tr>
+                                @can('reconciliation.approve')
+                                <td class="brs-mm-check-col"><input type="checkbox" class="brs-sug-cb" form="brs-suggested-batch-form" name="selected_pairs[]" value="{{ $sug['erp_id'].'|'.implode(',', $sug['bank_ids']) }}"></td>
+                                @endcan
+                                <td>
+                                    <strong>Row {{ $sug['erp_row'] }}</strong> · {{ $sug['erp_date'] }}
+                                    <div><strong>{{ $sug['erp_vendor'] }}</strong></div>
+                                    <small>{{ $sug['erp_invoice'] }}{{ $sug['erp_ref'] ? ' · Ref '.$sug['erp_ref'] : '' }}</small>
+                                </td>
+                                <td>
+                                    @foreach($sug['bank_lines'] as $bl)
+                                    <div><strong>Row {{ $bl['source_row'] }}</strong> · {{ $bl['date'] }} · <span class="no-wrap">₹{{ \App\Support\Money::format($bl['amount']) }}</span> <small>{{ \Illuminate\Support\Str::limit($bl['narration'], 75) }}</small></div>
+                                    @endforeach
+                                </td>
+                                <td class="amount no-wrap">₹{{ \App\Support\Money::format($sug['erp_amount']) }}<small>{{ $sug['erp_dir'] }}</small></td>
+                                <td>
+                                    <small>{{ \Illuminate\Support\Str::limit($sug['reason'], 85) }}</small>
+                                    <button type="button" class="button secondary brs-load-pair-btn" style="margin-top:4px;padding:3px 8px;font-size:12px" data-pair='@json($sug)'>Load Pair</button>
+                                </td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+            @endif
             @can('reconciliation.approve')
             <form id="brs-manual-match-form" class="brs-match-bar" method="POST" action="{{ route('brs.manual-match', $session) }}">@csrf
                 <input type="hidden" name="erp_q" value="{{ $erpQ }}">
@@ -211,6 +273,13 @@
                                         <div><strong>{{ $erp->vendor_name ?: '—' }}</strong></div>
                                         <small>{{ $erp->invoice_num ?: '—' }} {{ $erp->reference ? '· Ref '.$erp->reference : '' }}</small>
                                         @if($erp->description)<small>{{ \Illuminate\Support\Str::limit($erp->description, 65) }}</small>@endif
+                                        @if(isset($erpSuggestions[$erp->id]))
+                                            @php $rowSug = $erpSuggestions[$erp->id]; @endphp
+                                            <div style="margin-top:4px">
+                                                <small><strong>Suggested:</strong> Bank {{ collect($rowSug['bank_lines'])->map(fn($b)=>'#'.$b['source_row'])->implode(', ') }} (₹{{ \App\Support\Money::format($rowSug['erp_amount']) }})</small>
+                                                <button type="button" class="brs-quick-find brs-load-pair-btn" data-pair='@json($rowSug)'>Load Pair →</button>
+                                            </div>
+                                        @endif
                                     </td>
                                     <td class="amount no-wrap">
                                         ₹{{ \App\Support\Money::format($erp->amount) }}
@@ -295,7 +364,7 @@
                         : whole;
                     return (neg ? '-₹' : '₹') + inr + '.' + dec;
                 };
-                const maxAuthorizedVariance = 500;
+                const maxAuthorizedVariance = {{ \App\Services\BrsAmountTolerance::limit() }};
                 const matchForm = document.getElementById('brs-manual-match-form');
                 const varianceWrap = document.getElementById('brs-mm-variance-wrap');
                 const varianceAmt = document.getElementById('brs-mm-variance-amt');
@@ -332,7 +401,7 @@
                     document.getElementById('brs-mm-bank-count').textContent = bankIds.length;
                     document.getElementById('brs-mm-bank-amt').textContent = fmtMoney(bankSum);
 
-                    const canAuthorizeVariance = erpIds.length > 0 && bankIds.length > 0 && erpSum !== 0 && bankSum !== 0 && diff !== 0 && absDiff <= maxAuthorizedVariance;
+                    const canAuthorizeVariance = erpIds.length > 0 && bankIds.length > 0 && erpSum !== 0 && bankSum !== 0 && Math.sign(erpSum) === Math.sign(bankSum) && diff !== 0 && absDiff <= maxAuthorizedVariance;
                     if (varianceWrap && varianceAmt && allowVarianceCb) {
                         if (canAuthorizeVariance) {
                             varianceAmt.textContent = fmtMoney(absDiff);
@@ -403,7 +472,7 @@
                     if (diff !== 0) {
                         if (absDiff > maxAuthorizedVariance) {
                             e.preventDefault();
-                            showError('Difference is ' + fmtMoney(diff) + '. Only small rounding/bank-charge variances up to ₹5.00 can be authorized here; check the rows or split selection.');
+                            showError('Difference is ' + fmtMoney(diff) + '. The whole-group difference must not exceed ' + fmtMoney(maxAuthorizedVariance) + '; check the rows or split selection.');
                             return;
                         }
                         if (!allowVarianceCb?.checked) {
@@ -446,6 +515,31 @@
                             input.value = btn.dataset.findAmt.replace(/\.00$/, '');
                             form.submit();
                         }
+                    });
+                });
+                document.getElementById('brs-sug-select-all')?.addEventListener('change', function () {
+                    document.querySelectorAll('input.brs-sug-cb').forEach((cb) => {
+                        cb.checked = this.checked;
+                    });
+                });
+                document.querySelectorAll('.brs-load-pair-btn').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        try {
+                            const sug = JSON.parse(btn.dataset.pair || '{}');
+                            if (!sug.erp_id || !Array.isArray(sug.bank_lines) || sug.bank_lines.length === 0) return;
+                            state = { erp: {}, bank: {} };
+                            state.erp[String(sug.erp_id)] = { paise: Number(sug.erp_paise), label: sug.erp_label };
+                            sug.bank_lines.forEach((bl) => {
+                                state.bank[String(bl.id)] = { paise: Number(bl.paise), label: bl.label };
+                            });
+                            if (allowVarianceCb) allowVarianceCb.checked = false;
+                            if (noteInput && !noteInput.value.trim()) {
+                                noteInput.value = 'Verified suggested counterpart: ' + (sug.reason || 'Manual verification');
+                            }
+                            saveState();
+                            render();
+                            document.getElementById('brs-manual-match-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        } catch (e) {}
                     });
                 });
                 render();
@@ -547,6 +641,16 @@
         @else
         <form class="statement-filters" method="GET" action="{{ route('brs.show', $session) }}">
             <input type="hidden" name="tab" value="{{ $tab }}">
+            @if($tab === 'matched')
+                <label>Matching method<select name="method">@foreach(\App\Services\DirectBrsFilters::METHODS as $key=>$label)<option value="{{ $key }}" @selected(request('method','all')===$key)>{{ $label }}</option>@endforeach</select></label>
+                <label>From<input type="date" name="from" value="{{ request('from') }}"></label>
+                <label>To<input type="date" name="to" value="{{ request('to') }}"></label>
+                <label>Direction<select name="dir">@foreach(['ALL'=>'Both directions','DR'=>'Bank debit','CR'=>'Bank credit'] as $key=>$label)<option value="{{ $key }}" @selected(request('dir','ALL')===$key)>{{ $label }}</option>@endforeach</select></label>
+                <label>Minimum amount<input type="number" step="0.01" min="0" name="amount_min" value="{{ request('amount_min') }}"></label>
+                <label>Maximum amount<input type="number" step="0.01" min="0" name="amount_max" value="{{ request('amount_max') }}"></label>
+                <label>Sort by<select name="sort">@foreach(['source_row'=>'Source row','date'=>'Date','amount'=>'Amount','party'=>'Party / narration','rule'=>'Matching rule'] as $key=>$label)<option value="{{ $key }}" @selected(request('sort','source_row')===$key)>{{ $label }}</option>@endforeach</select></label>
+                <label>Order<select name="order"><option value="asc" @selected(request('order','asc')==='asc')>Ascending</option><option value="desc" @selected(request('order')==='desc')>Descending</option></select></label>
+            @endif
             @if($tab === 'ready' || $tab === 'variances')
             <label>Filter Bucket<select name="rule">
                 <option value="all" @selected(($rule ?? 'all') === 'all')>{{ $tab === 'ready' ? 'All Verified Pairs' : 'All Variances & Conflicts' }}</option>

@@ -31,8 +31,14 @@ class ErpWorkbook
             return $rows;
         }
         $prefix = file_get_contents($file->getRealPath(), false, null, 0, 4096);
+        if (is_string($prefix) && str_starts_with(ltrim($prefix), '{\rtf')) {
+            return $this->rtfRows($file->getRealPath());
+        }
         if (preg_match('/<(?:!doctype\s+html|html|table)\b/i', $prefix)) {
             return $this->htmlRows($file->getRealPath());
+        }
+        if ($this->looksLikeDelimitedText($prefix)) {
+            return $this->delimitedRows($file->getRealPath(), "\t");
         }
         $type = IOFactory::identify($file->getRealPath(), ['Xls', 'Xlsx']);
         $reader = IOFactory::createReader($type);
@@ -87,18 +93,113 @@ class ErpWorkbook
         }
     }
 
+    /** Oracle BI Publisher exports RTF tables (.rtf / .rtf.doc). Extract text rows safely without external links or scripts. */
+    private function rtfRows(string $path): array
+    {
+        $raw = file_get_contents($path);
+        if ($raw === false || ! str_contains($raw, '\trowd')) {
+            throw new \RuntimeException('No tables found in the RTF export.');
+        }
+        $parts = explode('\trowd', $raw);
+        array_shift($parts);
+        $rows = [];
+        foreach ($parts as $part) {
+            $end = strpos($part, '\row');
+            $rowSlice = $end !== false ? substr($part, 0, $end) : $part;
+            $cells = preg_split('/\\\\cell(?!x)\b/', $rowSlice);
+            if (! $cells || count($cells) < 2) {
+                continue;
+            }
+            array_pop($cells);
+            if (count($cells) > 50) {
+                throw new \RuntimeException('ERP table exceeds 50 columns.');
+            }
+            $row = [];
+            foreach ($cells as $cell) {
+                $clean = preg_replace('/\{\\\\pict\b.*?\}/s', '', $cell);
+                $clean = preg_replace_callback("/\\\\'([0-9a-fA-F]{2})/", function ($m) {
+                    $byte = chr(hexdec($m[1]));
+
+                    return @mb_convert_encoding($byte, 'UTF-8', 'Windows-1252') ?: $byte;
+                }, $clean);
+                $clean = preg_replace('/\\\\(?:par|line|tab)\b/', ' ', $clean);
+                $clean = preg_replace('/\{\\\\\*[^{}]*\}/', '', $clean);
+                $clean = preg_replace('/\\\\[a-zA-Z]+-?\d*\s?/', '', $clean);
+                $clean = str_replace(['{', '}', "\r", "\n"], ['', '', ' ', ' '], $clean);
+                $row[] = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', $clean));
+            }
+            if (array_filter($row, fn ($v) => $v !== '')) {
+                $rows[] = $row;
+                if (count($rows) > 10050) {
+                    throw new \RuntimeException('ERP report exceeds 10,000 data rows.');
+                }
+            }
+        }
+        if (! $rows) {
+            throw new \RuntimeException('No tables found in the RTF export.');
+        }
+
+        return $rows;
+    }
+
+    private function looksLikeDelimitedText(string $prefix): bool
+    {
+        if (str_starts_with($prefix, "\xD0\xCF\x11\xE0") || str_starts_with($prefix, "PK\x03\x04")) {
+            return false;
+        }
+
+        return str_contains($prefix, "\t") && (str_contains($prefix, "\n") || str_contains($prefix, "\r"));
+    }
+
+    /** SBI CINB / corporate bank portals export tab-delimited text under an .xls filename. */
+    private function delimitedRows(string $path, string $delimiter): array
+    {
+        $handle = fopen($path, 'rb');
+        $rows = [];
+        try {
+            while (($row = fgetcsv($handle, null, $delimiter, '"', '')) !== false) {
+                while (count($row) > 8 && trim((string) end($row)) === '') {
+                    array_pop($row);
+                }
+                if (count($rows) >= 10050 || count($row) > 50) {
+                    throw new \RuntimeException('Limit: 10,000 data rows and 50 columns per file.');
+                }
+                $rows[] = $row;
+            }
+        } finally {
+            fclose($handle);
+        }
+        if ($rows) {
+            $rows[0][0] = preg_replace('/^\xEF\xBB\xBF/', '', $rows[0][0] ?? '');
+        }
+
+        return $rows;
+    }
+
     public static function name($value): string
     {
         return mb_strtoupper(preg_replace('/\s+/u', ' ', trim((string) $value)));
     }
 
+    public static function cleanAccountPrefix(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        $cleaned = preg_replace("/^[\\s'\"_\x{00A0}]+/u", '', trim($value));
+        $cleaned = preg_replace("/[\\s\x{00A0}]+$/u", '', (string) $cleaned);
+
+        return $cleaned === '' ? null : $cleaned;
+    }
+
     public static function account($value): string
     {
-        if (! is_string($value) || ! preg_match('/^[0-9]{5,50}$/D', trim($value))) {
+        $cleaned = is_string($value) ? (self::cleanAccountPrefix($value) ?? '') : '';
+        if ($cleaned === '' || ! preg_match('/^[0-9]{5,50}$/D', $cleaned)) {
             throw new \RuntimeException('Account numbers must be text containing 5–50 digits. Preserve leading zeros; numeric Excel cells and scientific notation are not accepted.');
         }
 
-        return trim($value);
+        return $cleaned;
     }
 
     public static function date($value): string

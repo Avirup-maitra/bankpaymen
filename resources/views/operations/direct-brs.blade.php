@@ -35,7 +35,7 @@
                     </select>
                 </label>
                 <label>Account number (optional if statement header or ERP master supplies it)
-                    <input name="account_number" type="text" inputmode="numeric" maxlength="50" pattern="[0-9]{5,50}" value="{{ old('account_number') }}" placeholder="Keep leading zeros">
+                    <input name="account_number" type="text" inputmode="numeric" maxlength="50" pattern="['_ ]*[0-9]{5,50}" value="{{ old('account_number') }}" placeholder="Keep leading zeros (_ optional)">
                 </label>
                 <label>ERP Cash Book outgoing-payment column
                     <select name="payment_side" required>
@@ -50,8 +50,8 @@
                         @endforeach
                     </select>
                 </label>
-                <label>1. ERP Cash / Bank Book (.xls, .xlsx, .csv)
-                    <input type="file" name="erp_file" accept=".xls,.xlsx,.csv" required>
+                <label>1. ERP Cash / Bank Book (.xls, .xlsx, .csv, .doc, .rtf)
+                    <input type="file" name="erp_file" accept=".xls,.xlsx,.csv,.doc,.rtf" required>
                 </label>
                 <label>2. Bank Account Statement (.xls, .xlsx, .csv)
                     <input type="file" name="statement_file" accept=".xls,.xlsx,.csv" required>

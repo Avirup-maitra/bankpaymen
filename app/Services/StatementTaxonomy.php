@@ -35,16 +35,19 @@ class StatementTaxonomy
         $raw = trim($narration);
         $upper = strtoupper($raw);
 
-        // 1. EOD Corporate Sweep / SBI MOD Auto-Sweep (NOT a bounced supplier payment)
+        // 1. EOD Corporate Sweep / SBI MOD & Target Auto-Sweep (NOT a bounced supplier payment)
         if (preg_match('/^REVERSAL\s+OF\s+SI\b/i', $upper)) {
             return self::meta('treasury_sweep', 'EOD SI Sweep');
         }
-        if (preg_match('/\b(?:AUTO\s+SWEEP|SWEEP\s+(?:TO|FROM)|REV(?:ERSE)?\s+SWEEP|TRF\s+TO\s+MOD)\b/i', $upper)) {
-            return self::meta('treasury_sweep', 'SBI MOD / Auto-Sweep');
+        if (preg_match('/\b(?:AUTO\s+SWEEP|SWEEP\s+(?:TO|FROM)|REV(?:ERSE)?\s+SWEEP|(?:REV-)?SWEEP-TRGT|TRF\s+TO\s+MOD)\b/i', $upper)) {
+            return self::meta('treasury_sweep', 'SBI MOD / Target Auto-Sweep');
         }
 
-        // 2. Genuine Payment Bounces / Reversals (e.g. NEFT-RETURN-IN...-AC01, 000660010883 Reversal Debit, SBI CHQ/ECS/NACH Return)
-        if (preg_match('/\b(NEFT|RTGS|IMPS|CMS)[-\s\/]+RETURN[-\s\/]+([A-Z0-9]{10,35})?(?:.*?\b([A-Z]{2}[0-9]{2}|AC[0-9]{2})\b)?/i', $upper, $m)) {
+        // 2. Genuine Payment Bounces / Reversals (e.g. NEFT-RETURN-IN...-AC01, BY TRANSFER-RTGSR UTR NO, 000660010883 Reversal Debit, SBI CHQ/ECS/NACH Return)
+        if (preg_match('/^BY\s+TRANSFER-RTGSR\b.*\bUTR\s+NO[:\s]+([A-Z0-9]{10,35})/i', $upper, $m)) {
+            return self::meta('payment_bounce', 'SBI RTGS Return', null, null, $m[1]);
+        }
+        if (preg_match('/\b(NEFT|RTGSR?|IMPS|CMS)[-\s\/]+RETURN[-\s\/]+([A-Z0-9]{10,35})?(?:.*?\b([A-Z]{2}[0-9]{2}|AC[0-9]{2})\b)?/i', $upper, $m)) {
             return self::meta('payment_bounce', ($m[1] ?? 'NEFT').' Return', null, null, $m[2] ?: null, $m[3] ?? null);
         }
         if (preg_match('/\b(CHQ|CHEQUE|ECS|NACH)\s+(?:RETURN|BOUNCE)\b/i', $upper, $m)) {
@@ -67,6 +70,12 @@ class StatementTaxonomy
         if (preg_match('/^TRF\s+TO\s+FD\/RD\s+([0-9]{5,30})\b/i', $upper, $m)) {
             return self::meta('fd_loan_facility', 'FD/RD Creation', null, $m[1]);
         }
+        if (preg_match('/\bMARGIN\s+(?:RELEASED\s+)?AGAINST\s+(?:BG\s+)?([0-9]{5,7}(?:BG|TS)[A-Z0-9]{6,12})\b/i', $upper, $m)) {
+            return self::meta('fd_loan_facility', 'BG Margin Deposit / Release', $m[1]);
+        }
+        if (preg_match('/\bINT\s+TRF\s+FRM\s+[0-9]+\s+TO\s+43014169087\b/i', $upper)) {
+            return self::meta('fd_loan_facility', 'WCDL / Internal Loan Transfer', null, '43014169087');
+        }
         if (preg_match('/\bDL\s+DISBT\b|\bLOAN\s+PROCESSING\s+FEES\b/i', $upper)) {
             return self::meta('fd_loan_facility', str_contains($upper, 'DL DISBT') ? 'WCDL / DL Disbursement' : 'Loan Processing Fee');
         }
@@ -88,10 +97,13 @@ class StatementTaxonomy
 
             return self::meta('bg_lc_charges', $sub, $facility, null, null, null, $period);
         }
+        if (preg_match('/^TO\s+TRANSFER-\s*:\s*([0-9]{5,7}(?:BG|TS)[A-Z0-9]{6,12})\b/i', $upper, $m)) {
+            return self::meta('bg_lc_charges', 'SBI BG Commission / GST / SFMS', $m[1]);
+        }
         if (preg_match('/^TRFR\s+TO\s*:\s*BG\s+STAMP\s+PAPER/i', $upper)) {
             return self::meta('bg_lc_charges', 'BG Stamp Paper');
         }
-        if (preg_match('/\b(?:CHARGES?|COMMISSION|SMS\s+CHARGES?|NEFT\s+CHG|RTGS\s+CHG|DD\s+ISSUE\s+CHG|FOLIO\s+CHARGES?|AMC)\b/i', $upper) && $direction === 'DR') {
+        if (preg_match('/\b(?:SBICMPNEW\s+CHARGES|LIQUIDITY\s+CHARGES|DEBIT\s+INTEREST|CHARGES?|COMMISSION|SMS\s+CHARGES?|NEFT\s+CHG|RTGS\s+CHG|DD\s+ISSUE\s+CHG|FOLIO\s+CHARGES?|AMC)\b/i', $upper) && $direction === 'DR') {
             return self::meta('bank_fee_gst_itc', 'General Bank Charges');
         }
 

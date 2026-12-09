@@ -54,7 +54,7 @@
             <div class="panel-heading">
                 <div>
                     <h3>Job Profit &amp; Client → Zonal → Vendor Ranking</h3>
-                    <p class="muted">Compare client receipts, zonal transfers, supplier payouts and net Profit/Loss across every job.</p>
+                    <p class="muted">@if(count($ceoPortfolio['jobs']) > 15)Showing first 15 of {{ number_format(count($ceoPortfolio['jobs'])) }} jobs — compare client receipts, zonal transfers, supplier payouts and net Profit/Loss.@else Compare client receipts, zonal transfers, supplier payouts and net Profit/Loss across every job.@endif</p>
                 </div>
             </div>
             <div class="table-scroll">
@@ -93,7 +93,7 @@
                                     @if($item['remaining_cost_to_complete'] !== null)
                                         <small>Need ₹{{ \App\Support\Money::format($item['remaining_cost_to_complete']) }}@if($item['estimated_months_remaining'] !== null) (~{{ number_format($item['estimated_months_remaining'], 1) }} mo)@endif</small>
                                     @else
-                                        <small>{{ $item['effective_forecast_date'] ? 'Est. '.$item['effective_forecast_date'] : 'Baseline pending' }}</small>
+                                        <small>{{ $item['effective_forecast_date'] ? 'Est. '.\Carbon\Carbon::parse($item['effective_forecast_date'])->format('d M Y') : 'Baseline pending' }}</small>
                                     @endif
                                 </td>
                             </tr>

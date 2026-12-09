@@ -25,10 +25,10 @@
 
     @include('operations.messages')
 
-    @if($errors->delta_file->any())
+    @if($errors->has('delta_file'))
         <div class="notice cf-warning" role="alert">
             <strong>Delta import could not be completed:</strong>
-            {{ $errors->delta_file->first() }}
+            {{ $errors->first('delta_file') }}
         </div>
     @endif
 
@@ -102,7 +102,7 @@
             </div>
             <ul class="muted cf-list-compact">
                 <li><strong>Daily at 01:30:</strong> Laravel scheduler runs <code>cash-flow:sync-incremental</code> to ingest delta CSVs and query <code>ORACLE_CASH_FLOW_ENDPOINT</code>.</li>
-                <li><strong>Every 15 minutes:</strong> <code>cash-flow:process-inbox</code> scans <code>app/cash_flow/inbox</code> and auto-routes delta CSVs before full snapshots.</li>
+                <li><strong>Every 15 minutes:</strong> <code>cash-flow:process-inbox</code> scans <code>{{ config('bankfiles.cash_flow.inbox', 'app/cash_flow/inbox') }}</code> and auto-routes delta CSVs before full snapshots.</li>
                 <li><strong>Cross-module propagation:</strong> Merged delta lines automatically trigger bank &amp; Auto-BRS cheque linking for affected jobs.</li>
             </ul>
             @can('cash-flow.export')
@@ -119,7 +119,7 @@
             <div class="panel-heading">
                 <div>
                     <h2>Unattended Inbox &amp; Quarantine Health</h2>
-                    <p class="muted">Live folder check across automated SFTP / scheduled pipelines (`cash-flow:process-inbox`, `bank:process-files`, `statements:process-inbox`).</p>
+                    <p class="muted">Live folder check across automated SFTP / scheduled pipelines (<code>cash-flow:process-inbox</code>, <code>bank:process-files</code>, <code>statements:process-inbox</code>).</p>
                 </div>
                 <span class="status-badge {{ ($pipelineHealth['total_rejected'] ?? 0) > 0 ? 'status-danger' : 'status-success' }}">
                     {{ ($pipelineHealth['total_rejected'] ?? 0) > 0 ? ($pipelineHealth['total_rejected'].' Rejected File(s) Need Attention') : 'All Automated Inboxes Healthy' }}
@@ -168,8 +168,14 @@
                 <p class="muted">{{ number_format($totalStates) }} tracked jobs ranked for Oracle extract prioritization.</p>
             </div>
             <div class="cf-actions">
+                <form method="GET" action="{{ route('cash-flow.incremental.index') }}" class="cf-inline">
+                    @if($activeTier !== 'all')<input type="hidden" name="tier" value="{{ $activeTier }}">@endif
+                    <label for="inc-job-q" class="sr-only">Search job code, SBU, location or reason</label>
+                    <input id="inc-job-q" name="q" value="{{ $searchQ ?? '' }}" placeholder="Search job, SBU or reason…" maxlength="100">
+                    <button class="button secondary" type="submit">Filter</button>
+                </form>
                 @foreach(['all' => 'All (' . $totalStates . ')', 'high' => 'High (' . ($tierCounts['high'] ?? 0) . ')', 'normal' => 'Normal (' . ($tierCounts['normal'] ?? 0) . ')', 'dormant' => 'Dormant (' . ($tierCounts['dormant'] ?? 0) . ')'] as $tierKey => $tierLabel)
-                    <a class="button {{ $activeTier === $tierKey ? 'primary' : 'secondary' }}" href="{{ route('cash-flow.incremental.index', ['tier' => $tierKey]) }}">{{ $tierLabel }}</a>
+                    <a class="button {{ $activeTier === $tierKey ? 'primary' : 'secondary' }}" href="{{ route('cash-flow.incremental.index', array_filter(['tier' => $tierKey, 'q' => ($searchQ ?? '') !== '' ? $searchQ : null])) }}">{{ $tierLabel }}</a>
                 @endforeach
             </div>
         </div>

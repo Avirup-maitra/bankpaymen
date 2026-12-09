@@ -29,6 +29,10 @@ class StatementReferences
                 $refs[$type.':'.$value] = ['type' => $type, 'value' => $value];
             }
         }
+        preg_match_all('/\b([0-9]{5,7}(?:BG|TS)[A-Z0-9]{6,12})\b/', $text, $bgMatches);
+        foreach ($bgMatches[1] as $value) {
+            $refs['BANK_SERVICE:'.$value] = ['type' => 'BANK_SERVICE', 'value' => $value];
+        }
         // SBI Corporate YONO/CINB asterisk-delimited NEFT/RTGS format: NEFT*IFSC*UTR or RTGS*IFSC*UTR
         preg_match_all('/\b(?:NEFT|RTGS)\*[A-Z]{4}0[A-Z0-9]{6}\*([A-Z0-9]{10,35})\b/', $text, $astMatches);
         foreach ($astMatches[1] as $value) {
@@ -61,7 +65,7 @@ class StatementReferences
         foreach ($matches[1] as $value) {
             $refs['CMS:'.$value] = ['type' => 'CMS', 'value' => $value];
         }
-        preg_match_all('/\b(?:NEFT|RTGS|UTR)(?:\s*(?:NO\.?|NUMBER))?[\s\/:#-]+([A-Z0-9]{10,35})\b/', $text, $matches);
+        preg_match_all('/\b(?:NEFT|RTGSR?|UTR)(?:\s*(?:NO\.?|NUMBER))?[\s\/:#-]+([A-Z0-9]{10,35})\b/', $text, $matches);
         foreach ($matches[1] as $value) {
             if (preg_match('/\d/', $value) && ! preg_match('/^[A-Z]{4}0[A-Z0-9]{6}$/D', $value)) {
                 $refs['UTR:'.$value] = ['type' => 'UTR', 'value' => $value];

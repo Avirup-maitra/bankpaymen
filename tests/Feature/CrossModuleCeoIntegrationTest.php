@@ -341,4 +341,119 @@ class CrossModuleCeoIntegrationTest extends TestCase
         $this->actingAs($this->owner)->post(route('cash-flow.sync-links'))->assertRedirect();
         $this->assertDatabaseHas('audit_logs', ['action' => 'job_module_links_synced', 'user_id' => $this->owner->id]);
     }
+
+    public function test_two_book_auto_brs_clearance_links_cash_flow_and_ceo_filters_update_kpis(): void
+    {
+        $report = app(CashFlowImport::class)->import($this->owner, $this->cashFlowWorkbook('71001', 'Brs Linked Job', 1000, 600, 600, 400, 200));
+        $otherReport = app(CashFlowImport::class)->import($this->owner, $this->cashFlowWorkbook('72002', 'Other SBU Job', 500, 700, 900, 500, 400));
+
+        // Create Two-Book ERP Cash Book & Bank Statement (no legacy BankTransaction or StatementReconciliationService run)
+        \App\Models\BankAccountMapping::create([
+            'user_id' => $this->owner->id,
+            'erp_bank_name' => 'ICICI BANK (CC A/C)-104',
+            'bank_type' => 'ICICI',
+            'account_number' => '000651000129',
+        ]);
+
+        $cashBook = \App\Models\ErpCashBook::create([
+            'user_id' => $this->owner->id,
+            'batch_id' => 'batch-71001',
+            'erp_bank_name' => 'ICICI BANK (CC A/C)-104',
+            'bank_type' => 'ICICI',
+            'account_number' => '000651000129',
+            'original_filename' => 'cb.xls',
+            'file_hash' => hash('sha256', 'cb-71001'),
+            'source_type' => 'MANUAL',
+            'date_from' => '2022-04-01',
+            'date_to' => '2022-04-30',
+            'payment_side' => 'credit',
+            'opening_balance' => '10000.00',
+            'closing_balance' => '9600.00',
+            'debit_total' => '0.00',
+            'credit_total' => '400.00',
+            'row_count' => 1,
+            'controls' => ['balance_checks' => 0, 'erp_balance_check_cr_adds' => '0.00'],
+            'status' => 'imported',
+        ]);
+        \App\Models\ErpCashBookEntry::create([
+            'erp_cash_book_id' => $cashBook->id,
+            'user_id' => $this->owner->id,
+            'source_row' => 2,
+            'entry_date' => '2022-04-04',
+            'invoice_num' => 'INV71001',
+            'vendor_name' => 'VENDOR ALPHA',
+            'reference' => 'CHQ710011',
+            'erp_direction' => 'CR',
+            'bank_direction' => 'DR',
+            'amount' => '400.00',
+            'description' => 'Cheque CHQ710011 VENDOR ALPHA',
+            'job_code' => '71001',
+            'references' => [['type' => 'CHECK', 'value' => 'CHQ710011']],
+            'brs_status' => 'ready',
+        ]);
+
+        $statement = BankStatement::create([
+            'user_id' => $this->owner->id,
+            'bank_type' => 'ICICI',
+            'account_number' => '000651000129',
+            'original_filename' => 'stmt_auto.csv',
+            'stored_path' => 'statements/stmt_auto.csv',
+            'file_hash' => hash('sha256', 'stmt-auto'),
+            'date_from' => '2022-04-01',
+            'date_to' => '2022-04-30',
+            'row_count' => 1,
+            'debit_total' => '400.00',
+            'credit_total' => '0.00',
+            'controls' => [
+                'balance_checks' => 0,
+                'balance_break_rows' => [],
+                'account_source' => 'manual',
+                'opening_balance' => '10000.00',
+                'closing_balance' => '9600.00',
+            ],
+            'status' => 'imported',
+        ]);
+        $stmtLine = BankStatementLine::create([
+            'bank_statement_id' => $statement->id,
+            'source_row' => 2,
+            'statement_transaction_id' => 'S999',
+            'value_date' => '2022-04-05',
+            'narration' => 'CLG/CHQ710011/VENDOR ALPHA',
+            'direction' => 'DR',
+            'amount' => '400.00',
+            'balance' => '9600.00',
+            'references' => [['type' => 'CHECK', 'value' => 'CHQ710011']],
+            'identity_hash' => hash('sha256', 'st-auto-1'),
+            'status' => 'ready',
+        ]);
+
+        $session = app(\App\Services\DirectBrsReconciliationService::class)->reconcile($cashBook, $statement, $this->owner, 3);
+        $this->assertSame(1, $session->matched_count);
+
+        $cfLine = CashFlowLine::where('report_id', $report->id)->where('cheque_number', 'CHQ710011')->firstOrFail();
+        $this->assertSame('brs_cleared', $cfLine->link_status);
+        $this->assertSame($stmtLine->id, $cfLine->bank_statement_line_id);
+        $this->assertSame('direct_brs_erp_match', $cfLine->link_rule);
+
+        // Management Dashboard filters recompute totals across matched subset & accept >100-char SBU strings
+        $longSbu = str_repeat('SBU-', 30).'REGION';
+        \App\Modules\JobCashFlow\Models\JobSbuMapping::create([
+            'job_code' => '72002',
+            'sbu_name' => $longSbu,
+            'updated_by' => $this->owner->id,
+        ]);
+
+        $overrides = array_fill_keys(\App\Support\AccessRights::keys(), false);
+        $overrides['ceo.view'] = true;
+        $overrides['data.all'] = true;
+        $ceo = User::factory()->create(['role' => 'VIEWER', 'is_active' => true, 'permission_overrides' => $overrides]);
+
+        $this->actingAs($ceo)->get(route('ceo.index', ['filter' => 'loss']))
+            ->assertOk()
+            ->assertViewHas('brief', fn ($b) => $b['job_count'] === 1 && $b['totals']['collections'] === '500.00');
+
+        $this->get(route('ceo.index', ['sbu' => $longSbu]))
+            ->assertOk()
+            ->assertViewHas('brief', fn ($b) => $b['job_count'] === 1 && $b['filtered_jobs'][0]['job_code'] === '72002');
+    }
 }

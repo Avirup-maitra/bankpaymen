@@ -88,7 +88,9 @@ class IciciAutomaticBrsTest extends TestCase
                 $line = $banks[$id]->statementLine;
                 $bp += BankStatementParser::paise($line->amount) * ($line->direction === 'DR' ? 1 : -1);
             }
-            $this->assertSame($ep, $bp, 'Every whole allocation must conserve signed paise.');
+            $adjustment = $e->match_evidence['rounding_adjustment_paise'] ?? 0;
+            $this->assertLessThanOrEqual(100, abs($adjustment));
+            $this->assertSame($ep + $adjustment, $bp, 'Every allocation must conserve source paise plus its explicit adjustment.');
         }
     }
 
@@ -104,7 +106,8 @@ class IciciAutomaticBrsTest extends TestCase
             '15 day clearing' => [[], ['date' => '2026-05-17'], 1],
             '16 day clearing' => [[], ['date' => '2026-05-18'], 0],
             'early outside window' => [['date' => '2026-05-07'], [], 0],
-            'exact paise mandatory' => [[], ['amount' => '100.01'], 0],
+            'authorized one paisa adjustment' => [[], ['amount' => '100.01'], 1],
+            'difference above authorized limit' => [[], ['amount' => '101.01'], 0],
             'direction mandatory' => [[], ['dir' => 'CR'], 0],
             'employee middle abbreviation' => [['party' => '123456-DILIP KUMAR GHOSH'], ['narration' => 'SALARY/DILIPKRGHOSH'], 1],
             'middle omission limited to payroll' => [['party' => 'DILIP KUMAR GHOSH'], ['narration' => 'CMS/009900001234/DILIPGHOSH'], 0],
@@ -128,13 +131,14 @@ class IciciAutomaticBrsTest extends TestCase
             'erp and bank both truncated on private limited' => [['party' => 'TCA CORPORATE ADVISORS PRIVATE LIM'], ['narration' => 'CMS/001956453830/TCA CORPORATE ADVISORS PRIVATE LI'], 1],
             'relation slash inside cms tail is preserved' => [['party' => 'SOMA DAS (W/O 100697-MOHIT KUMAR DAS)'], ['narration' => 'CMS/001943079707/SOMA DAS (W/O 100697-MOHIT KUMAR'], 1],
             'fd rd transfer extracts corporate party' => [['party' => 'BRIDGE & ROOF CO ( INDIA ) LTD.'], ['narration' => 'TRF to FD/RD 000613118447 BRIDGE & ROOF COMPANY (I'], 1],
-            'employee md prefix dropped on payroll' => [['party' => '100765-MD. SAMSAD ALI'], ['narration' => 'INF/NEFT/IN42612056119686/SBIN0001822/SALARY AND TA APR 26/SAMSADALI'], 1],
+            'dropping first name requires independent proof' => [['party' => '100765-MD. SAMSAD ALI'], ['narration' => 'INF/NEFT/IN42612056119686/SBIN0001822/SALARY AND TA APR 26/SAMSADALI'], 0],
             'short two-letter surname guard prevents md prefix ambiguity' => [['party' => '100001-MD ROY'], ['narration' => 'SALARY/ROY'], 0],
-            'employee kumar inserted and truncated in bank' => [['party' => '100412-AMAL KANTHAL'], ['narration' => 'INF/NEFT/IN42612056116568/SBIN0001414/SALARY AND TA APR 26/AMALKUMARKANTHA'], 1],
+            'unprovided middle name cannot be invented' => [['party' => '100412-AMAL KANTHAL'], ['narration' => 'INF/NEFT/IN42612056116568/SBIN0001414/SALARY AND TA APR 26/AMALKUMARKANTHA'], 0],
             'prepaid pool cancellation credit' => [['dir' => 'CR', 'party' => 'ICICI BANK LIMITED', 'invoice' => 'CR/ICICI/CARD-CANCEL/25-26/01'], ['dir' => 'CR', 'narration' => 'CMS/ CMS5628700411/ICICI BANK PREPAID POOL A/C'], 1],
-            'worldline labor fee requires matching erp hint' => [['party' => 'ALC, ASANSOL', 'invoice' => '71172/ALC/08042606040920'], ['narration' => 'BIL/ONL/001192826735/Controller WORLDLINE EPAYM'], 1],
+            'payment processor alone does not prove labor purpose' => [['party' => 'ALC, ASANSOL', 'invoice' => '71172/ALC/08042606040920'], ['narration' => 'BIL/ONL/001192826735/Controller WORLDLINE EPAYM'], 0],
             'worldline without labor hint stays unverified' => [[], ['narration' => 'BIL/ONL/001192826735/Controller WORLDLINE EPAYM'], 0],
-            'sbi mops tender fee matches two-sided purpose' => [['party' => 'MAHARASHTRA METRO RAIL', 'invoice' => '88887/TENDER FEE/SIDM/01'], ['narration' => 'BIL/ONL/001197192770/SBI MOPS(B'], 1],
+            'mops alone does not prove tender fee purpose' => [['party' => 'MAHARASHTRA METRO RAIL', 'invoice' => '88887/TENDER FEE/SIDM/01'], ['narration' => 'BIL/ONL/001197192770/SBI MOPS(B'], 0],
+            'employee CMS middle omission requires payroll context' => [['party'=>'123456-ARUN KUMAR GHOSH','invoice'=>'123456/OTHER/1'],['narration'=>'CMS/009900001234/ARUNGHOSH'],0],
         ];
     }
 
@@ -195,7 +199,7 @@ class IciciAutomaticBrsTest extends TestCase
             ['narration' => 'NTS/0006NIBLC1234567 COURIER/ALPHA ENGINEERING LIMITED', 'amount' => '5'],
             ['narration' => 'NTS/0006NIBLC1234567 OTHER CHARGES', 'amount' => '10']];
         $this->assertSame(2, $this->reconcile($erp, $bank)->matched_count);
-        $bank[2]['amount'] = '9.99';
+        $bank[2]['amount'] = '8.99';
         $this->assertSame(0, $this->reconcile($erp, $bank)->matched_count);
     }
 
@@ -467,6 +471,82 @@ class IciciAutomaticBrsTest extends TestCase
         $this->assertSame('100.00', $run->summary['unresolved_totals']['bank_dr']);
         $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
         $this->assertSame('manual_action', ErpCashBookEntry::forBrsSession($run)->where('invoice_num', 'MANUAL-A')->firstOrFail()->brs_status);
+    }
+
+    public static function roundingCases(): array
+    {
+        return [['DR','101.00',100,1],['DR','99.00',-100,1],['CR','101.00',-100,1],['CR','99.00',100,1],
+            ['DR','101.01',0,0],['CR','98.99',0,0]];
+    }
+
+    #[DataProvider('roundingCases')]
+    public function test_rounding_boundaries_preserve_original_money_and_accounting_proof(string $dir,string $amount,int $delta,int $matched): void
+    {
+        $run=$this->reconcile([['dir'=>$dir]],[['dir'=>$dir,'amount'=>$amount]]);
+        $this->assertSame($matched,$run->matched_count);
+        $this->assertSame('100.00',$run->cashBook->entries()->first()->amount);
+        $this->assertSame($amount,$run->statement->lines()->first()->amount);
+        $this->assertSame(BankStatementParser::decimal($delta),$run->summary['rounding_adjustments']['net']);
+        $this->assertSame($matched,$run->summary['rounding_adjustments']['group_count']);
+        $this->assertSame('0.00',$run->summary['adjusted_proof_difference']);
+        if($matched) $this->assertSame(BankStatementParser::decimal(-$delta),$run->summary['unadjusted_proof_difference']);
+    }
+
+    public function test_rounding_cannot_choose_between_competing_amounts_or_bypass_h2h_rejection(): void
+    {
+        $run=$this->reconcile([[]],[['amount'=>'99.50'],['amount'=>'100.50']]);
+        $this->assertSame(0,$run->matched_count);
+        $this->assertSame('ambiguous_candidates',ErpCashBookEntry::forBrsSession($run)->first()->discrepancy_type);
+        $this->response(['bank_status'=>'Rejected','import_status'=>'REJECTED']);
+        $this->assertSame(0,$this->reconcile([['ref'=>'CHECK99']],[['amount'=>'100.01']])->matched_count);
+    }
+
+    public function test_tolerance_applies_to_whole_net_batch_and_unique_split_once(): void
+    {
+        $run=$this->reconcile([['amount'=>'60'],['amount'=>'40']],[['amount'=>'101']]);
+        $this->assertSame(2,$run->matched_count);
+        $this->assertSame(1,$run->summary['rounding_adjustments']['group_count']);
+        $this->assertSame('1.00',$run->summary['rounding_adjustments']['net']);
+        $this->assertSame(0,$this->reconcile([['amount'=>'60'],['amount'=>'40']],[['amount'=>'101.01']])->matched_count);
+        $run=$this->reconcile([['amount'=>'1000']],[['amount'=>'600'],['amount'=>'400.50']]);
+        $this->assertSame(1,$run->matched_count);
+        $this->assertSame('0.50',$run->summary['rounding_adjustments']['net']);
+        $run=$this->reconcile([['amount'=>'1000']],[['amount'=>'600'],['amount'=>'400.50'],['amount'=>'400']]);
+        $this->assertSame(0,$run->matched_count,'An exact subset and a tolerance subset are competing allocations.');
+    }
+
+    public function test_rounding_can_be_disabled_and_source_breaks_never_pass(): void
+    {
+        config()->set('bankfiles.brs_rounding_tolerance','0.00');
+        $this->assertSame(0,$this->reconcile([[]],[['amount'=>'100.01']])->matched_count);
+        config()->set('bankfiles.brs_rounding_tolerance','1.00');
+        $this->assertSame(0,$this->reconcile([[]],[['narration'=>'OTHER','amount'=>'10'],['amount'=>'100.01','break_paise'=>100]])->matched_count);
+    }
+
+    public function test_auto_filters_and_export_print_share_the_same_rows_and_sorting(): void
+    {
+        $run=$this->reconcile([['invoice'=>'ROUND-ONE'],['invoice'=>'EXACT-TWO','amount'=>'250']],
+            [['amount'=>'100.25'],['amount'=>'250']]);
+        $params=['tab'=>'matched','method'=>'rounding','from'=>'2026-05-02','to'=>'2026-05-02','dir'=>'DR','amount_min'=>'50','amount_max'=>'200','sort'=>'amount','order'=>'desc'];
+        $this->actingAs($this->owner)->get(route('brs.show',[$run]+$params))->assertOk()
+            ->assertViewHas('erpRows',fn($rows)=>$rows->total()===1&&$rows->first()->invoice_num==='ROUND-ONE')
+            ->assertSee('Rounding adjustments');
+        $csv=$this->get(route('brs.export',[$run]+$params))->assertOk()->streamedContent();
+        $this->assertStringContainsString('ROUND-ONE',$csv); $this->assertStringNotContainsString('EXACT-TWO',$csv);
+        $this->get(route('brs.print',[$run]+$params))->assertOk()->assertSee('ROUND-ONE')->assertDontSee('EXACT-TWO');
+        $this->getJson(route('brs.show',[$run,'tab'=>'matched','sort'=>'amount;drop']))->assertUnprocessable();
+    }
+
+    public function test_manual_pairing_rejects_changed_sources_and_opposite_direction_even_inside_tolerance(): void
+    {
+        $this->owner->forceFill(['permission_overrides'=>['reconciliation.approve'=>true]])->save();
+        $run=$this->reconcile([['party'=>'ERP UNKNOWN','amount'=>'0.10']],[['narration'=>'BANK UNKNOWN','amount'=>'0.10','dir'=>'CR']]);
+        $e=$run->cashBook->entries()->first(); $b=$run->statement->lines()->first();
+        $args=['erp_entry_ids'=>[$e->id],'bank_line_ids'=>[$b->id],'manual_note'=>'Check mismatch','allow_variance'=>'1'];
+        $this->actingAs($this->owner)->post(route('brs.manual-match',$run),$args)->assertSessionHasErrors('manual_match');
+        $b->update(['direction'=>'DR']);
+        $this->post(route('brs.manual-match',$run),$args)->assertSessionHasErrors('manual_match');
+        $this->assertSame(0,$run->fresh()->matched_count);
     }
 
     public function test_side_by_side_manual_match_authorized_rounding_variance_and_limit(): void

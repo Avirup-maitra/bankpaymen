@@ -16,7 +16,7 @@ class CeoExecutiveController extends Controller
         $request->validate([
             'filter' => 'nullable|in:all,profit,loss,old,unbaselined',
             'q' => 'nullable|string|max:100',
-            'sbu' => 'nullable|string|max:100',
+            'sbu' => 'nullable|string|max:190',
         ]);
 
         $brief = $service->buildPortfolioBrief(
@@ -38,7 +38,7 @@ class CeoExecutiveController extends Controller
         $request->validate([
             'filter' => 'nullable|in:all,profit,loss,old,unbaselined',
             'q' => 'nullable|string|max:100',
-            'sbu' => 'nullable|string|max:100',
+            'sbu' => 'nullable|string|max:190',
         ]);
 
         $brief = $service->buildPortfolioBrief(
@@ -154,16 +154,10 @@ class CeoExecutiveController extends Controller
         $dates = $this->dateRange($request, $report);
         $brief = $service->buildJobBrief($report, $dates['from'], $dates['to']);
 
-        $allJobs = CashFlowReport::currentJobs($request->user())
-            ->orderBy('job_code')
-            ->limit(40)
-            ->get(['job_code', 'job_name', 'sbu']);
-
         return view('ceo.show', [
             'report' => $report,
             'dates' => $dates,
             'brief' => $brief,
-            'quickJobs' => $allJobs,
         ]);
     }
 

@@ -8,7 +8,18 @@
 .cf-date-filter{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}.cf-date-filter label,.cf-entry-filters label{display:grid;gap:5px;font-size:12px;color:#526176}.cf-date-filter input{min-width:145px}
 .cf-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
 .cf-metric{min-width:0;border-top:3px solid var(--cf-indigo);padding:20px}.cf-metric strong{font-size:clamp(18px,1.55vw,24px);line-height:1.4;letter-spacing:-.025em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.cf-metric span{font-size:13px}.cf-metric small{margin-top:6px}.cf-collections{border-top-color:var(--cf-teal)}.cf-expense{border-top-color:var(--cf-amber)}.cf-adjustments{border-top-color:var(--cf-purple)}
+.cf-metric span{font-size:13px}.cf-metric small{margin-top:6px}.cf-collections{border-top-color:var(--cf-teal)}.cf-transfers{border-top-color:var(--cf-indigo)}.cf-expense{border-top-color:var(--cf-amber)}.cf-adjustments{border-top-color:var(--cf-purple)}.cf-net{border-top-color:var(--cf-purple)}.cf-balance{border-top-color:#286490}
+.notice.cf-warning{background:#fff8eb;border-color:#e6bc66;color:#744d0e}
+.dark .notice.cf-warning{background:#3e2f16;border-color:#85652a;color:#f7dea6}
+.cash-flow-workspace .status-success{background:#e0f2eb;color:#176456}
+.cash-flow-workspace .status-danger{background:#fdebec;color:#a33a45}
+.cash-flow-workspace .status-info{background:#e5ecfb;color:#394c93}
+.cash-flow-workspace .status-muted{background:#e9eef5;color:#43556b}
+.dark .cash-flow-workspace .status-success{background:#17453a;color:#96ebd6}
+.dark .cash-flow-workspace .status-danger{background:#4f212a;color:#fdbbc1}
+.dark .cash-flow-workspace .status-info{background:#233159;color:#b8c8fa}
+.dark .cash-flow-workspace .status-muted{background:#263649;color:#dde8f6}
+.cash-flow-workspace .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .cf-context{display:flex;flex-wrap:wrap;gap:12px 24px;padding:12px 0;font-size:12px;color:#526176}.cf-context b{color:#172d48}.cf-basis{font-size:12px;max-width:1100px;margin:8px 0 24px;line-height:1.7}
 .cf-chart-panel{min-width:0;margin-bottom:0!important}.cf-chart-panel h2{font-size:17px}.cf-chart-panel .muted{font-size:12px;min-height:36px}.cf-chart{position:relative;height:300px;min-width:0;overflow:hidden}.cf-chart canvas{max-width:100%;max-height:100%}
 .cf-chart-grid{margin-bottom:20px}.cf-source-note{background:#f8fafc;border-left:3px solid #d9a34c;padding:12px 16px;margin:12px 0;font-size:13px}.cf-source-note details{font-size:12px;margin-top:6px}.cf-source-note p{overflow-wrap:anywhere;max-width:900px}
@@ -142,11 +153,19 @@
 .ceo-verdict-banner{border-left:4px solid var(--cf-teal);margin-bottom:20px}
 .ceo-tone-rejected{border-left-color:var(--cf-rust)}
 .ceo-tone-review{border-left-color:var(--cf-amber)}
+.ceo-tone-pending{border-left-color:var(--cf-indigo)}
 .ceo-tone-matched{border-left-color:#1e9a6c}
 .ceo-waterfall{margin-bottom:20px}
 .ceo-job-kpis{margin-bottom:20px}
 .ceo-ledger-scroll{max-height:420px;overflow:auto}
-@media print{.workspace-topbar,.workspace-sidebar,.ceo-search-panel,.cf-actions,.ceo-filter-bar,.cf-date-filter{display:none!important}.ceo-workspace{padding:0!important}}
+@media print{
+  .workspace-topbar,.workspace-sidebar,.ceo-search-panel,.cf-actions,.ceo-filter-bar,.cf-date-filter,.ceo-sbu-filter,.cf-exec-form-wrap,.cf-search-bar-panel,.cf-upload,.cf-inline-form{display:none!important}
+  .ceo-workspace,.cash-flow-workspace{padding:0!important;--surface:#fff!important;--ink:#111!important;--muted:#444!important;--line:#ccc!important;color:#111!important}
+  .dark .cf-pos,.cf-pos{color:#0f5132!important}
+  .dark .cf-neg,.cf-neg{color:#842029!important}
+  .dark .cf-ceo-block h3,.dark .cf-context b,.dark .cf-job-balance strong,.dark .cf-job-live,.dark .cf-util-head strong{color:#111!important}
+  .dark .cf-chip,.dark .cf-exec-card,.dark .cf-watch-list li,.dark .cf-waterfall-strip,.dark .cf-rp-stats>div,.dark .cf-job-rp-mini{background:#f8fafc!important;color:#111!important;border-color:#ccc!important}
+}
 
 @media(max-width:1200px){.cf-job-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.cf-rp-stats,.cf-exec-kpis-6{grid-template-columns:1fr}.cf-exec-kpis,.cf-exec-form,.cf-ceo-kpis,.cf-xm-kpis,.ceo-kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.cf-exec-notes{grid-column:span 2}}
 @media(max-width:1150px){.cf-period{display:block}.cf-date-filter{margin-top:16px}.cf-entry-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.cf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}

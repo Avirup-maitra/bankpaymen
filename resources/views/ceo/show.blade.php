@@ -18,6 +18,9 @@
         </div>
         <div class="cf-actions">
             <a class="button secondary" href="{{ route('ceo.index') }}">← All Jobs Portfolio</a>
+            @can('cash-flow.view')
+                <a class="button secondary" href="{{ route('cash-flow.job', $report->job_code) }}">Open Cash Flow Ledger ↗</a>
+            @endcan
             <button type="button" class="button secondary" onclick="window.print()">Print brief</button>
             @can('ceo.export')
                 <a class="button primary" href="{{ route('ceo.export', array_merge(['job' => $report->job_code], request()->only('date_from', 'date_to'))) }}">Export Management Brief CSV ↓</a>
@@ -52,7 +55,7 @@
         <div class="cf-wf-step">
             <span>1. Received from Client</span>
             <strong>₹{{ \App\Support\Money::format($data['totals']['collections']) }}</strong>
-            <small>{{ number_format($data['counts']['collection']) }} receipts · Latest {{ $data['receiving']['latest_collection_date'] ?? '—' }}</small>
+            <small>{{ number_format($data['counts']['collection']) }} receipts · Latest {{ !empty($data['receiving']['latest_collection_date']) ? \Carbon\Carbon::parse($data['receiving']['latest_collection_date'])->format('d M Y') : '—' }}</small>
         </div>
         <span class="cf-wf-arrow" aria-hidden="true">→</span>
         <div class="cf-wf-step">
@@ -211,7 +214,7 @@
                 <tbody>
                     @foreach($data['months'] as $m)
                         <tr>
-                            <td class="no-wrap"><strong>{{ \Carbon\Carbon::parse($m['month'].'-01')->format('M Y') }}</strong>@if($m['partial'])<small>{{ $m['from'] }} – {{ $m['to'] }}</small>@endif</td>
+                            <td class="no-wrap"><strong>{{ \Carbon\Carbon::parse($m['month'].'-01')->format('M Y') }}</strong>@if($m['partial'])<small>{{ \Carbon\Carbon::parse($m['from'])->format('d M Y') }} – {{ \Carbon\Carbon::parse($m['to'])->format('d M Y') }}</small>@endif</td>
                             <td class="amount">₹{{ \App\Support\Money::format($m['collections']) }}</td>
                             <td class="amount">₹{{ \App\Support\Money::format($m['transfers']) }}</td>
                             <td class="amount">₹{{ \App\Support\Money::format($m['positive_expenses']) }}</td>

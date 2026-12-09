@@ -67,10 +67,10 @@ class PaymentReport
         });
         $date = self::dateSql($filters['date_basis'] ?? 'transaction');
         if (! empty($filters['date_from'])) {
-            $query->whereRaw("$date >= ?", [$filters['date_from'].' 00:00:00']);
+            $query->whereRaw("$date >= ?", [$filters['date_from']]);
         }
         if (! empty($filters['date_to'])) {
-            $query->whereRaw("$date < ?", [Carbon::parse($filters['date_to'])->addDay()->toDateString().' 00:00:00']);
+            $query->whereRaw("$date < ?", [Carbon::parse($filters['date_to'])->addDay()->toDateString()]);
         }
         if (! empty($filters['bank_type'])) {
             $query->whereHas('file', fn ($q) => $q->where('bank_type', $filters['bank_type']));

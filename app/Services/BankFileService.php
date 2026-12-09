@@ -34,7 +34,7 @@ class BankFileService {
             });
         } catch (\Throwable $e) { Storage::delete($path); throw $e; }
     }
-    public function processFile(BankFile $bankFile) {
+    public function processFile(BankFile $bankFile, bool $syncCrossModules = true) {
         $lock=Cache::lock('bank_file_processing_'.$bankFile->id,3660);
         if (!$lock->get()) return;
         try {
@@ -75,12 +75,16 @@ class BankFileService {
         $bankFile->refresh();
         $this->updateProgressStage($bankFile,'completed','File processing completed',100);
         if ($bankFile->created_by) {
-            app(JobModuleLinkService::class)->syncOwner((int) $bankFile->created_by);
+            if ($syncCrossModules) {
+                app(JobModuleLinkService::class)->syncOwner((int) $bankFile->created_by);
+            }
             if ($owner = User::find($bankFile->created_by)) {
-                try {
-                    app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class)->recomputePriorities($owner);
-                } catch (\Throwable $e) {
-                    \Log::warning('Priority refresh after bank import failed', ['file_id' => $bankFile->id, 'error' => $e->getMessage()]);
+                if ($syncCrossModules) {
+                    try {
+                        app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class)->recomputePriorities($owner, false);
+                    } catch (\Throwable $e) {
+                        \Log::warning('Priority refresh after bank import failed', ['file_id' => $bankFile->id, 'error' => $e->getMessage()]);
+                    }
                 }
                 try {
                     $owner->notify(new \App\Notifications\BankFileProcessed($bankFile));

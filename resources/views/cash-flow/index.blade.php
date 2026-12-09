@@ -8,6 +8,7 @@
             <p class="muted">Track receiving, HO-to-zone transfers, site payables and cash flow graphs for any job.</p>
         </div>
         <div class="cf-actions">
+            @can('ceo.view')<a class="button secondary" href="{{ route('ceo.index') }}">Management Dashboard ↗</a>@endcan
             <a class="button secondary" href="{{ route('cash-flow.incremental.index') }}">Incremental Sync ↗</a>
             <a class="button secondary" href="{{ route('cash-flow.sbu.index') }}">Job &amp; SBU Master ↗</a>
             <a class="button primary" href="#new-job-upload">Upload a job report</a>
@@ -80,7 +81,7 @@
         <section class="report-panel cf-portfolio-summary">
             <div class="panel-heading">
                 <div>
-                    <p class="eyebrow">PORTFOLIO OVERVIEW · {{ number_format($portfolioData['job_count']) }} JOBS ON THIS VIEW</p>
+                    <p class="eyebrow">PORTFOLIO OVERVIEW · ALL {{ number_format($portfolioData['job_count']) }} MATCHING JOBS</p>
                     <h2>Receiving &amp; payables across jobs</h2>
                     <p class="muted">Select or search any job above to isolate its full monthly cash flow, customer receipts, vendor payables and settlement breakdown.</p>
                 </div>

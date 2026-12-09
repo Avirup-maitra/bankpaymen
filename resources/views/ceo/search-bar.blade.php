@@ -19,6 +19,7 @@
                 autocomplete="off"
                 placeholder="Type Job Code (e.g. 71001) or Project Name…"
                 data-ceo-search-input
+                role="combobox"
                 aria-autocomplete="list"
                 aria-expanded="false"
                 aria-controls="ceo-search-results"

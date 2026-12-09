@@ -288,20 +288,25 @@ class CashFlowAnalytics
                 'brs_cleared' => 0,
                 'brs_review' => 0,
                 'erp_linked' => 0,
+                'active_months_map' => [],
+                'expense_groups' => [],
             ];
         }
 
         $lines = CashFlowLine::whereIn('report_id', array_keys($acc))
-            ->select(['report_id', 'kind', 'amount', 'invoice_amount', 'flow_date', 'link_status'])
+            ->select(['report_id', 'kind', 'amount', 'invoice_amount', 'invoice_source_row', 'flow_date', 'link_status'])
             ->cursor();
 
         foreach ($lines as $line) {
             $id = (int) $line->report_id;
             $val = Currency::paise($line->amount);
+            $fDate = $line->flow_date ? $line->flow_date->toDateString() : null;
+            if ($fDate) {
+                $acc[$id]['active_months_map'][substr($fDate, 0, 7)] = true;
+            }
             if ($line->kind === 'collection') {
                 $acc[$id]['collections'] += $val;
                 $acc[$id]['collection_count']++;
-                $fDate = $line->flow_date ? $line->flow_date->toDateString() : null;
                 if ($fDate && ($acc[$id]['latest_collection_date'] === null || $fDate > $acc[$id]['latest_collection_date'])) {
                     $acc[$id]['latest_collection_date'] = $fDate;
                 }
@@ -316,8 +321,12 @@ class CashFlowAnalytics
                 } else {
                     $acc[$id]['positive_expenses'] += $val;
                 }
+                $gk = (int) $line->invoice_source_row;
+                $acc[$id]['expense_groups'][$gk] ??= ['inv' => null, 'chq' => 0];
+                $acc[$id]['expense_groups'][$gk]['chq'] += $val;
                 if ($line->invoice_amount !== null) {
                     $inv = Currency::paise($line->invoice_amount);
+                    $acc[$id]['expense_groups'][$gk]['inv'] = $inv;
                     $acc[$id]['invoiced_net'] += $inv;
                     if ($inv > 0) {
                         $acc[$id]['invoiced_gross'] += $inv;
@@ -370,6 +379,17 @@ class CashFlowAnalytics
                 $payablesText = 'No site payables';
             }
 
+            $erpVariancePool = 0;
+            foreach ($s['expense_groups'] as $grp) {
+                if ($grp['inv'] === null) {
+                    continue;
+                }
+                $diff = $grp['inv'] - $grp['chq'];
+                if (($grp['inv'] > 0 && $diff > 0) || $diff < 0) {
+                    $erpVariancePool += abs($diff);
+                }
+            }
+
             $out[$report->id] = [
                 'collections' => Currency::decimal($s['collections']),
                 'transfers' => Currency::decimal($s['transfers']),
@@ -384,6 +404,8 @@ class CashFlowAnalytics
                 'transfer_count' => $s['transfer_count'],
                 'expense_count' => $s['expense_count'],
                 'invoice_groups' => $s['invoice_groups'],
+                'active_months' => max(1, count($s['active_months_map'])),
+                'erp_variance_pool' => Currency::decimal($erpVariancePool),
                 'receiving_status' => $receivingText,
                 'receiving_tone' => $receivingTone,
                 'payables_status' => $payablesText,
@@ -438,6 +460,7 @@ class CashFlowAnalytics
                 'positive_expenses' => $sum['positive_expenses'],
                 'expenses' => $sum['expenses'],
                 'closing' => $sum['closing'],
+                'job_url' => route('cash-flow.job', $report->job_code),
             ];
         }
 
@@ -1011,7 +1034,7 @@ class CashFlowAnalytics
             $ageing = $this->assessOldJob($plannedEnd, $actualEnd, $scheduleVar, $timeLapsedDays, $daysSinceCol, $paidVendors, $today);
             $isOld = $ageing['is_old'];
 
-            $activeSpanMonths = max(1, (int) max(1, CarbonImmutable::parse($report->activity_from)->diffInMonths(CarbonImmutable::parse($report->activity_to)) + 1));
+            $activeSpanMonths = max(1, (int) ($sum['active_months'] ?? 1));
             $monthlyBurn = intdiv($paidVendors, $activeSpanMonths);
             $monthsRemaining = ($remainingCost !== null && $remainingCost > 0 && $monthlyBurn > 0) ? round($remainingCost / $monthlyBurn, 1) : ($remainingCost === 0 ? 0.0 : null);
 
@@ -1064,7 +1087,8 @@ class CashFlowAnalytics
                 $totals['profit_jobs_count']++;
             }
 
-            $drivers = $this->buildLossDrivers($projectedPnl, $cashMargin, $extraCost, $overrunToDate, $zoneGap, 0, $scheduleVar);
+            $erpVariancePool = Currency::paise($sum['erp_variance_pool'] ?? '0.00');
+            $drivers = $this->buildLossDrivers($projectedPnl, $cashMargin, $extraCost, $overrunToDate, $zoneGap, $erpVariancePool, $scheduleVar);
             $marginPct = ($contract !== null && $contract > 0 && $projectedPnl !== null)
                 ? round(($projectedPnl / $contract) * 100, 1)
                 : ($collections > 0 ? round(($cashMargin / $collections) * 100, 1) : null);

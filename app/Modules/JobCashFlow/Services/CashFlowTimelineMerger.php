@@ -221,7 +221,7 @@ class CashFlowTimelineMerger
 
                 $warnings = $this->buildWarnings($outsideRows, $negativeRows, $earlyChequeRows);
                 $consolidated->warnings = $warnings;
-                $consolidated->status = ($allControlsPassed && $warnings === []) ? 'validated' : 'needs_review';
+                $consolidated->status = ($allControlsPassed && $outsideRows === [] && $earlyChequeRows === []) ? 'validated' : 'needs_review';
                 $consolidated->save();
 
                 self::rebuildReportAggregates($consolidated, preserveDeclaredPeriod: true);
