@@ -97,6 +97,7 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
 
         $paymentRef = trim($row['payment_ref_no'] ?? '');
         $txnDate = $this->parseDate($row['transaction_date'] ?? null);
+        $liqDate = $this->parseDate($row['liquidation_date'] ?? null);
         
         $rejectReason = null;
         $importStatus = 'OK';
@@ -110,6 +111,8 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
             $rejectReason = 'Payment Ref No missing';
         } elseif (!$txnDate) {
             $rejectReason = 'Transaction_Date missing/unparseable';
+        } elseif (self::hasSuspiciousDateSwap($txnDate, $liqDate)) {
+            $rejectReason = sprintf('Suspicious transaction_date (%s) vs liquidation_date (%s) — check dd/mm/yy vs yy/mm/dd format', $txnDate->format('Y-m-d'), $liqDate?->format('Y-m-d') ?? 'N/A');
         } elseif (strcasecmp($status, 'Paid') !== 0) {
             $rejectReason = "Bank status not Paid (Current: $status)";
         }
@@ -149,7 +152,7 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
             'file_name' => $row['file_name'] ?? null,
             'payment_ref_no' => $row['payment_ref_no'] ?? null,
             'bank_status' => $row['status'] ?? null,
-            'liquidation_date' => $this->parseDate($row['liquidation_date'] ?? null),
+            'liquidation_date' => $liqDate,
             'customer_ref_no' => $row['customer_ref_no'] ?? null,
             'instrument_no' => $row['instrument_no'] ?? null,
             'utr_bank_remarks' => $row['utr_bank_remarks'] ?? null,
@@ -247,6 +250,32 @@ class BankFileImport implements ToCollection, WithHeadingRow, WithStartRow, With
 
     private function cleanAmount($value): string {
         return \App\Support\Money::parse($value) ?? '0.00';
+    }
+
+    /**
+     * Detect likely dd/mm/yy <-> yy/mm/dd date swaps or far-future transaction dates
+     * (e.g. transaction_date=2027-05-07 vs liquidation_date=2025-07-30).
+     */
+    public static function hasSuspiciousDateSwap(?\DateTimeInterface $txnDate, ?\DateTimeInterface $liqDate, ?\DateTimeInterface $now = null): bool
+    {
+        if (! $txnDate) {
+            return false;
+        }
+        $txn = Carbon::instance($txnDate)->startOfDay();
+        $refNow = $now ? Carbon::instance($now)->startOfDay() : now()->startOfDay();
+
+        if ($txn->gt($refNow->copy()->addDays(30))) {
+            return true;
+        }
+
+        if ($liqDate) {
+            $liq = Carbon::instance($liqDate)->startOfDay();
+            if ($txn->gt($liq->copy()->addDays(30))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function parseDate($val)

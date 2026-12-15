@@ -10,6 +10,8 @@ use App\Models\ErpCashBookEntry;
 use App\Models\User;
 use App\Services\BankStatementImport;
 use App\Services\BankStatementParser;
+use App\Services\BrsAgeingAndBounceService;
+use App\Services\BrsCloseWorkflow;
 use App\Services\DirectBrsReconciliationService;
 use App\Services\ErpCashBookImportService;
 use App\Services\ErpWorkbook;
@@ -205,6 +207,9 @@ class DirectBrsController extends Controller
             ->where('id', '>', $session->id)->latest('id')->first();
 
         $suggestions = $tab === 'manual_match' ? $this->buildSuggestedCounterparts($session) : ['by_erp' => [], 'batch' => []];
+        $ageing = app(BrsAgeingAndBounceService::class)->ageingForSession($session);
+        $currentCloseStatus = strtoupper((string) ($session->close_status ?: 'OPEN'));
+        $nextCloseStatuses = BrsCloseWorkflow::TRANSITIONS[$currentCloseStatus] ?? [];
 
         return view('operations.direct-brs-detail', [
             'session' => $session->load(['cashBook', 'statement']),
@@ -228,12 +233,42 @@ class DirectBrsController extends Controller
             'erpSuggestions' => $suggestions['by_erp'],
             'batchSuggestions' => $suggestions['batch'],
             'sisoSummary' => $sisoSummary,
+            'ageing' => $ageing,
+            'nextCloseStatuses' => $nextCloseStatuses,
             'isAutomatic' => $automatic,
             'newerSession' => $newerSession,
             'erpStatuses' => $erpLabels,
             'stmtStatuses' => $bankLabels,
             'resolutions' => ErpCashBookEntry::RESOLUTIONS,
         ]);
+    }
+
+    public function transitionCloseStatus(Request $request, DirectBrsSession $session, BrsCloseWorkflow $workflow)
+    {
+        $this->authorizeSession($request, $session);
+        $data = $request->validate([
+            'close_status' => 'required|in:'.implode(',', BrsCloseWorkflow::STATUSES),
+            'oracle_batch_ref' => 'nullable|string|max:120',
+            'note' => 'nullable|string|max:1000',
+        ]);
+
+        try {
+            $updated = $workflow->transition($session, $data['close_status'], $request->user(), $data['oracle_batch_ref'] ?? null, $data['note'] ?? null);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        return back()->with('success', "BRS close status updated to {$updated->close_status}.");
+    }
+
+    public function raiseBounces(Request $request, DirectBrsSession $session, BrsAgeingAndBounceService $service)
+    {
+        $this->authorizeSession($request, $session);
+        $raised = $service->raiseBounceExceptionCases($session, $request->user());
+
+        return back()->with('success', $raised > 0
+            ? "Raised {$raised} new payment bounce exception case(s)."
+            : 'No new payment bounce exception cases needed (all already tracked or 0 bounces).');
     }
 
     public function resolve(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
@@ -276,9 +311,28 @@ class DirectBrsController extends Controller
         return back()->with('success', $approved.' reviewed ERP ↔ Bank pair(s) confirmed as Matched and audited.');
     }
 
+    private function enforceApprovalStepUp(Request $request)
+    {
+        if (! config('bankfiles.brs_require_step_up', false)) {
+            return null;
+        }
+        $confirmedAt = (int) $request->session()->get('auth.password_confirmed_at', 0);
+        if ((time() - $confirmedAt) <= (int) config('auth.password_timeout', 900)) {
+            return null;
+        }
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'Password confirmation required.'], 423);
+        }
+
+        return redirect()->route('password.confirm');
+    }
+
     public function approveAllReady(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'rule' => 'nullable|in:all,payment_response_review,amount_date_vendor_review,vendor_batch_sum_review,delayed_clearing_review,split_bank_tranche_review,equal_amount_party_review',
             'approval_note' => 'required|string|max:2000',
@@ -386,6 +440,9 @@ class DirectBrsController extends Controller
     public function unmatchManual(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'match_group_id' => 'required|uuid',
             'unmatch_note' => 'nullable|string|max:2000',

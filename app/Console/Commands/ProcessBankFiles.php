@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\ProcessBankFile;
 use App\Models\BankFile;
+use App\Services\BankFileService;
 use App\Support\AutomationOwner;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
@@ -133,6 +134,7 @@ class ProcessBankFiles extends Command
         $storedPath = 'bank_uploads/' . now()->format('Y/m') . '/' . $storedName;
 
         Storage::put($storedPath, File::get($sourcePath));
+        BankFileService::ensureReadablePermissions($storedPath);
 
         return $storedPath;
     }

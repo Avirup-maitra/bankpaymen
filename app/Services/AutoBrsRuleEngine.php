@@ -76,11 +76,14 @@ abstract class AutoBrsRuleEngine
         if ($s === '') {
             return '';
         }
-        $s = preg_replace('/\([^)]*PAN\s+NO[^)]*\)/i', '', $s);
+        $s = preg_replace('/\([^)]*PAN\s+NO[^)]*(?:\)|$)/i', '', $s);
         $s = preg_replace('/\([^)]*\)/', ' ', $s);
         if (! $keepInitials) {
             $s = preg_replace('/^\d{4,8}[-\s]+/', '', $s);
-            $s = preg_replace('/^(?:MR|MRS|MS|SH|SHRI|SMT)(?:\.|\s+)\s*/', '', $s);
+            // Strip "M/S" honorific BEFORE splitting on "/" so "M/S ARJUN PRASAD" never becomes "S ARJUN PRASAD".
+            $s = preg_replace('/^M\s*\/\s*S\.?\s+/', '', $s);
+            // Preserve corporate names starting with "MR"/"MRS"/"MS" (e.g. "MR CONSTRUCTION COMPANY").
+            $s = preg_replace('/^(?:MR|MRS|MS|SH|SHRI|SMT)(?:\.|\s+)\s*(?!(?:CONSTRUCTION|CONSTRUCTIONS|COMPANY|CO|LTD|LIMITED|PVT|PRIVATE|LLP|ENTERPRISE|ENTERPRISES|TRADING|TRADERS|ENGINEERING|ENGINEERS|INDUSTRY|INDUSTRIES|INFRA|ASSOCIATES|BUILDERS|SYSTEMS|SOLUTIONS|SERVICES)\b)/', '', $s);
         }
         $s = preg_replace('/^(?:TRANSFER|TRF)\s+TO\s+FD\/RD\s+[0-9]+\s+/', '', $s);
         if (str_contains($s, '/')) {
@@ -95,12 +98,15 @@ abstract class AutoBrsRuleEngine
         $tokens = preg_split('/\s+/', trim($s)) ?: [];
         $normTokens = [];
         $legalKeywords = ['LTD', 'LIMITED', 'PVT', 'PRIVATE', 'LLP', 'CO', 'COMPANY', 'CORP', 'CORPORATION', 'INC'];
-        foreach ($tokens as $tok) {
+        foreach ($tokens as $idx => $tok) {
+            $next = $tokens[$idx + 1] ?? '';
             $mapped = match ($tok) {
                 'LIMITED' => 'LTD',
                 'PRIVATE' => 'PVT',
                 'COMPANY' => 'CO',
                 'CORPORATION' => 'CORP',
+                // Normalize "P.LTD" / "P LTD" strictly when immediately followed by LTD/LIMITED.
+                'P' => in_array($next, ['LTD', 'LIMITED'], true) ? 'PVT' : 'P',
                 default => $tok,
             };
             // Drop trailing standalone slot suffix after corporate legal suffix (e.g. "ENGINEERS INDIA LTD 1")

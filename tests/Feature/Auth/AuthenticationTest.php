@@ -20,23 +20,41 @@ class AuthenticationTest extends TestCase
     public function test_users_can_authenticate_using_the_login_screen(): void
     {
         $user = User::factory()->create();
+        $captcha = \App\Services\LoginCaptcha::generate();
 
         $response = $this->post('/login', [
             'email' => $user->email,
             'password' => 'password',
+            'captcha' => $captcha,
         ]);
 
         $this->assertAuthenticated();
         $response->assertRedirect(route('dashboard', absolute: false));
     }
 
+    public function test_users_can_not_authenticate_with_invalid_captcha(): void
+    {
+        $user = User::factory()->create();
+        \App\Services\LoginCaptcha::generate();
+
+        $this->post('/login', [
+            'email' => $user->email,
+            'password' => 'password',
+            'captcha' => 'BAD123',
+        ]);
+
+        $this->assertGuest();
+    }
+
     public function test_users_can_not_authenticate_with_invalid_password(): void
     {
         $user = User::factory()->create();
+        $captcha = \App\Services\LoginCaptcha::generate();
 
         $this->post('/login', [
             'email' => $user->email,
             'password' => 'wrong-password',
+            'captcha' => $captcha,
         ]);
 
         $this->assertGuest();

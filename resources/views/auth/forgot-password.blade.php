@@ -3,6 +3,10 @@
         {{ __('Forgot your password? No problem. Just let us know your email address and we will email you a password reset link that will allow you to choose a new one.') }}
     </div>
 
+    <div class="mb-4 p-3 rounded-md border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-900/50 text-xs text-gray-600 dark:text-gray-300">
+        {{ __('Employee-number-only accounts (without an email address) cannot receive reset emails. Please contact your administrator to reset your password.') }}
+    </div>
+
     <!-- Session Status -->
     <x-auth-session-status class="mb-4" :status="session('status')" />
 

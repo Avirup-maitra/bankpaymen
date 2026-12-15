@@ -27,7 +27,15 @@
     RewriteRule ^ index.php [L]
 </IfModule>
 
+# Suppress PHP version disclosure header
+<IfModule mod_headers.c>
+    Header always unset X-Powered-By
+    Header unset X-Powered-By
+</IfModule>
+
 # Increase PHP upload limits for batch file uploads
+# Note: For tighter scoping, move these into a <LocationMatch> / vhost block
+# in Apache config (see deploy/apache-bankpayment-tls.conf.example).
 <IfModule mod_php.c>
     php_value post_max_size 200M
     php_value upload_max_filesize 150M

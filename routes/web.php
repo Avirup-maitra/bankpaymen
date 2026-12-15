@@ -10,7 +10,7 @@ use App\Http\Controllers\ExportController;
 
 Route::get('/', function () {
     return redirect()->route('login');
-});
+})->name('home');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::prefix('/management')->name('ceo.')->group(function () {
@@ -67,6 +67,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/reconciliation/brs/{session}/unmatch', [\App\Http\Controllers\DirectBrsController::class, 'unmatchManual'])->name('brs.unmatch');
     Route::post('/reconciliation/brs/{session}/approve-review', [\App\Http\Controllers\DirectBrsController::class, 'approveReview'])->name('brs.approve-review');
     Route::post('/reconciliation/brs/{session}/approve-all', [\App\Http\Controllers\DirectBrsController::class, 'approveAllReady'])->name('brs.approve-all');
+    Route::post('/reconciliation/brs/{session}/close-status', [\App\Http\Controllers\DirectBrsController::class, 'transitionCloseStatus'])->name('brs.close-status');
+    Route::post('/reconciliation/brs/{session}/raise-bounces', [\App\Http\Controllers\DirectBrsController::class, 'raiseBounces'])->name('brs.raise-bounces');
     Route::get('/reconciliation/brs/{session}/export', [\App\Http\Controllers\DirectBrsController::class, 'export'])->name('brs.export');
     Route::get('/reconciliation/brs/{session}/print', [\App\Http\Controllers\DirectBrsController::class, 'printSection'])->name('brs.print');
     Route::get('/reconciliation/export-brs', [\App\Http\Controllers\OperationsController::class, 'exportBrsPack'])->name('reconciliation.export-brs');
@@ -131,24 +133,47 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('/transaction/{id}', [ExportController::class, 'exportTransaction'])->name('transaction');
     });
 
-    Route::put('/admin/users/{user}/permissions', [\App\Http\Controllers\AdminController::class, 'updatePermissions'])->name('admin.users.permissions');
+    Route::middleware(['password.confirm'])->group(function () {
+        Route::put('/admin/users/{user}/permissions', [\App\Http\Controllers\AdminController::class, 'updatePermissions'])->name('admin.users.permissions');
+        Route::post('/admin/users/{user}/mfa-reset', [\App\Http\Controllers\AdminController::class, 'resetUserMfa'])->name('admin.users.mfa-reset');
+        Route::post('/admin/users/{user}/apply-profile', [\App\Http\Controllers\AdminController::class, 'applyProfile'])->name('admin.profiles.apply');
+        Route::post('/admin/access-profiles', [\App\Http\Controllers\AdminController::class, 'storeProfile'])->name('admin.profiles.store');
+        Route::put('/admin/access-profiles/{profile}', [\App\Http\Controllers\AdminController::class, 'updateProfile'])->name('admin.profiles.update');
+        Route::delete('/admin/access-profiles/{profile}', [\App\Http\Controllers\AdminController::class, 'destroyProfile'])->name('admin.profiles.destroy');
+    });
 
     // Admin
     Route::middleware(['can:manage-users'])->group(function () {
         Route::get('/admin/users', [AdminController::class, 'users'])->name('admin.users');
+        Route::get('/admin/users/export', [AdminController::class, 'exportUsers'])->name('admin.users.export');
+        Route::get('/admin/audit-logs', [\App\Http\Controllers\AdminAuditController::class, 'auditLogs'])->name('admin.audit-logs');
+        Route::get('/admin/audit-logs/export', [\App\Http\Controllers\AdminAuditController::class, 'exportAuditLogs'])->name('admin.audit-logs.export');
         Route::post('/admin/users', [AdminController::class, 'storeUser'])->name('admin.users.store');
+        Route::get('/admin/users/bulk-template', [AdminController::class, 'bulkTemplate'])->name('admin.users.bulk-template');
+        Route::get('/admin/users/bulk-credentials/{token}', [AdminController::class, 'downloadBulkCredentials'])->name('admin.users.bulk-credentials');
+        Route::post('/admin/users/bulk-import', [AdminController::class, 'bulkImport'])->middleware('password.confirm')->name('admin.users.bulk-import');
         Route::put('/admin/users/{user}', [AdminController::class, 'updateUser'])->name('admin.users.update');
-        Route::delete('/admin/users/{user}', [AdminController::class, 'destroyUser'])->name('admin.users.destroy');
+        Route::delete('/admin/users/{user}', [AdminController::class, 'destroyUser'])->middleware('password.confirm')->name('admin.users.destroy');
     });
 
     Route::middleware(['can:config-system'])->group(function () {
         Route::get('/admin/config', [AdminController::class, 'config'])->name('admin.config');
+        Route::get('/admin/ops-health', [\App\Http\Controllers\AdminAuditController::class, 'opsHealth'])->name('admin.ops-health');
         Route::post('/admin/config', [AdminController::class, 'updateConfig'])->name('admin.config.update');
     });
 
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
+    Route::post('/profile/sessions/revoke-others', [ProfileController::class, 'revokeOtherSessions'])->name('profile.sessions.revoke');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+
+    // Self-service TOTP Two-Factor Authentication
+    Route::get('/mfa/challenge', [\App\Http\Controllers\Auth\MfaController::class, 'challenge'])->name('mfa.challenge');
+    Route::post('/mfa/challenge', [\App\Http\Controllers\Auth\MfaController::class, 'verify'])->middleware('throttle:10,1')->name('mfa.verify');
+    Route::post('/profile/mfa/setup', [\App\Http\Controllers\Auth\MfaController::class, 'setup'])->name('mfa.setup');
+    Route::post('/profile/mfa/confirm', [\App\Http\Controllers\Auth\MfaController::class, 'confirm'])->name('mfa.confirm');
+    Route::post('/profile/mfa/recovery-codes', [\App\Http\Controllers\Auth\MfaController::class, 'regenerateRecoveryCodes'])->name('mfa.recovery.regenerate');
+    Route::delete('/profile/mfa', [\App\Http\Controllers\Auth\MfaController::class, 'disable'])->name('mfa.disable');
 });
 
 // API Routes for bulk uploads

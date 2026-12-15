@@ -62,3 +62,9 @@ Schedule::command('brs:auto-run --export')
     ->name('daily-auto-brs-pipeline')
     ->description('Execute end-to-end Auto-BRS reconciliation, proof calculation, and outbox export')
     ->withoutOverlapping(30);
+
+Schedule::command('exports:prune-outbox --days=14')
+    ->dailyAt('04:00')
+    ->name('prune-scheduled-export-outbox')
+    ->description('Prune scheduled transactions_today_*.xlsx outbox exports older than 14 days')
+    ->withoutOverlapping(10);

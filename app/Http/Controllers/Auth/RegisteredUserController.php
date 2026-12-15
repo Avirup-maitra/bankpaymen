@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\AccessProfile;
 use App\Models\User;
+use App\Support\AccessRights;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -43,10 +45,15 @@ class RegisteredUserController extends Controller
             'password' => Hash::make($request->password),
         ]);
 
+        // Never auto-promote self-registered users to ADMIN via a default profile.
+        if (($defaultProfile = AccessProfile::defaultForNewUsers()) && $defaultProfile->base_role !== 'ADMIN') {
+            $defaultProfile->applyToUser($user);
+        }
+
         event(new Registered($user));
 
         Auth::login($user);
 
-        return redirect(route('dashboard', absolute: false));
+        return redirect(route(AccessRights::landing($user), absolute: false));
     }
 }

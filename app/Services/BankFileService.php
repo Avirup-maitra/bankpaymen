@@ -9,6 +9,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Str;
 class BankFileService {
@@ -20,6 +21,7 @@ class BankFileService {
         $older = BankFile::where('bank_type',$bankType)->where('original_filename',$filename)->latest('id')->first();
         $path = $file->storeAs('bank_uploads/'.date('Y/m'), Str::uuid().'.'.$file->getClientOriginalExtension());
         if (!$path || !Storage::exists($path)) throw new \RuntimeException('Upload could not be stored.');
+        self::ensureReadablePermissions($path);
         try {
             return DB::transaction(function() use ($same,$older,$path,$filename,$sourceType,$bankType,$hash,$user,$bulkUploadSession) {
                 if ($same) {
@@ -68,7 +70,7 @@ class BankFileService {
             });
         } catch (\Throwable $e) {
             $bankFile->refresh();
-            $bankFile->update(['status'=>'FAILED','error_summary'=>$e->getMessage(),'processed_at'=>now()]);
+            $bankFile->update(['status'=>'FAILED','error_summary'=>mb_strcut($e->getMessage(), 0, 60000, 'UTF-8'),'processed_at'=>now()]);
             $this->updateProgressStage($bankFile,'failed',$e->getMessage(),100);
             throw $e;
         }
@@ -95,14 +97,106 @@ class BankFileService {
         }
         } finally { $lock->release(); }
     }
+    /**
+     * Ensure newly written upload directories and files remain readable across web and worker users.
+     */
+    public static function ensureReadablePermissions(string $relativePath): void
+    {
+        $fullPath = Storage::disk('local')->path($relativePath);
+        $yearMonthDir = dirname($fullPath);
+        $yearDir = dirname($yearMonthDir);
+
+        foreach ([$yearDir, $yearMonthDir] as $dir) {
+            if (is_dir($dir) && (fileperms($dir) & 0005) !== 0005) {
+                @chmod($dir, 0775);
+            }
+        }
+
+        if (is_file($fullPath) && (fileperms($fullPath) & 0004) === 0) {
+            @chmod($fullPath, 0664);
+        }
+    }
+
+    /**
+     * Yield relativePath => absolutePath for readable files under bank_uploads,
+     * safely skipping any unreadable subdirectories.
+     *
+     * @return \Generator<string, string>
+     */
+    public static function readableBankUploadFiles(string $baseRelativeDir = 'bank_uploads'): \Generator
+    {
+        $disk = Storage::disk('local');
+        $rootPath = rtrim($disk->path($baseRelativeDir), DIRECTORY_SEPARATOR);
+
+        if (!is_dir($rootPath) || !is_readable($rootPath)) {
+            if (is_dir($rootPath)) {
+                Log::warning('Skipping unreadable storage directory', ['path' => $rootPath]);
+            }
+
+            return;
+        }
+
+        $queue = [['rel' => trim($baseRelativeDir, '/'), 'abs' => $rootPath]];
+
+        while (!empty($queue)) {
+            $current = array_shift($queue);
+
+            try {
+                $iterator = new \FilesystemIterator(
+                    $current['abs'],
+                    \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_FILEINFO
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Skipping unreadable storage directory', [
+                    'path' => $current['abs'],
+                    'error' => $e->getMessage(),
+                ]);
+
+                continue;
+            }
+
+            foreach ($iterator as $item) {
+                $relPath = $current['rel'] . '/' . $item->getFilename();
+                $absPath = $item->getPathname();
+
+                if ($item->isLink()) {
+                    continue;
+                }
+
+                if ($item->isDir()) {
+                    if (is_readable($absPath)) {
+                        $queue[] = ['rel' => $relPath, 'abs' => $absPath];
+                    } else {
+                        Log::warning('Skipping unreadable storage directory', ['path' => $absPath]);
+                    }
+
+                    continue;
+                }
+
+                if ($item->isFile() && is_readable($absPath)) {
+                    yield $relPath => $absPath;
+                }
+            }
+        }
+    }
+
     private function repairStoredPath(BankFile $bankFile): void
     {
         $storedPath = $bankFile->stored_path;
 
         if ($storedPath && $storedPath !== '0' && $storedPath !== 0) {
             $fullPath = Storage::path($storedPath);
-            if (is_file($fullPath) && is_readable($fullPath)) {
+            if (is_file($fullPath)) {
+                if (!is_readable($fullPath)) {
+                    throw new \RuntimeException("Stored source file is not readable: {$fullPath}");
+                }
+
                 return;
+            }
+
+            $parentDir = dirname($fullPath);
+            if (is_dir($parentDir) && !is_readable($parentDir)) {
+                throw new \RuntimeException("Stored source directory is not readable: {$parentDir}");
             }
         }
 
@@ -110,13 +204,7 @@ class BankFileService {
             return;
         }
 
-        $disk = Storage::disk('local');
-        foreach ($disk->allFiles('bank_uploads') as $relativePath) {
-            $absolutePath = $disk->path($relativePath);
-            if (!is_file($absolutePath) || !is_readable($absolutePath)) {
-                continue;
-            }
-
+        foreach (self::readableBankUploadFiles() as $relativePath => $absolutePath) {
             if (hash_file('sha256', $absolutePath) === $bankFile->file_hash) {
                 $bankFile->update(['stored_path' => $relativePath]);
                 return;

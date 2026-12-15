@@ -1,0 +1,53 @@
+# Example Apache TLS VirtualHost for /etc/apache2/sites-available/bankpayment.conf
+# Replace certificate paths and confirm canonical domain (epayment.bridgeroof.in vs .co.in).
+# Also set in /etc/apache2/conf-enabled/security.conf:
+#   ServerTokens Prod
+#   ServerSignature Off
+
+<VirtualHost *:80>
+    ServerName epayment.bridgeroof.in
+    Redirect permanent / https://epayment.bridgeroof.in/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName epayment.bridgeroof.in
+    DocumentRoot /var/www/pay_transaction/public
+
+    SSLEngine on
+    SSLCertificateFile /etc/letsencrypt/live/epayment.bridgeroof.in/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/epayment.bridgeroof.in/privkey.pem
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLHonorCipherOrder off
+
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header always unset X-Powered-By
+
+    <Directory /var/www/pay_transaction/public>
+        Options FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Restrict Admin UI to office / VPN IPs (adjust CIDR/IPs before enabling)
+    # <Location /admin>
+    #     Require ip 14.142.10.66 125.20.40.64 192.9.200.0/24
+    # </Location>
+
+    # Scope large upload limits strictly to bulk/import endpoints (once removed from .htaccess)
+    # <IfModule mod_php.c>
+    #     php_value post_max_size 16M
+    #     php_value upload_max_filesize 10M
+    #     php_value max_file_uploads 10
+    # </IfModule>
+    # <LocationMatch "^/(bulk-upload|reconciliation|cash-flow|upload-preview)">
+    #     <IfModule mod_php.c>
+    #         php_value post_max_size 200M
+    #         php_value upload_max_filesize 150M
+    #         php_value max_file_uploads 100
+    #         php_value max_input_time 300
+    #     </IfModule>
+    # </LocationMatch>
+
+    ErrorLog ${APACHE_LOG_DIR}/payment_error.log
+    CustomLog ${APACHE_LOG_DIR}/payment_access.log combined
+</VirtualHost>

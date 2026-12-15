@@ -6,6 +6,16 @@ use App\Models\User;
 
 class AccessRights
 {
+    public const SUPERUSER_DENIED = [
+        'transactions.delete',
+        'users.view',
+        'users.create',
+        'users.update',
+        'users.delete',
+        'users.permissions',
+        'config.view',
+    ];
+
     public const GROUPS = [
         'Overview' => ['dashboard.view' => 'View dashboard', 'dashboard.save' => 'Save and remove own filter views'],
         'Transactions' => ['transactions.view' => 'View transactions', 'transactions.export' => 'Export filtered data / individual response', 'transactions.history' => 'View payment history', 'transactions.delete' => 'Delete response records'],
@@ -33,12 +43,12 @@ class AccessRights
         'transactions.supplier-history' => 'transactions.view', 'transactions.supplier-history.export' => 'transactions.export',
         'exceptions.index' => 'exceptions.view', 'exceptions.update' => 'exceptions.update', 'processing.index' => 'processing.view',
         'reconciliation.index' => 'reconciliation.view', 'reconciliation.export-brs' => 'reconciliation.export', 'reconciliation.template' => 'reconciliation.templates', 'reconciliation.sample' => 'reconciliation.templates', 'reconciliation.upload' => 'reconciliation.import', 'reconciliation.run' => 'reconciliation.run', 'reconciliation.review' => 'reconciliation.review',
-        'brs.index' => 'reconciliation.view', 'brs.show' => 'reconciliation.view', 'brs.upload-run' => 'reconciliation.run', 'brs.run' => 'reconciliation.run', 'brs.resolve' => 'reconciliation.review', 'brs.manual-match' => 'reconciliation.approve', 'brs.manual-match-batch' => 'reconciliation.approve', 'brs.unmatch' => 'reconciliation.approve', 'brs.approve-review' => 'reconciliation.approve', 'brs.approve-all' => 'reconciliation.approve', 'brs.export' => 'reconciliation.export', 'brs.print' => 'reconciliation.export',
+        'brs.index' => 'reconciliation.view', 'brs.show' => 'reconciliation.view', 'brs.upload-run' => 'reconciliation.run', 'brs.run' => 'reconciliation.run', 'brs.resolve' => 'reconciliation.review', 'brs.manual-match' => 'reconciliation.approve', 'brs.manual-match-batch' => 'reconciliation.approve', 'brs.unmatch' => 'reconciliation.approve', 'brs.approve-review' => 'reconciliation.approve', 'brs.approve-all' => 'reconciliation.approve', 'brs.close-status' => 'reconciliation.approve', 'brs.raise-bounces' => 'reconciliation.review', 'brs.export' => 'reconciliation.export', 'brs.print' => 'reconciliation.export',
         'bank-files.index' => 'bank-files.view', 'bank-files.show' => 'bank-files.view', 'bank-files.download-rejects' => 'bank-files.download', 'bank-files.download-error-summary' => 'bank-files.download', 'bank-files.retry' => 'bank-files.retry',
         'bulk-upload.create' => 'uploads.view', 'bulk-upload.store' => 'uploads.create', 'bulk-upload.index' => 'bank-files.view', 'bank-files.summary' => 'bank-files.view', 'api.bulk-upload-stats' => 'bank-files.view',
         'upload-preview.show' => 'preview.view', 'upload-preview.inspect' => 'preview.inspect',
         'exports.index' => 'exports.view', 'exports.download' => 'exports.download', 'export.all' => 'exports.create', 'export.today' => 'exports.create', 'export.history' => 'exports.view', 'export.status.today' => 'exports.view', 'export.transaction' => 'transactions.export',
-        'admin.users' => 'users.view', 'admin.users.store' => 'users.create', 'admin.users.update' => 'users.update', 'admin.users.destroy' => 'users.delete', 'admin.users.permissions' => 'users.permissions', 'admin.config' => 'config.view',
+        'admin.users' => 'users.view', 'admin.users.export' => 'users.view', 'admin.audit-logs' => 'users.view', 'admin.audit-logs.export' => 'users.view', 'admin.users.store' => 'users.create', 'admin.users.bulk-template' => 'users.create', 'admin.users.bulk-import' => 'users.create', 'admin.users.bulk-credentials' => 'users.create', 'admin.users.update' => 'users.update', 'admin.users.destroy' => 'users.delete', 'admin.users.permissions' => 'users.permissions', 'admin.users.mfa-reset' => 'users.permissions', 'admin.profiles.store' => 'users.permissions', 'admin.profiles.update' => 'users.permissions', 'admin.profiles.destroy' => 'users.permissions', 'admin.profiles.apply' => 'users.permissions', 'admin.config' => 'config.view', 'admin.ops-health' => 'config.view',
     ];
 
     public const MENUS = [
@@ -60,6 +70,12 @@ class AccessRights
     {
         if ($role === 'ADMIN') {
             return self::keys();
+        }
+        if ($role === 'SUPERUSER') {
+            return array_values(array_filter(
+                self::keys(),
+                fn (string $key): bool => ! in_array($key, self::SUPERUSER_DENIED, true)
+            ));
         }
         $read = ['cash-flow.view', 'cash-flow.export', 'dashboard.view', 'dashboard.save', 'transactions.view', 'transactions.export', 'transactions.history', 'exceptions.view', 'reconciliation.view', 'reconciliation.templates', 'reconciliation.export', 'processing.view', 'bank-files.view', 'bank-files.download'];
         if ($role === 'UPLOADER') {
@@ -83,8 +99,29 @@ class AccessRights
         return $parents;
     }
 
+    /**
+     * @return array<string, string>
+     */
+    public static function landingOptions(): array
+    {
+        $options = [];
+        foreach (self::MENUS as $route => $menu) {
+            $options[$route] = $menu[1];
+        }
+        $options['profile.edit'] = 'Profile';
+
+        return $options;
+    }
+
     public static function landing(User $user): string
     {
+        $preferred = $user->landing_route;
+        if ($preferred === 'profile.edit' && $user->is_active) {
+            return 'profile.edit';
+        }
+        if ($preferred && isset(self::MENUS[$preferred]) && $user->hasAccess(self::MENUS[$preferred][2])) {
+            return $preferred;
+        }
         foreach (self::MENUS as $route => $menu) {
             if ($user->hasAccess($menu[2])) {
                 return $route;

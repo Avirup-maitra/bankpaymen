@@ -20,6 +20,8 @@ class DirectBrsSession extends Model
         'proof_difference' => 'decimal:2',
         'summary' => 'array',
         'completed_at' => 'datetime',
+        'approved_at' => 'datetime',
+        'oracle_posted_at' => 'datetime',
     ];
 
     public function cashBook()

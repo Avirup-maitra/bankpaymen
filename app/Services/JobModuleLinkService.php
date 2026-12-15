@@ -105,15 +105,17 @@ class JobModuleLinkService
 
                 $statementByTxnId = [];
                 if ($txnById !== []) {
-                    $stmtLines = BankStatementLine::query()
-                        ->whereIn('bank_transaction_id', array_keys($txnById))
-                        ->whereHas('statement', fn ($q) => $q->when(! $seeAll, fn ($u) => $u->where('user_id', $userId))->where('status', '<>', 'superseded'))
-                        ->orderBy('id')
-                        ->get();
-                    foreach ($stmtLines as $stmtLine) {
-                        $tid = (int) $stmtLine->bank_transaction_id;
-                        if (! isset($statementByTxnId[$tid]) || $stmtLine->status === 'matched') {
-                            $statementByTxnId[$tid] = $stmtLine;
+                    foreach (array_chunk(array_keys($txnById), 5000) as $txnIdChunk) {
+                        $stmtLines = BankStatementLine::query()
+                            ->whereIn('bank_transaction_id', $txnIdChunk)
+                            ->whereHas('statement', fn ($q) => $q->when(! $seeAll, fn ($u) => $u->where('user_id', $userId))->where('status', '<>', 'superseded'))
+                            ->orderBy('id')
+                            ->get();
+                        foreach ($stmtLines as $stmtLine) {
+                            $tid = (int) $stmtLine->bank_transaction_id;
+                            if (! isset($statementByTxnId[$tid]) || $stmtLine->status === 'matched') {
+                                $statementByTxnId[$tid] = $stmtLine;
+                            }
                         }
                     }
                 }

@@ -1,7 +1,7 @@
 <x-app-layout>
     <x-slot name="header">
         <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
-            {{ __('System Configuration') }}
+            {{ __('System Configuration') }} · <a class="underline text-sm font-normal" href="{{ route('admin.ops-health') }}">Ops &amp; security health</a>
         </h2>
     </x-slot>
 

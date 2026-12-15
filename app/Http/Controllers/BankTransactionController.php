@@ -34,15 +34,19 @@ class BankTransactionController extends Controller
             ->orderByDesc('id')
             ->paginate(50)->withQueryString();
 
-        $files = BankFile::select('id', 'original_filename')
-            ->when(! auth()->user()->canViewAllData(), fn ($query) => $query->where('created_by', auth()->id()))
-            ->latest()
-            ->take(100)
-            ->get();
+        $files = auth()->user()->hasAccess('bank-files.view')
+            ? BankFile::select('id', 'original_filename')
+                ->when(! auth()->user()->canViewAllData(), fn ($query) => $query->where('created_by', auth()->id()))
+                ->latest()
+                ->take(100)
+                ->get()
+            : collect();
 
-        $jobs = CashFlowReport::currentJobs(auth()->user())
-            ->orderBy('job_code')
-            ->get(['job_code', 'job_name']);
+        $jobs = (auth()->user()->hasAccess('cash-flow.view') || auth()->user()->hasAccess('reconciliation.review'))
+            ? CashFlowReport::currentJobs(auth()->user())
+                ->orderBy('job_code')
+                ->get(['job_code', 'job_name'])
+            : collect();
 
         return view('transactions.index', compact('transactions', 'files', 'jobs'));
     }
@@ -60,9 +64,11 @@ class BankTransactionController extends Controller
             'cashFlowLines.report:id,job_code,job_name,sbu,period_from,period_to',
         ]);
 
-        $availableJobs = CashFlowReport::currentJobs(auth()->user())
-            ->orderBy('job_code')
-            ->get(['job_code', 'job_name']);
+        $availableJobs = auth()->user()->hasAccess('reconciliation.review')
+            ? CashFlowReport::currentJobs(auth()->user())
+                ->orderBy('job_code')
+                ->get(['job_code', 'job_name'])
+            : collect();
 
         return view('transactions.show', compact('bankTransaction', 'availableJobs'));
     }

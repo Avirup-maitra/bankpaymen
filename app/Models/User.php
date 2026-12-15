@@ -7,6 +7,7 @@ use App\Constants\Role;
 use App\Support\AccessRights;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -25,6 +26,7 @@ class User extends Authenticatable
     protected $fillable = [
         'name',
         'email',
+        'employee_no',
         'password',
         'role',
         'is_active',
@@ -38,6 +40,8 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'mfa_secret',
+        'mfa_recovery_codes',
     ];
 
     /**
@@ -51,8 +55,30 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
+            'must_change_password' => 'boolean',
+            'password_changed_at' => 'datetime',
+            'last_login_at' => 'datetime',
+            'session_version' => 'integer',
+            'mfa_enabled' => 'boolean',
+            'mfa_secret' => 'encrypted',
+            'mfa_recovery_codes' => 'encrypted:array',
+            'mfa_confirmed_at' => 'datetime',
+            'inactive_locked_at' => 'datetime',
             'permission_overrides' => 'array',
+            'ui_preferences' => 'array',
         ];
+    }
+
+    public function requiresMfaEnrollment(): bool
+    {
+        return (bool) config('auth.mfa_require_privileged', false)
+            && ! $this->mfa_enabled
+            && in_array($this->role, [Role::ADMIN, Role::SUPERUSER], true);
+    }
+
+    public function accessProfile(): BelongsTo
+    {
+        return $this->belongsTo(AccessProfile::class, 'access_profile_id');
     }
 
     public function hasAccess(string $right): bool
@@ -87,6 +113,11 @@ class User extends Authenticatable
     public function isAdmin(): bool
     {
         return $this->is_active && $this->role === Role::ADMIN;
+    }
+
+    public function isSuperUser(): bool
+    {
+        return $this->is_active && $this->role === Role::SUPERUSER;
     }
 
     public function isBulkUploadSuperAdmin(): bool

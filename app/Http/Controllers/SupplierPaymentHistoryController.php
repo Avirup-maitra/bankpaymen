@@ -14,7 +14,8 @@ class SupplierPaymentHistoryController extends Controller
         $query = $report->query($request->user(),$filters);
         $summary = $report->summarize($query);
         $transactions = $report->paid($query,$filters)->with('file:id,bank_type,original_filename')->paginate(50)->withQueryString();
-        return view('transactions.supplier-history',compact('filters','summary','transactions'));
+        $financialYears = $report::financialYearOptions();
+        return view('transactions.supplier-history',compact('filters','summary','transactions','financialYears'));
     }
 
     public function export(Request $request, SupplierPaymentHistory $report)
@@ -29,6 +30,9 @@ class SupplierPaymentHistoryController extends Controller
             SafeCsv::write($out,['Payment date from',$filters['date_from']??'All history','To',$filters['date_to']??'All history']);
             SafeCsv::write($out,['Successful amount INR',$summary['total'],'Payment count',$summary['count']]);
             SafeCsv::write($out,['Unindexed responses (not deduplicated)',$summary['unindexed'],'Transaction-date fallback',$summary['fallback_dates']]);
+            SafeCsv::write($out,['Financial year','Successful count','Successful amount INR']);
+            foreach($summary['financial_years'] as $r) SafeCsv::write($out,[$r['label'],$r['count'],$r['amount']]);
+            SafeCsv::write($out,[]);
             SafeCsv::write($out,['Calendar year','Successful count','Successful amount INR']);
             foreach($summary['years'] as $r) SafeCsv::write($out,[$r['year'],$r['count'],$r['amount']]);
             SafeCsv::write($out,[]);

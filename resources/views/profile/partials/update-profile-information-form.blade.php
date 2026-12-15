@@ -23,9 +23,16 @@
             <x-input-error class="mt-2" :messages="$errors->get('name')" />
         </div>
 
+        @if($user->employee_no)
+        <div>
+            <x-input-label for="employee_no" :value="__('Employee Number')" />
+            <x-text-input id="employee_no" type="text" class="mt-1 block w-full bg-gray-100 dark:bg-gray-700" :value="$user->employee_no" readonly />
+        </div>
+        @endif
+
         <div>
             <x-input-label for="email" :value="__('Email')" />
-            <x-text-input id="email" name="email" type="email" class="mt-1 block w-full" :value="old('email', $user->email)" required autocomplete="username" />
+            <x-text-input id="email" name="email" type="email" class="mt-1 block w-full" :value="old('email', $user->email)" @if(!$user->employee_no) required @endif autocomplete="username" />
             <x-input-error class="mt-2" :messages="$errors->get('email')" />
 
             @if ($user instanceof \Illuminate\Contracts\Auth\MustVerifyEmail && ! $user->hasVerifiedEmail())

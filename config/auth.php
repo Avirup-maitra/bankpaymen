@@ -111,6 +111,10 @@ return [
     |
     */
 
-    'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
+    'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 900),
+
+    'mfa_require_privileged' => env('MFA_REQUIRE_PRIVILEGED', false),
+
+    'password_history_count' => (int) env('AUTH_PASSWORD_HISTORY_COUNT', 5),
 
 ];

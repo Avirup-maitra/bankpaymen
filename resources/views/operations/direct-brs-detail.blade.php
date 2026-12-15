@@ -78,6 +78,52 @@
         <p class="muted">Adjustment = signed bank amount minus signed ERP amount, with debits positive and credits negative. Original amounts remain unchanged; this report does not post an ERP journal. Filter Auto-Reconciled by “With rounding adjustment” to inspect affected rows.</p>
     </section>
     @endif
+    @if(!empty($session->summary['overlap_warnings']))
+        @php($ov = $session->summary['overlap_warnings'])
+        <p class="notice brs-source-warning" role="alert">
+            <strong>Cross-session overlap warning:</strong>
+            @if(!empty($ov['overlapping_statements'])){{ count($ov['overlapping_statements']) }} overlapping bank statement period(s) detected. @endif
+            @if(!empty($ov['double_cleared_bank_lines'])){{ count($ov['double_cleared_bank_lines']) }} bank line(s) also matched in another session. @endif
+            @if(!empty($ov['double_cleared_erp_entries'])){{ count($ov['double_cleared_erp_entries']) }} ERP entry/entries also matched in another session. @endif
+        </p>
+    @endif
+    <section class="report-panel">
+        <div class="panel-heading">
+            <div>
+                <p class="eyebrow">PERIOD CLOSE &amp; ORACLE TRACKING</p>
+                <h2>Close status: {{ $session->close_status ?: 'OPEN' }}@if($session->oracle_batch_ref) · Oracle Ref: <code>{{ $session->oracle_batch_ref }}</code>@endif</h2>
+                <p class="muted">@if($session->approved_at)Approved {{ $session->approved_at->format('d M Y H:i') }}@endif @if($session->oracle_posted_at) · Posted {{ $session->oracle_posted_at->format('d M Y H:i') }}@endif</p>
+            </div>
+            @if(($session->summary['bounce_count'] ?? 0) > 0 && auth()->user()->hasAccess('reconciliation.review'))
+                <form method="POST" action="{{ route('brs.raise-bounces', $session) }}">@csrf<button type="submit" class="button secondary">Raise bounce exceptions</button></form>
+            @endif
+        </div>
+        @if(!empty($nextCloseStatuses) && auth()->user()->hasAccess('reconciliation.approve'))
+            <form method="POST" action="{{ route('brs.close-status', $session) }}" class="transaction-filter-grid" style="margin-top:10px;align-items:end;">
+                @csrf
+                <label>Transition to<select name="close_status" required>@foreach($nextCloseStatuses as $st)<option value="{{ $st }}">{{ $st }}</option>@endforeach</select></label>
+                <label>Oracle Batch / Request ID (required for POSTED)<input name="oracle_batch_ref" value="{{ $session->oracle_batch_ref }}" maxlength="120" placeholder="e.g. CE-REQ-202612-001"></label>
+                <label>Note (optional)<input name="note" maxlength="1000" placeholder="Close / posting remarks"></label>
+                <div><button type="submit" class="button primary">Update close status</button></div>
+            </form>
+        @endif
+        @if(!empty($ageing) && $ageing['total_count'] > 0)
+            <details style="margin-top:12px;">
+                <summary>Open ERP item ageing (as of {{ $ageing['as_of'] }}) — {{ $ageing['total_count'] }} item(s), ₹{{ \App\Support\Money::format($ageing['total_amount']) }} · {{ $ageing['stale_90_plus_count'] }} stale (90+ days)</summary>
+                <div class="table-scroll" style="margin-top:8px;">
+                    <table class="enterprise-table">
+                        <thead><tr><th>Bucket (days)</th><th>Items</th><th>Unpresented DR</th><th>Uncredited CR</th><th>Total</th></tr></thead>
+                        <tbody>
+                        @foreach($ageing['buckets'] as $bKey => $bData)
+                            <tr><td>{{ str_replace('_', '–', $bKey) }}</td><td>{{ $bData['count'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['dr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['cr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['total_amount']) }}</td></tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        @endif
+    </section>
+
     <section class="report-panel">
         <div class="panel-heading"><div><p class="eyebrow">ACCOUNTING PROOF BRIDGE</p><h2>Closing Balance Reconciliation Proof</h2></div></div>
         <div class="table-scroll">

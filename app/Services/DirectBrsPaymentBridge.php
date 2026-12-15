@@ -154,7 +154,7 @@ class DirectBrsPaymentBridge
                     continue;
                 }
                 $invMatches = $invoiceKey !== '' && $payment->invoice_id && $this->key($payment->invoice_id) === $invoiceKey;
-                $benVerified = $this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num);
+                $benVerified = $this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num, false);
 
                 if ($payment->outcome !== 'paid') {
                     if ($invMatches || ($checkKey !== '' && $benVerified)) {
@@ -276,7 +276,7 @@ class DirectBrsPaymentBridge
                     if (! $date || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > $corrWindow) {
                         continue;
                     }
-                    if ($this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num)) {
+                    if ($this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num, true)) {
                         if ($payment->outcome !== 'paid') {
                             $unpaidCorroboration = true;
                             if (IciciReconciliationRules::party((string) $entry->vendor_name) === IciciReconciliationRules::party((string) $payment->beneficiary_name)) {
@@ -315,15 +315,25 @@ class DirectBrsPaymentBridge
         ];
     }
 
-    private function beneficiaryMatches(string $erpVendor, string $h2hBeneficiary, string $erpInvoice = ''): bool
+    private function beneficiaryMatches(string $erpVendor, string $h2hBeneficiary, string $erpInvoice = '', bool $allowFuzzy = false): bool
     {
-        $cleanA = preg_replace('/^\d{4,8}\s*-\s*/', '', strtoupper($erpVendor));
-        $cleanB = strtoupper($h2hBeneficiary);
+        $cleanName = static function (string $value): string {
+            $s = strtoupper(trim($value));
+            $s = preg_replace('/\([^)]*PAN\s+NO[^)]*(?:\)|$)/i', '', $s);
+            $s = preg_replace('/^\d{4,8}\s*-\s*/', '', trim((string) $s));
+            $s = preg_replace('/^M\s*\/\s*S\.?\s+/', '', trim((string) $s));
+
+            return trim((string) $s);
+        };
+        $cleanA = $cleanName($erpVendor);
+        $cleanB = $cleanName($h2hBeneficiary);
         if (str_starts_with(strtoupper(trim($erpInvoice)), 'BALMER/') && str_contains($cleanB, 'BALMER LAWRIE')) {
             return true;
         }
-        $a = preg_replace('/[^A-Z0-9\s]/', ' ', $cleanA);
-        $b = preg_replace('/[^A-Z0-9\s]/', ' ', $cleanB);
+        $a = preg_replace('/\bP\s*\.\s*(?=LTD\b|LIMITED\b)/', 'PVT ', preg_replace('/[^A-Z0-9.\s]/', ' ', $cleanA));
+        $b = preg_replace('/\bP\s*\.\s*(?=LTD\b|LIMITED\b)/', 'PVT ', preg_replace('/[^A-Z0-9.\s]/', ' ', $cleanB));
+        $a = preg_replace('/[^A-Z0-9\s]/', ' ', (string) $a);
+        $b = preg_replace('/[^A-Z0-9\s]/', ' ', (string) $b);
         if (trim($a) === '' || trim($b) === '') {
             return false;
         }
@@ -364,12 +374,14 @@ class DirectBrsPaymentBridge
                 return true;
             }
         }
-        if (count($tokensA) >= 2 && DirectBrsReconciliationService::phoneticTokensMatch($tokensA, $normB)) {
-            return true;
-        }
-        foreach ($tokensA as $token) {
-            if (strlen($token) >= 4 && in_array($token, $tokensB, true)) {
+        if ($allowFuzzy) {
+            if (count($tokensA) >= 2 && DirectBrsReconciliationService::phoneticTokensMatch($tokensA, $normB)) {
                 return true;
+            }
+            foreach ($tokensA as $token) {
+                if (strlen($token) >= 4 && in_array($token, $tokensB, true)) {
+                    return true;
+                }
             }
         }
 

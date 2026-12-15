@@ -1,0 +1,15 @@
+# Install as /etc/logrotate.d/pay-transaction
+/var/www/pay_transaction/storage/logs/laravel.log
+/var/www/pay_transaction/storage/logs/scheduler.log
+/var/www/pay_transaction/storage/logs/queue_worker.log
+/var/www/pay_transaction/storage/logs/queue-worker.log {
+    daily
+    maxsize 20M
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0660 apppay www-data
+}

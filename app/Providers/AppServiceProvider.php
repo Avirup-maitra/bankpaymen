@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Support\AccessRights;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Validation\Rules\Password;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -22,6 +23,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Password::defaults(function () {
+            $rule = Password::min(10)->letters()->mixedCase()->numbers();
+
+            return $this->app->isProduction() ? $rule->symbols() : $rule;
+        });
+
         foreach (AccessRights::keys() as $right) {
             Gate::define($right, fn (User $user) => $user->hasAccess($right));
         }

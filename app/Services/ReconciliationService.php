@@ -6,8 +6,18 @@ use App\Models\BankAccountMapping;
 use App\Models\BankTransaction;
 use App\Models\ExpectedPayment;
 use App\Models\User;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
+/**
+ * Expected Payments <-> H2H Bank Transaction matching engine.
+ *
+ * Uses materialized bank_transaction_references (BrsResponseReferenceIndex)
+ * instead of unindexed TEXT LIKE scans, scopes account normalization strictly
+ * by bank (strict leading zeros for ICICI; cross-width padding for SBI), and
+ * enforces propose-then-verify global uniqueness across payment identities.
+ */
 class ReconciliationService
 {
     public function run(User $user, int $tolerance = 3): int
@@ -19,20 +29,83 @@ class ReconciliationService
         if (! $lock->get()) {
             throw new \RuntimeException('A reconciliation is already running. Please wait before starting another.');
         }
+
         $touchedOwners = [];
         try {
-            $count = 0;
-            ExpectedPayment::when(! $user->canViewAllData(), fn ($q) => $q->where('user_id', $user->id))
-                ->chunkById(200, function ($rows) use (&$count, &$touchedOwners, $tolerance) {
-                    $mappings = BankAccountMapping::whereIn('user_id', $rows->pluck('user_id')->unique())->get()->keyBy(fn ($m) => $m->user_id.'|'.$m->erp_bank_name);
-                    foreach ($rows as $payment) {
-                        $this->match($payment, $mappings, $tolerance);
-                        $touchedOwners[$payment->user_id] = true;
-                        $count++;
-                    }
-                });
+            $payments = ExpectedPayment::query()
+                ->when(! $user->canViewAllData(), fn ($q) => $q->where('user_id', $user->id))
+                ->orderBy('id')
+                ->get();
 
-            return $count;
+            if ($payments->isEmpty()) {
+                return 0;
+            }
+
+            $mappings = BankAccountMapping::whereIn('user_id', $payments->pluck('user_id')->unique())
+                ->get()
+                ->keyBy(fn ($m) => $m->user_id.'|'.$m->erp_bank_name);
+
+            // Phase 1: Collect candidate proposals without mutating claim state greedily.
+            $proposals = [];
+            $claimOwners = [];
+
+            foreach ($payments as $payment) {
+                $touchedOwners[$payment->user_id] = true;
+                $proposal = $this->propose($payment, $mappings, $tolerance);
+                $proposals[$payment->id] = $proposal;
+
+                if (! empty($proposal['claim_key'])) {
+                    $claimOwners[$proposal['claim_key']][] = $payment->id;
+                }
+            }
+
+            // Phase 2: Verify global uniqueness across the entire run (and any untouched rows) before persisting.
+            $runIds = $payments->pluck('id')->all();
+            foreach ($payments as $payment) {
+                $proposal = $proposals[$payment->id];
+                $claimKey = $proposal['claim_key'] ?? null;
+
+                if ($claimKey !== null && count($claimOwners[$claimKey] ?? []) > 1) {
+                    $this->result(
+                        $payment,
+                        'ambiguous',
+                        'Multiple ERP instructions compete for the same bank response identity; no automatic allocation.'
+                    );
+                    continue;
+                }
+
+                if ($claimKey !== null && ! empty($proposal['transaction'])) {
+                    $candidate = $proposal['transaction'];
+                    $externallyClaimed = ExpectedPayment::whereNotIn('id', $runIds)
+                        ->whereIn('status', ['matched', 'pending', 'rejected', 'review'])
+                        ->whereHas('transaction', function ($q) use ($candidate) {
+                            if ($candidate->payment_identity) {
+                                $q->where('payment_identity', $candidate->payment_identity);
+                            } else {
+                                $q->whereKey($candidate->id);
+                            }
+                        })->exists();
+
+                    if ($externallyClaimed) {
+                        $this->result(
+                            $payment,
+                            'ambiguous',
+                            'This bank response is already allocated to another ERP instruction.'
+                        );
+                        continue;
+                    }
+                }
+
+                $this->result(
+                    $payment,
+                    $proposal['status'],
+                    $proposal['reason'],
+                    $proposal['transaction'] ?? null,
+                    $proposal['rule'] ?? null
+                );
+            }
+
+            return $payments->count();
         } finally {
             $lock->release();
             foreach (array_keys($touchedOwners) as $ownerId) {
@@ -41,69 +114,114 @@ class ReconciliationService
         }
     }
 
-    private function result(ExpectedPayment $p, string $status, string $reason, ?BankTransaction $transaction = null, ?string $rule = null): void
-    {
-        $p->update(['status' => $status, 'match_explanation' => $reason, 'match_rule' => $rule, 'bank_transaction_id' => $transaction?->id, 'checked_at' => now()]);
-    }
-
-    private function match(ExpectedPayment $p, $mappings, int $tolerance): void
+    /**
+     * Build a non-mutating match proposal for a single ExpectedPayment.
+     *
+     * @param  Collection<string, BankAccountMapping>  $mappings
+     * @return array{status: string, reason: string, transaction: ?BankTransaction, rule: ?string, claim_key: ?string}
+     */
+    private function propose(ExpectedPayment $p, Collection $mappings, int $tolerance): array
     {
         if ($p->erp_bank_name) {
             $mapping = $mappings[$p->user_id.'|'.$p->erp_bank_name] ?? null;
             if (! $mapping) {
-                $this->result($p, 'missing_mapping', 'No master mapping exists for this ERP bank name and owner.');
-
-                return;
+                return $this->proposal('missing_mapping', 'No master mapping exists for this ERP bank name and owner.');
             }
-            if ($p->debit_account_no && $p->debit_account_no !== $mapping->account_number) {
-                $this->result($p, 'account_mismatch', 'Stored ERP account differs from the master mapping. Review the source instruction.');
-
-                return;
+            if ($p->debit_account_no && ! $this->accountsEquivalent($mapping->bank_type, $p->debit_account_no, $mapping->account_number)) {
+                return $this->proposal('account_mismatch', 'Stored ERP account differs from the master mapping. Review the source instruction.');
             }
             $p->update(['debit_account_no' => $mapping->account_number, 'bank_type' => $mapping->bank_type]);
         }
-        if (! $p->debit_account_no) {
-            $this->result($p, 'missing_mapping', 'An exact debit-account number is required.');
 
-            return;
+        if (! $p->debit_account_no) {
+            return $this->proposal('missing_mapping', 'An exact debit-account number is required.');
         }
-        $base = BankTransaction::whereHas('file', fn ($q) => $q->where('created_by', $p->user_id)->where('bank_type', $p->bank_type)->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')));
+
+        $bankType = (string) ($p->bank_type ?? '');
+        $accountNumbers = DirectBrsPaymentBridge::accountNumbersForBank($bankType, (string) $p->debit_account_no);
+
+        $base = BankTransaction::whereHas('file', fn ($q) => $q
+            ->where('created_by', $p->user_id)
+            ->where('bank_type', $p->bank_type)
+            ->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')));
+
         $start = $p->expected_date->copy()->subDays($tolerance)->startOfDay();
         $end = $p->expected_date->copy()->addDays($tolerance + 1)->startOfDay();
-        $dated = (clone $base)->whereRaw('COALESCE(liquidation_date, transaction_date) >= ?', [$start->toDateString()])->whereRaw('COALESCE(liquidation_date, transaction_date) < ?', [$end->toDateString()]);
-        // Exact account equality is mandatory BEFORE evaluating any reconciliation rule.
-        $account = (clone $dated)->where('debit_account_no', $p->debit_account_no);
-        $reference = function ($q) use ($p) {
-            foreach (['transaction_id', 'payment_ref_no', 'customer_ref_no', 'instrument_no', 'utr_bank_remarks'] as $i => $field) {
-                if ($i === 0) {
-                    $q->where($field, $p->reference);
-                } else {
-                    $q->orWhere($field, $p->reference);
+        $dated = (clone $base)
+            ->whereRaw('COALESCE(liquidation_date, transaction_date) >= ?', [$start->toDateString()])
+            ->whereRaw('COALESCE(liquidation_date, transaction_date) < ?', [$end->toDateString()]);
+
+        $account = (clone $dated)->whereIn('debit_account_no', $accountNumbers);
+
+        // Indexed reference lookup via materialized bank_transaction_references first (no TEXT LIKE scans).
+        $refKeys = self::referenceLookupKeys((string) $p->reference);
+        $indexedIds = $refKeys
+            ? DB::table('bank_transaction_references')
+                ->whereIn('account_number', $accountNumbers)
+                ->whereIn('reference_key', $refKeys)
+                ->limit(250)
+                ->pluck('bank_transaction_id')
+                ->all()
+            : [];
+
+        $candidates = $indexedIds
+            ? (clone $account)
+                ->whereIn('bank_transactions.id', $indexedIds)
+                ->select('bank_transactions.*')
+                ->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                ->orderByDesc('id')
+                ->limit(201)
+                ->get()
+            : collect();
+
+        // Exact indexed column fallback for raw ERP references not classified into typed prefixes.
+        if ($candidates->isEmpty() && trim((string) $p->reference) !== '') {
+            $rawRef = trim((string) $p->reference);
+            $candidates = (clone $account)
+                ->where(function ($q) use ($rawRef) {
+                    $q->where('transaction_id', $rawRef)
+                        ->orWhere('payment_ref_no', $rawRef)
+                        ->orWhere('customer_ref_no', $rawRef)
+                        ->orWhere('instrument_no', $rawRef);
+                })
+                ->select('bank_transactions.*')
+                ->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                ->orderByDesc('id')
+                ->limit(201)
+                ->get();
+        }
+
+        $rule = 'exact_reference_amount_date';
+
+        if ($candidates->isEmpty()) {
+            // Check cross-account conflict via indexed reference table before falling back to amount+party review.
+            if ($refKeys) {
+                $otherAcctIds = DB::table('bank_transaction_references')
+                    ->whereNotIn('account_number', $accountNumbers)
+                    ->whereIn('reference_key', $refKeys)
+                    ->limit(50)
+                    ->pluck('bank_transaction_id')
+                    ->all();
+
+                if ($otherAcctIds && (clone $dated)->whereIn('bank_transactions.id', $otherAcctIds)->exists()) {
+                    return $this->proposal('account_mismatch', 'Reference found on a different bank-response debit account. Matching was blocked.');
                 }
             }
-            // ICICI stores a UTR followed by a structured credit confirmation in this field.
-            // Restrict the prefix to alphanumerics so LIKE wildcards can never broaden a reference.
-            if (preg_match('/^[A-Za-z0-9]+$/D', $p->reference)) {
-                $q->orWhere('utr_bank_remarks', 'like', $p->reference.'-Credited on %');
-            }
-        };
-        $query = (clone $account)->where($reference);
-        $candidates = $query->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')->orderByDesc('id')->limit(201)->get();
-        $rule = 'exact_reference_amount_date';
-        if ($candidates->isEmpty()) {
-            if ((clone $dated)->where('debit_account_no', '<>', $p->debit_account_no)->where($reference)->exists()) {
-                $this->result($p, 'account_mismatch', 'Reference found on a different bank-response debit account. Matching was blocked.');
 
-                return;
-            }
-            $candidates = (clone $account)->where('amount', $p->amount)->when($p->beneficiary_account_no, fn ($q) => $q->where('beneficiary_account_no', $p->beneficiary_account_no))
-                ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')->orderByDesc('id')->limit(201)->get();
+            $candidates = (clone $account)
+                ->where('amount', $p->amount)
+                ->when($p->beneficiary_account_no, fn ($q) => $q->where('beneficiary_account_no', $p->beneficiary_account_no))
+                ->select('bank_transactions.*')
+                ->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                ->orderByDesc('id')
+                ->limit(201)
+                ->get();
+
             $rule = 'amount_date_beneficiary_review';
             if ($candidates->count() > 200) {
-                $this->result($p, 'ambiguous', 'More than 200 candidates in this account/date window. Narrow the date tolerance.');
-
-                return;
+                return $this->proposal('ambiguous', 'More than 200 candidates in this account/date window. Narrow the date tolerance.');
             }
+
             $name = $this->normalizeName($p->beneficiary_name);
             $candidates = $candidates->filter(function ($candidate) use ($name, $p) {
                 if ($p->beneficiary_account_no) {
@@ -112,65 +230,127 @@ class ReconciliationService
                 if ($name === '') {
                     return false;
                 }
+                // Review-only suggestion filter (never auto-finalizes).
                 similar_text($name, $this->normalizeName($candidate->beneficiary_name), $score);
 
                 return $score >= 90;
             })->values();
         }
+
         if ($candidates->isEmpty()) {
-            $this->result($p, 'unmatched', 'No candidate met account, date and reference/beneficiary criteria.');
-
-            return;
+            return $this->proposal('unmatched', 'No candidate met account, date and reference/beneficiary criteria.');
         }
+
         if ($candidates->count() > 200) {
-            $this->result($p, 'ambiguous', 'Candidate limit exceeded. Narrow the date tolerance.');
-
-            return;
+            return $this->proposal('ambiguous', 'Candidate limit exceeded. Narrow the date tolerance.');
         }
+
         // Collapse only positively indexed histories; unindexed duplicate rows stay ambiguous.
         $candidates = $candidates->unique(fn ($t) => $t->payment_identity ?: 'row-'.$t->id)->values();
         if ($candidates->count() !== 1) {
-            $this->result($p, 'ambiguous', 'Multiple payment identities meet the criteria; no automatic allocation.');
-
-            return;
+            return $this->proposal('ambiguous', 'Multiple payment identities meet the criteria; no automatic allocation.');
         }
+
         $candidate = $candidates->first();
         if ($p->beneficiary_account_no && $candidate->beneficiary_account_no !== $p->beneficiary_account_no) {
-            $this->result($p, 'review', 'Beneficiary account differs despite the reference match.');
-
-            return;
+            return $this->proposal('review', 'Beneficiary account differs despite the reference match.');
         }
-        if ($candidate->amount !== $p->amount) {
-            $this->result($p, 'amount_mismatch', 'Exact reference found, but amounts differ.', $candidate, $rule);
 
-            return;
+        if (BankStatementParser::paise((string) $candidate->amount) !== BankStatementParser::paise((string) $p->amount)) {
+            return $this->proposal('amount_mismatch', 'Exact reference found, but amounts differ.', $candidate, $rule);
         }
-        $claimed = ExpectedPayment::where('id', '<>', $p->id)->whereIn('status', ['matched', 'pending', 'rejected', 'review'])
-            ->whereHas('transaction', function ($q) use ($candidate) {
-                if ($candidate->payment_identity) {
-                    $q->where('payment_identity', $candidate->payment_identity);
-                } else {
-                    $q->whereKey($candidate->id);
-                }
-            })->exists();
-        if ($claimed) {
-            $this->result($p, 'ambiguous', 'This bank response is already allocated to another ERP instruction.');
 
-            return;
-        }
+        $claimKey = $candidate->payment_identity ? 'pid:'.$candidate->payment_identity : 'row:'.$candidate->id;
+
         if ($rule === 'amount_date_beneficiary_review') {
-            $this->result($p, 'review', 'Account and amount match within the date window; beneficiary similarity is a suggestion only. Reference differs.', $candidate, $rule);
-
-            return;
+            return $this->proposal(
+                'review',
+                'Account and amount match within the date window; beneficiary similarity is a suggestion only. Reference differs.',
+                $candidate,
+                $rule,
+                $claimKey
+            );
         }
+
         $status = match ($candidate->outcome) {
-            'paid' => 'matched','pending' => 'pending','rejected' => 'rejected',default => 'review'
+            'paid' => 'matched',
+            'pending' => 'pending',
+            'rejected' => 'rejected',
+            default => 'review',
         };
-        $this->result($p,$status,'Exact debit account, reference and amount; transaction date within +/- '.$tolerance.' days.',$candidate,$rule);
+
+        return $this->proposal(
+            $status,
+            'Exact debit account, reference and amount; transaction date within +/- '.$tolerance.' days.',
+            $candidate,
+            $rule,
+            $claimKey
+        );
+    }
+
+    /**
+     * Build materialized bank_transaction_references lookup keys from an ERP payment reference.
+     *
+     * @return list<string>
+     */
+    public static function referenceLookupKeys(string $reference): array
+    {
+        $raw = strtoupper(trim($reference));
+        if ($raw === '') {
+            return [];
+        }
+
+        $keys = [];
+        foreach (StatementReferences::extract($raw) as $ref) {
+            foreach (array_keys(StatementReferences::lookupKeys($ref)) as $k) {
+                if (str_starts_with($k, 'CMS_PAD:')) {
+                    continue;
+                }
+                $keys[$k] = true;
+            }
+        }
+        if (preg_match('/^[A-Z0-9]+$/D', $raw)) {
+            $keys['REF:'.$raw] = true;
+            $keys['UTR:'.$raw] = true;
+        }
+
+        return array_keys($keys);
+    }
+
+    private function accountsEquivalent(string $bankType, string $a, string $b): bool
+    {
+        $allowed = DirectBrsPaymentBridge::accountNumbersForBank($bankType, $b);
+
+        return in_array(trim($a), $allowed, true);
+    }
+
+    /**
+     * @return array{status: string, reason: string, transaction: ?BankTransaction, rule: ?string, claim_key: ?string}
+     */
+    private function proposal(string $status, string $reason, ?BankTransaction $transaction = null, ?string $rule = null, ?string $claimKey = null): array
+    {
+        return [
+            'status' => $status,
+            'reason' => $reason,
+            'transaction' => $transaction,
+            'rule' => $rule,
+            'claim_key' => $claimKey,
+        ];
+    }
+
+    private function result(ExpectedPayment $p, string $status, string $reason, ?BankTransaction $transaction = null, ?string $rule = null): void
+    {
+        $p->update([
+            'status' => $status,
+            'match_explanation' => $reason,
+            'match_rule' => $rule,
+            'bank_transaction_id' => $transaction?->id,
+            'checked_at' => now(),
+        ]);
     }
 
     private function normalizeName(?string $name): string
     {
-        return preg_replace('/[^A-Z0-9]/','',strtoupper($name ?? ''));
+        return preg_replace('/[^A-Z0-9]/', '', strtoupper($name ?? ''));
     }
 }

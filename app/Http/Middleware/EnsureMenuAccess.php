@@ -21,8 +21,34 @@ class EnsureMenuAccess
             } elseif ($name === 'admin.config.update') {
                 abort(405, 'Configuration changes are managed through server deployment.');
             }
-            // Auth/profile routes remain available even when every business menu is denied.
-            elseif (! in_array($name, ['profile.edit', 'profile.update', 'profile.destroy', 'logout', 'login', 'password.request', 'password.email', 'password.reset', 'password.store', 'password.confirm', 'password.confirm.store', 'password.update', 'verification.notice', 'verification.verify', 'verification.send', 'register'], true) && $request->route()?->getActionName() !== 'Closure') {
+            // Auth/profile/session/MFA self-service routes remain available even when every business menu is denied.
+            elseif (! in_array($name, [
+                'home',
+                'profile.edit',
+                'profile.update',
+                'profile.destroy',
+                'profile.sessions.revoke',
+                'mfa.challenge',
+                'mfa.verify',
+                'mfa.setup',
+                'mfa.confirm',
+                'mfa.recovery.regenerate',
+                'mfa.disable',
+                'logout',
+                'login',
+                'captcha.image',
+                'password.request',
+                'password.email',
+                'password.reset',
+                'password.store',
+                'password.confirm',
+                'password.confirm.store',
+                'password.update',
+                'verification.notice',
+                'verification.verify',
+                'verification.send',
+                'register',
+            ], true)) {
                 abort(403, 'No access policy is configured for this route.');
             }
         }

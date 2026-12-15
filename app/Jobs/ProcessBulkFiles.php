@@ -52,7 +52,7 @@ class ProcessBulkFiles implements ShouldQueue
                 Log::error("Error processing file {$fileId}: {$e->getMessage()}");
                 $bankFile->update([
                     'status' => 'FAILED',
-                    'error_summary' => $e->getMessage(),
+                    'error_summary' => mb_strcut($e->getMessage(), 0, 60000, 'UTF-8'),
                 ]);
             }
 

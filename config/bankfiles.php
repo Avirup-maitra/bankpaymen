@@ -3,7 +3,14 @@
 return [
     'icici_automatic_brs' => env('ICICI_AUTOMATIC_BRS', true),
     'sbi_automatic_brs' => env('SBI_AUTOMATIC_BRS', true),
+    // Set BRS_ROUNDING_TOLERANCE=0.00 in .env for strict zero-variance paise conservation.
     'brs_rounding_tolerance' => env('BRS_ROUNDING_TOLERANCE', '1.00'),
+    // Set BRS_REQUIRE_MAKER_CHECKER=true in .env to enforce four-eyes separation (maker != approver).
+    'brs_require_maker_checker' => env('BRS_REQUIRE_MAKER_CHECKER', false),
+    // Set BRS_REQUIRE_STEP_UP=true in .env to require recent password confirmation on bulk approve/unmatch.
+    'brs_require_step_up' => env('BRS_REQUIRE_STEP_UP', false),
+    // Set BRS_BLOCK_OVERLAPS=true in .env to block cross-session double-clearing outright.
+    'brs_block_overlaps' => env('BRS_BLOCK_OVERLAPS', false),
     /*
     |--------------------------------------------------------------------------
     | Bank File Paths Configuration

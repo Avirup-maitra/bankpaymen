@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\ProfileUpdateRequest;
+use App\Models\AuditLog;
+use App\Services\UserSessionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -16,9 +18,41 @@ class ProfileController extends Controller
      */
     public function edit(Request $request): View
     {
+        $user = $request->user();
+        $supportsSessionListing = UserSessionService::supportsDatabaseListing();
+        $activeSessions = $supportsSessionListing
+            ? UserSessionService::listActiveSessions($user, $request->session()->getId())
+            : [];
+
         return view('profile.edit', [
-            'user' => $request->user(),
+            'user' => $user,
+            'activeSessions' => $activeSessions,
+            'supportsSessionListing' => $supportsSessionListing,
         ]);
+    }
+
+    /**
+     * Revoke all other active sessions for the authenticated user.
+     */
+    public function revokeOtherSessions(Request $request): RedirectResponse
+    {
+        $request->validateWithBag('revokeSessions', [
+            'password' => ['required', 'current_password'],
+        ]);
+
+        $user = $request->user();
+        $deleted = UserSessionService::revokeOtherSessions($user, $request);
+
+        AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'sessions_revoked_others',
+            'entity_type' => 'User',
+            'entity_id' => $user->id,
+            'metadata' => ['deleted_rows' => $deleted, 'driver' => config('session.driver')],
+            'ip_address' => $request->ip(),
+        ]);
+
+        return Redirect::route('profile.edit')->with('success', 'All other active sessions have been signed out.');
     }
 
     /**

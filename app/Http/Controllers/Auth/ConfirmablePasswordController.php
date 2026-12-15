@@ -3,9 +3,11 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
+use App\Support\AccessRights;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -20,14 +22,23 @@ class ConfirmablePasswordController extends Controller
     }
 
     /**
-     * Confirm the user's password.
+     * Confirm the user's password (supports both email and employee-number-only accounts).
      */
     public function store(Request $request): RedirectResponse
     {
-        if (! Auth::guard('web')->validate([
-            'email' => $request->user()->email,
-            'password' => $request->password,
-        ])) {
+        $user = $request->user();
+        $password = $request->string('password')->toString();
+
+        if (! $user || ! Hash::check($password, (string) $user->password)) {
+            AuditLog::create([
+                'user_id' => $user?->id,
+                'action' => 'user_password_confirm_failed',
+                'entity_type' => 'User',
+                'entity_id' => $user?->id,
+                'metadata' => [],
+                'ip_address' => $request->ip(),
+            ]);
+
             throw ValidationException::withMessages([
                 'password' => __('auth.password'),
             ]);
@@ -35,6 +46,15 @@ class ConfirmablePasswordController extends Controller
 
         $request->session()->put('auth.password_confirmed_at', time());
 
-        return redirect()->intended(route('dashboard', absolute: false));
+        AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'user_password_confirmed',
+            'entity_type' => 'User',
+            'entity_id' => $user->id,
+            'metadata' => [],
+            'ip_address' => $request->ip(),
+        ]);
+
+        return redirect()->intended(route(AccessRights::landing($user), absolute: false));
     }
 }

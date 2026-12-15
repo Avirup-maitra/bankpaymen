@@ -71,6 +71,7 @@
                     </div>
                 </div>
 
+                @if(auth()->user()->hasAccess('cash-flow.view') || auth()->user()->hasAccess('reconciliation.view') || auth()->user()->hasAccess('reconciliation.review'))
                 <div class="mt-6 border p-4 rounded dark:border-gray-600">
                     <div class="flex justify-between items-center flex-wrap gap-3 mb-3 border-b pb-2 dark:border-gray-600">
                         <div>
@@ -146,6 +147,7 @@
                         </div>
                     </div>
                 </div>
+                @endif
 
                 <div class="mt-6 border p-4 rounded dark:border-gray-600">
                     <h4 class="font-bold mb-2 border-b pb-1 dark:border-gray-600">Full Raw Data (JSON Payload)</h4>

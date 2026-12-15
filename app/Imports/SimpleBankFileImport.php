@@ -102,17 +102,26 @@ class SimpleBankFileImport implements ToCollection, WithHeadingRow, WithStartRow
 
         $paymentRef = trim($row['payment_ref_no'] ?? '');
         $txnDate = $this->parseDate($row['transaction_date'] ?? null);
+        $liqDate = $this->parseDate($row['liquidation_date'] ?? null);
         
         $rejectReason = null;
         $importStatus = 'OK';
 
         // Validation Rules
+        $rawDebitAcct = trim((string) ($row['debit_account_no'] ?? ''));
+        $cleanDebitAcct = \App\Services\ErpWorkbook::cleanAccountPrefix($rawDebitAcct);
         if ($amount <= 0) {
             $rejectReason = 'Amount is empty or <= 0';
+        } elseif ($rawDebitAcct !== '' && preg_match('/\d[.]?\d*[Ee][+-]?\d+/', $rawDebitAcct)) {
+            $rejectReason = 'Debit account number is in scientific notation; format the column as Text in Excel to preserve exact digits';
+        } elseif ($cleanDebitAcct !== null && ! preg_match('/^[0-9]{5,30}$/D', $cleanDebitAcct)) {
+            $rejectReason = 'Debit account number contains invalid non-digit characters';
         } elseif (empty($paymentRef)) {
             $rejectReason = 'Payment Ref No missing';
         } elseif (!$txnDate) {
             $rejectReason = 'Transaction_Date missing/unparseable';
+        } elseif (\App\Imports\BankFileImport::hasSuspiciousDateSwap($txnDate, $liqDate)) {
+            $rejectReason = sprintf('Suspicious transaction_date (%s) vs liquidation_date (%s) — check dd/mm/yy vs yy/mm/dd format', $txnDate->format('Y-m-d'), $liqDate?->format('Y-m-d') ?? 'N/A');
         } elseif (strcasecmp($status, 'Paid') !== 0) {
             $rejectReason = "Bank status not Paid (Current: $status)";
         }

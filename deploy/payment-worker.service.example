@@ -1,0 +1,30 @@
+# Example systemd unit for /etc/systemd/system/payment-worker.service
+# Copy, verify PHP binary matches Apache's PHP version, then run:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now payment-worker
+# Remove queue_worker_watchdog.sh from apppay's crontab once active.
+
+[Unit]
+Description=Pay Transaction Laravel Queue Worker
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=apppay
+Group=www-data
+UMask=0007
+WorkingDirectory=/var/www/pay_transaction
+ExecStart=/usr/bin/php /var/www/pay_transaction/artisan queue:work --sleep=3 --tries=3 --timeout=3600 --max-time=3600
+Restart=always
+RestartSec=5
+TimeoutStopSec=3660
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/www/pay_transaction/storage /var/www/pay_transaction/bootstrap/cache
+StandardOutput=append:/var/www/pay_transaction/storage/logs/queue_worker.log
+StandardError=append:/var/www/pay_transaction/storage/logs/queue_worker.log
+
+[Install]
+WantedBy=multi-user.target

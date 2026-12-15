@@ -2,7 +2,7 @@
 <script src="{{ asset('js/transaction-tools.js') }}?v={{ filemtime(public_path('js/transaction-tools.js')) }}" defer></script>
 <div class="payment-overview transaction-workspace">
     <div class="overview-heading"><div><p class="eyebrow">PAYMENT OPERATIONS</p><h1>Transactions</h1><p class="muted">Explore bank responses, payment references and account movements.</p></div>
-<a class="button primary" href="{{ route('transactions.supplier-history', ['supplier'=>request('beneficiary') ?: request('vendor_name'), 'name_mode'=>request('beneficiary') ? 'exact' : 'contains', 'date_from'=>request('date_from'), 'date_to'=>request('date_to')]) }}">Supplier payment history →</a>
+<a class="button primary" href="{{ route('transactions.supplier-history', array_filter(['supplier'=>request('beneficiary') ?: request('vendor_name') ?: request('search'), 'name_mode'=>request('beneficiary') ? 'exact' : 'contains', 'date_from'=>request('date_from'), 'date_to'=>request('date_to')], fn($v) => $v !== null && $v !== '')) }}">Supplier payment history →</a>
 @can('reconciliation.view')
 <a class="button secondary" href="{{ route('reconciliation.index') }}">Reconcile payments →</a>
 @endcan
@@ -27,13 +27,13 @@
         <details class="advanced-filters" @if(collect(['file_id','job_code','debit_account','account_no','vendor_name','transaction_id','amount_min','amount_max','beneficiary','rejection_reason','bank_status','import_status'])->contains(fn($key)=>request()->filled($key))) open @endif>
             <summary>More filters · accounts, amounts & source</summary>
             <div class="transaction-filter-grid">
-                @if(isset($jobs) && $jobs->isNotEmpty())
+                @if((auth()->user()->hasAccess('cash-flow.view') || auth()->user()->hasAccess('reconciliation.review')) && isset($jobs) && $jobs->isNotEmpty())
                     <label>Job Code<select name="job_code"><option value="">All jobs</option>@foreach($jobs as $j)<option value="{{ $j->job_code }}" @selected(request('job_code')===$j->job_code)>{{ $j->job_code }} · {{ \Illuminate\Support\Str::limit($j->job_name, 26) }}</option>@endforeach</select></label>
                 @endif
                 @foreach(['debit_account'=>'Exact debit account','account_no'=>'Account contains','vendor_name'=>'Beneficiary contains','transaction_id'=>'Transaction ID','beneficiary'=>'Exact beneficiary','rejection_reason'=>'Exact rejection reason','bank_status'=>'Original bank status'] as $name=>$label)<label>{{ $label }}<input name="{{ $name }}" value="{{ request($name) }}" maxlength="255"></label>@endforeach
                 @foreach(['amount_min'=>'Minimum amount','amount_max'=>'Maximum amount'] as $name=>$label)<label>{{ $label }}<input type="number" step="0.01" name="{{ $name }}" value="{{ request($name) }}"></label>@endforeach
                 <label>Import result<select name="import_status"><option value="">All</option>@foreach(['OK','REJECTED'] as $status)<option @selected(request('import_status')===$status)>{{ $status }}</option>@endforeach</select></label>
-                <label>Source file<select name="file_id"><option value="">All files</option>@foreach($files as $file)<option value="{{ $file->id }}" @selected((string)request('file_id')===(string)$file->id)>{{ $file->original_filename }}</option>@endforeach</select></label>
+                @can('bank-files.view')<label>Source file<select name="file_id"><option value="">All files</option>@foreach($files as $file)<option value="{{ $file->id }}" @selected((string)request('file_id')===(string)$file->id)>{{ $file->original_filename }}</option>@endforeach</select></label>@endcan
                 <label>Data source<select name="data_source"><option value="actual">Actual uploads</option><option value="demo" @selected(request('data_source')==='demo')>Synthetic demo only</option></select></label>
                 <label>Response view<select name="record_scope"><option value="all">All response records</option><option value="latest" @selected(request('record_scope')==='latest')>Latest indexed response</option></select></label>
             </div>
@@ -57,7 +57,7 @@
             <th>Bank / debit account</th><th>References</th><th>Job &amp; BRS link</th><th><a href="{{ request()->fullUrlWithQuery(['sort'=>'bank_status','direction'=>request('direction')==='asc'?'desc':'asc','page'=>1]) }}">Status ↕</a></th><th>Actions</th></tr></thead>
             <tbody>@forelse($transactions as $txn)
                 <tr><td class="no-wrap">{{ $txn->transaction_date?->format('d M Y') ?? '—' }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($txn->amount) }}</td>
-                <td><a class="text-link" href="{{ route('transactions.supplier-history',['supplier'=>$txn->beneficiary_name,'name_mode'=>'exact']) }}"><strong>{{ $txn->beneficiary_name ?: 'Unnamed beneficiary' }}</strong></a><small>{{ $txn->beneficiary_account_no ?: 'No beneficiary account' }}</small><small>{{ $txn->ifsc }}</small></td>
+                <td><a class="text-link" href="{{ route('transactions.supplier-history', array_filter(['supplier'=>$txn->beneficiary_name,'name_mode'=>'exact','date_from'=>request('date_from'),'date_to'=>request('date_to')], fn($v) => $v !== null && $v !== '')) }}"><strong>{{ $txn->beneficiary_name ?: 'Unnamed beneficiary' }}</strong></a><small>{{ $txn->beneficiary_account_no ?: 'No beneficiary account' }}</small><small>{{ $txn->ifsc }}</small></td>
                 <td><span class="bank-label">{{ $txn->file?->bank_type }}</span><small class="account-number">{{ $txn->debit_account_no ?: 'Not provided' }}</small></td>
                 <td><span>{{ $txn->payment_ref_no ?: $txn->transaction_id ?: '—' }}</span>@if($txn->utr_bank_remarks)<small title="{{ $txn->utr_bank_remarks }}" class="reference-detail">{{ $txn->utr_bank_remarks }}</small>@endif</td>
                 <td>

@@ -12,8 +12,16 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prependToPriorityList(\Illuminate\Routing\Middleware\SubstituteBindings::class, \App\Http\Middleware\EnsureMenuAccess::class);
-        $middleware->prependToPriorityList(\App\Http\Middleware\EnsureMenuAccess::class, \App\Http\Middleware\EnsureActiveAccount::class);
-        $middleware->web(append: [\App\Http\Middleware\EnsureActiveAccount::class, \App\Http\Middleware\PrivateResponseHeaders::class, \App\Http\Middleware\EnsureMenuAccess::class]);
+        $middleware->prependToPriorityList(\App\Http\Middleware\EnsureMenuAccess::class, \App\Http\Middleware\EnsurePasswordChanged::class);
+        $middleware->prependToPriorityList(\App\Http\Middleware\EnsurePasswordChanged::class, \App\Http\Middleware\EnsureMfaVerified::class);
+        $middleware->prependToPriorityList(\App\Http\Middleware\EnsureMfaVerified::class, \App\Http\Middleware\EnsureActiveAccount::class);
+        $middleware->web(append: [
+            \App\Http\Middleware\EnsureActiveAccount::class,
+            \App\Http\Middleware\EnsureMfaVerified::class,
+            \App\Http\Middleware\EnsurePasswordChanged::class,
+            \App\Http\Middleware\PrivateResponseHeaders::class,
+            \App\Http\Middleware\EnsureMenuAccess::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

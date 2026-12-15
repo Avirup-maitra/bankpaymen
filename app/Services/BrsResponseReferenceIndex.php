@@ -32,14 +32,53 @@ class BrsResponseReferenceIndex
     public function pending(?string $account = null, ?int $fileId = null): int
     {
         $count = 0;
-        BankTransaction::whereNull('brs_references_indexed_at')
+        BankTransaction::query()
+            ->select([
+                'id',
+                'debit_account_no',
+                'payment_ref_no',
+                'customer_ref_no',
+                'instrument_no',
+                'utr_bank_remarks',
+                'transaction_id',
+            ])
+            ->whereNull('brs_references_indexed_at')
             ->when($account !== null, fn ($q) => $q->where('debit_account_no', $account))
             ->when($fileId !== null, fn ($q) => $q->where('bank_file_id', $fileId))
-            ->chunkById(250, function ($rows) use (&$count) {
+            ->chunkById(500, function ($rows) use (&$count) {
+                $ids = [];
+                $refRows = [];
                 foreach ($rows as $row) {
-                    $this->sync($row);
-                    $count++;
+                    $ids[] = $row->id;
+                    $acct = (string) $row->debit_account_no;
+                    if (! preg_match('/^[0-9]{5,30}$/D', $acct)) {
+                        continue;
+                    }
+                    foreach (array_keys(StatementReferences::paymentLookups($row)) as $key) {
+                        $keyStr = (string) $key;
+                        if ($keyStr !== '' && strlen($keyStr) <= 100) {
+                            $refRows[] = [
+                                'bank_transaction_id' => $row->id,
+                                'account_number' => $acct,
+                                'reference_key' => $keyStr,
+                            ];
+                        }
+                    }
                 }
+
+                if ($ids === []) {
+                    return;
+                }
+
+                DB::transaction(function () use ($ids, $refRows) {
+                    DB::table('bank_transaction_references')->whereIn('bank_transaction_id', $ids)->delete();
+                    foreach (array_chunk($refRows, 1000) as $chunk) {
+                        DB::table('bank_transaction_references')->insertOrIgnore($chunk);
+                    }
+                    DB::table('bank_transactions')->whereIn('id', $ids)->update(['brs_references_indexed_at' => now()]);
+                });
+
+                $count += count($ids);
             });
 
         return $count;

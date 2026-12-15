@@ -546,11 +546,23 @@ class DirectBrsReconciliationService
                     'approval_source_hash' => $approvalEvidence->sources($cashBook, $statement),
                     'approval_state_hash' => $approvalEvidence->states($session),
                 ]]);
+                $overlapAudit = app(BrsOverlapDetector::class)->auditSession($session);
+                if ($overlapAudit['double_cleared_bank_lines'] || $overlapAudit['double_cleared_erp_entries'] || $overlapAudit['overlapping_statements']) {
+                    if (config('bankfiles.brs_block_overlaps', false) && ($overlapAudit['double_cleared_bank_lines'] || $overlapAudit['double_cleared_erp_entries'])) {
+                        throw ValidationException::withMessages([
+                            'statement' => 'Cross-session double-clearing blocked: one or more bank lines or ERP entries are already matched in another BRS session.',
+                        ]);
+                    }
+                    $session->update(['summary' => $session->summary + ['overlap_warnings' => $overlapAudit]]);
+                }
                 $cashBook->update(['status' => 'completed', 'matched_at' => now()]);
                 AuditLog::create(['user_id' => $actor->id, 'action' => 'direct_brs_reconciled', 'entity_type' => 'direct_brs_session', 'entity_id' => $session->id,
                     'metadata' => ['erp_cash_book_id' => $cashBook->id, 'bank_statement_id' => $statement->id, 'status' => $status,
                         'period_from' => $period['from'], 'period_to' => $period['to'], 'matched_count' => $matchedCount, 'proof_difference' => $proof,
-                        'account_mapping_id' => $mapping->id]]);
+                        'account_mapping_id' => $mapping->id,
+                        'overlap_double_bank' => count($overlapAudit['double_cleared_bank_lines']),
+                        'overlap_double_erp' => count($overlapAudit['double_cleared_erp_entries'])],
+                    'ip_address' => request()?->ip()]);
 
                 return $session->fresh(['cashBook', 'statement']);
             });
@@ -599,9 +611,23 @@ class DirectBrsReconciliationService
      * Audited Maker-Checker promotion of reviewed ERP <-> Bank Statement pairs (up to 50 per batch).
      * Verifies exact amount equality, direction equality, review state, and absence of competing claims.
      */
+    private function assertMakerCheckerSeparation(DirectBrsSession $session, User $actor): void
+    {
+        if (! config('bankfiles.brs_require_maker_checker', false)) {
+            return;
+        }
+        $makerId = (int) ($session->summary['maker_id'] ?? $session->user_id);
+        if ($makerId > 0 && $makerId === (int) $actor->id) {
+            throw ValidationException::withMessages([
+                'approval' => 'Maker-checker policy is enabled: a different authorized Finance checker must approve this session.',
+            ]);
+        }
+    }
+
     public function approveReviewedMatches(DirectBrsSession $session, array $erpEntryIds, string $note, User $actor, ?string $reviewToken = null): int
     {
         abort_unless($actor->hasAccess('reconciliation.approve') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertMakerCheckerSeparation($session, $actor);
         $ids = array_values(array_unique(array_map('intval', array_filter($erpEntryIds, fn ($v) => ctype_digit((string) $v) || is_int($v)))));
         $cleanNote = trim($note);
         if (! $ids || count($ids) > 50 || $cleanNote === '' || mb_strlen($cleanNote) > 2000) {
@@ -659,6 +685,7 @@ class DirectBrsReconciliationService
     public function approveAllReviewedMatches(DirectBrsSession $session, ?string $ruleFilter, string $note, User $actor, ?string $reviewToken = null): int
     {
         abort_unless($actor->hasAccess('reconciliation.approve') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertMakerCheckerSeparation($session, $actor);
         $cleanNote = trim($note);
         if ($cleanNote === '' || mb_strlen($cleanNote) > 2000) {
             throw ValidationException::withMessages(['approval' => 'Enter a Finance approval reason (up to 2,000 characters).']);
@@ -940,6 +967,7 @@ class DirectBrsReconciliationService
                         'net_amount' => BankStatementParser::decimal($res['erp_net']),
                         'note' => $cleanNote,
                     ],
+                    'ip_address' => request()?->ip(),
                 ]);
 
                 return [
@@ -2069,13 +2097,20 @@ class DirectBrsReconciliationService
         }
     }
 
-    /** Returns matching statement line IDs ONLY if exactly one subset (size 2..5) hits target paise. */
-    private function findUniqueSubsetSum(array $items, int $target): ?array
+    /** Returns matching statement line IDs ONLY if exactly one subset (size 2..5) hits target paise within node budget. */
+    private function findUniqueSubsetSum(array $items, int $target, int $maxNodes = 25000): ?array
     {
         $hits = [];
         $n = count($items);
-        $dfs = static function (int $idx, int $rem, array $picked) use (&$dfs, &$hits, $items, $n): void {
-            if (count($hits) > 1) {
+        $nodes = 0;
+        $aborted = false;
+        $dfs = static function (int $idx, int $rem, array $picked) use (&$dfs, &$hits, &$nodes, &$aborted, $items, $n, $maxNodes): void {
+            if ($aborted || count($hits) > 1) {
+                return;
+            }
+            if (++$nodes > $maxNodes) {
+                $aborted = true;
+
                 return;
             }
             if ($rem === 0 && count($picked) >= 2) {
@@ -2095,7 +2130,7 @@ class DirectBrsReconciliationService
         };
         $dfs(0, $target, []);
 
-        return count($hits) === 1 ? $hits[0] : null;
+        return (! $aborted && count($hits) === 1) ? $hits[0] : null;
     }
 
     /**
