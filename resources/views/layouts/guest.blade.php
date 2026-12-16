@@ -19,7 +19,8 @@
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="csrf-token" content="{{ csrf_token() }}">
 
-        <title>{{ config('app.name', 'Laravel') }}</title>
+        <title>Bridge &amp; Roof — Bank Payment &amp; BRS</title>
+        <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}">
 
         <script>
             if (localStorage.getItem('darkMode') === 'true' || (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {

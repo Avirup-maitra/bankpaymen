@@ -65,12 +65,38 @@ class JobModuleLinkService
                     ->pluck('job_code', 'id')
                     ->all();
 
-                $expectedPayments = ExpectedPayment::when(! $seeAll, fn ($q) => $q->where('user_id', $userId))->get();
+                $stats = ['lines_checked' => 0, 'bank_linked' => 0, 'brs_cleared' => 0, 'erp_linked' => 0, 'jobs_tagged' => 0];
+                $taggableCodes = array_values(array_filter($knownJobCodes, fn ($c) => strlen($c) >= 4));
+
+                if ($taggableCodes === [] && $reportIds === []) {
+                    return $stats;
+                }
+
+                $lines = $reportIds === []
+                    ? collect()
+                    : CashFlowLine::query()
+                        ->whereIn('report_id', $reportIds)
+                        ->whereIn('kind', ['expense', 'transfer'])
+                        ->orderBy('id')
+                        ->get();
+
+                $hasExpenseLines = $lines->isNotEmpty();
+
+                $expectedPayments = ($taggableCodes !== [] || $hasExpenseLines)
+                    ? ExpectedPayment::when(! $seeAll, fn ($q) => $q->where('user_id', $userId))->get()
+                    : collect();
                 $epExactIndex = [];
                 $epNumIndex = [];
                 $epById = [];
+                $neededTxnIds = [];
                 foreach ($expectedPayments as $ep) {
                     $epById[$ep->id] = $ep;
+                    if ($ep->bank_transaction_id) {
+                        $neededTxnIds[(int) $ep->bank_transaction_id] = true;
+                    }
+                    if (! $hasExpenseLines) {
+                        continue;
+                    }
                     foreach ($this->referenceKeys($ep->reference) as $bucket => $key) {
                         if ($bucket === 'exact') {
                             $epExactIndex[$key][] = $ep;
@@ -80,42 +106,61 @@ class JobModuleLinkService
                     }
                 }
 
-                $transactions = BankTransaction::query()
-                    ->whereHas('file', fn ($q) => $q
-                        ->when(! $seeAll, fn ($u) => $u->where('created_by', $userId))
-                        ->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
-                    ->orderBy('id')
-                    ->get();
-
-                $txnExactIndex = [];
-                $txnNumIndex = [];
-                $txnById = [];
-                foreach ($transactions as $txn) {
-                    $txnById[$txn->id] = $txn;
-                    foreach ($this->transactionRefFields($txn) as $rawRef) {
-                        foreach ($this->referenceKeys($rawRef) as $bucket => $key) {
-                            if ($bucket === 'exact') {
-                                $txnExactIndex[$key][] = $txn;
-                            } else {
-                                $txnNumIndex[$key][] = $txn;
+                if ($taggableCodes !== []) {
+                    BankTransaction::query()
+                        ->whereNull('job_code')
+                        ->whereHas('file', fn ($q) => $q
+                            ->when(! $seeAll, fn ($u) => $u->where('created_by', $userId))
+                            ->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                        ->select(['id', 'job_code', 'invoice_id', 'customer_ref_no', 'remarks_for_client', 'remarks_for_beneficiary', 'utr_bank_remarks'])
+                        ->chunkById(1000, function ($chunk) use ($taggableCodes, &$stats) {
+                            foreach ($chunk as $txn) {
+                                $text = implode(' ', array_filter([
+                                    $txn->invoice_id,
+                                    $txn->customer_ref_no,
+                                    $txn->remarks_for_client,
+                                    $txn->remarks_for_beneficiary,
+                                    $txn->utr_bank_remarks,
+                                ]));
+                                $detected = $this->detectUniqueJobCode($text, $taggableCodes);
+                                if ($detected !== null) {
+                                    $txn->job_code = $detected;
+                                    $txn->save();
+                                    $stats['jobs_tagged']++;
+                                }
                             }
+                        });
+
+                    foreach ($expectedPayments as $ep) {
+                        if ($ep->job_code) {
+                            continue;
+                        }
+                        $text = implode(' ', array_filter([$ep->reference, $ep->source_filename, $ep->review_note]));
+                        $detected = $this->detectUniqueJobCode($text, $taggableCodes);
+                        if ($detected !== null) {
+                            $ep->job_code = $detected;
+                            $ep->save();
                         }
                     }
                 }
 
-                $statementByTxnId = [];
-                if ($txnById !== []) {
-                    foreach (array_chunk(array_keys($txnById), 5000) as $txnIdChunk) {
-                        $stmtLines = BankStatementLine::query()
-                            ->whereIn('bank_transaction_id', $txnIdChunk)
-                            ->whereHas('statement', fn ($q) => $q->when(! $seeAll, fn ($u) => $u->where('user_id', $userId))->where('status', '<>', 'superseded'))
-                            ->orderBy('id')
-                            ->get();
-                        foreach ($stmtLines as $stmtLine) {
-                            $tid = (int) $stmtLine->bank_transaction_id;
-                            if (! isset($statementByTxnId[$tid]) || $stmtLine->status === 'matched') {
-                                $statementByTxnId[$tid] = $stmtLine;
-                            }
+                if (! $hasExpenseLines) {
+                    return $stats;
+                }
+
+                $neededRefsExact = [];
+                $neededRefsNum = [];
+                foreach ($lines as $line) {
+                    if (Currency::paise($line->amount) <= 0) {
+                        continue;
+                    }
+                    foreach ($this->lineCandidateRefs($line) as $rawRef) {
+                        $keys = $this->referenceKeys($rawRef);
+                        if (isset($keys['exact'])) {
+                            $neededRefsExact[$keys['exact']] = true;
+                        }
+                        if (isset($keys['num'])) {
+                            $neededRefsNum[$keys['num']] = true;
                         }
                     }
                 }
@@ -133,8 +178,9 @@ class JobModuleLinkService
                 $directErpExactIndex = [];
                 $directErpNumIndex = [];
                 $directLineByPaymentId = [];
+                $matchedLineTxns = [];
 
-                if ($latestDirectSessionIds !== [] && $reportIds !== []) {
+                if ($latestDirectSessionIds !== []) {
                     $matchedLineStates = DirectBrsLineState::query()
                         ->whereIn('direct_brs_session_id', $latestDirectSessionIds)
                         ->whereIn('brs_status', ['matched', 'batch_matched', 'review'])
@@ -150,8 +196,9 @@ class JobModuleLinkService
                         if (! isset($directStmtStatusByLineId[$lid]) || $rank > $directStmtStatusByLineId[$lid]['rank']) {
                             $directStmtStatusByLineId[$lid] = ['rank' => $rank, 'brs_status' => $dls->brs_status, 'line' => $sl];
                         }
-                        if ($rank === 2 && $sl->bank_transaction_id && isset($txnById[(int) $sl->bank_transaction_id])) {
-                            $directLineByPaymentId[(int) $sl->bank_transaction_id] = $sl;
+                        if ($rank === 2 && $sl->bank_transaction_id) {
+                            $neededTxnIds[(int) $sl->bank_transaction_id] = true;
+                            $matchedLineTxns[] = [(int) $sl->bank_transaction_id, $sl];
                         }
                     }
 
@@ -170,8 +217,11 @@ class JobModuleLinkService
                         $ev = $der->match_evidence ? json_decode($der->match_evidence, true) : null;
                         $pid = is_array($ev) ? ($ev['payment_bridge']['payment_id'] ?? null) : null;
                         $slObj = $directStmtStatusByLineId[(int) $der->matched_statement_line_id]['line'] ?? null;
-                        if ($pid && $slObj && in_array($der->brs_status, ['matched', 'batch_matched'], true)) {
-                            $directLineByPaymentId[(int) $pid] = $slObj;
+                        if ($pid) {
+                            $neededTxnIds[(int) $pid] = true;
+                            if ($slObj && in_array($der->brs_status, ['matched', 'batch_matched'], true)) {
+                                $directLineByPaymentId[(int) $pid] = $slObj;
+                            }
                         }
                         foreach ([$der->reference, $der->invoice_num] as $rawRef) {
                             foreach ($this->referenceKeys((string) $rawRef) as $bucket => $key) {
@@ -193,51 +243,70 @@ class JobModuleLinkService
                     }
                 }
 
-                $stats = ['lines_checked' => 0, 'bank_linked' => 0, 'brs_cleared' => 0, 'erp_linked' => 0, 'jobs_tagged' => 0];
+                $txnExactIndex = [];
+                $txnNumIndex = [];
+                $txnById = [];
+                if ($neededTxnIds !== [] || $neededRefsExact !== [] || $neededRefsNum !== []) {
+                    BankTransaction::query()
+                        ->whereHas('file', fn ($q) => $q
+                            ->when(! $seeAll, fn ($u) => $u->where('created_by', $userId))
+                            ->where(fn ($s) => $s->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                        ->select([
+                            'id', 'job_code', 'amount', 'bank_status', 'import_status',
+                            'liquidation_date', 'transaction_date', 'payment_identity',
+                            'instrument_no', 'invoice_id', 'customer_ref_no', 'payment_ref_no',
+                            'transaction_id', 'utr_bank_remarks',
+                        ])
+                        ->chunkById(2000, function ($chunk) use (&$txnById, &$txnExactIndex, &$txnNumIndex, $neededTxnIds, $neededRefsExact, $neededRefsNum) {
+                            foreach ($chunk as $txn) {
+                                $tid = (int) $txn->id;
+                                $keep = isset($neededTxnIds[$tid]);
+                                $keysList = [];
+                                foreach ($this->transactionRefFields($txn) as $rawRef) {
+                                    $keys = $this->referenceKeys($rawRef);
+                                    $keysList[] = $keys;
+                                    if (! $keep && ((isset($keys['exact']) && isset($neededRefsExact[$keys['exact']])) || (isset($keys['num']) && isset($neededRefsNum[$keys['num']])))) {
+                                        $keep = true;
+                                    }
+                                }
+                                if (! $keep) {
+                                    continue;
+                                }
+                                $txnById[$tid] = $txn;
+                                foreach ($keysList as $keys) {
+                                    if (isset($keys['exact']) && isset($neededRefsExact[$keys['exact']])) {
+                                        $txnExactIndex[$keys['exact']][] = $txn;
+                                    }
+                                    if (isset($keys['num']) && isset($neededRefsNum[$keys['num']])) {
+                                        $txnNumIndex[$keys['num']][] = $txn;
+                                    }
+                                }
+                            }
+                        });
+                }
 
-                $taggableCodes = array_values(array_filter($knownJobCodes, fn ($c) => strlen($c) >= 4));
-                if ($taggableCodes !== []) {
-                    foreach ($transactions as $txn) {
-                        if ($txn->job_code) {
-                            continue;
-                        }
-                        $text = implode(' ', array_filter([
-                            $txn->invoice_id,
-                            $txn->customer_ref_no,
-                            $txn->remarks_for_client,
-                            $txn->remarks_for_beneficiary,
-                            $txn->utr_bank_remarks,
-                        ]));
-                        $detected = $this->detectUniqueJobCode($text, $taggableCodes);
-                        if ($detected !== null) {
-                            $txn->job_code = $detected;
-                            $txn->save();
-                            $stats['jobs_tagged']++;
-                        }
-                    }
-
-                    foreach ($expectedPayments as $ep) {
-                        if ($ep->job_code) {
-                            continue;
-                        }
-                        $text = implode(' ', array_filter([$ep->reference, $ep->source_filename, $ep->review_note]));
-                        $detected = $this->detectUniqueJobCode($text, $taggableCodes);
-                        if ($detected !== null) {
-                            $ep->job_code = $detected;
-                            $ep->save();
-                        }
+                foreach ($matchedLineTxns as [$tid, $sl]) {
+                    if (isset($txnById[$tid])) {
+                        $directLineByPaymentId[$tid] = $sl;
                     }
                 }
 
-                if ($reportIds === []) {
-                    return $stats;
+                $statementByTxnId = [];
+                if ($txnById !== []) {
+                    foreach (array_chunk(array_keys($txnById), 5000) as $txnIdChunk) {
+                        $stmtLines = BankStatementLine::query()
+                            ->whereIn('bank_transaction_id', $txnIdChunk)
+                            ->whereHas('statement', fn ($q) => $q->when(! $seeAll, fn ($u) => $u->where('user_id', $userId))->where('status', '<>', 'superseded'))
+                            ->orderBy('id')
+                            ->get();
+                        foreach ($stmtLines as $stmtLine) {
+                            $tid = (int) $stmtLine->bank_transaction_id;
+                            if (! isset($statementByTxnId[$tid]) || $stmtLine->status === 'matched') {
+                                $statementByTxnId[$tid] = $stmtLine;
+                            }
+                        }
+                    }
                 }
-
-                $lines = CashFlowLine::query()
-                    ->whereIn('report_id', $reportIds)
-                    ->whereIn('kind', ['expense', 'transfer'])
-                    ->orderBy('id')
-                    ->get();
 
                 $now = now();
 

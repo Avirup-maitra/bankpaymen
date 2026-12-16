@@ -136,12 +136,12 @@ class OperationsController extends Controller {
     }
     public function registerUpload(Request $request){
         Gate::authorize('operate-payments');$request->validate(['register'=>'required|file|max:10240']);
-        $handle=fopen($request->file('register')->getRealPath(),'r');$headers=fgetcsv($handle);$required=['reference','bank_type','amount','debit_account_no','beneficiary_account_no','expected_date','beneficiary_name'];$requiredWithJob=array_merge($required,['job_code']);
+        $handle=fopen($request->file('register')->getRealPath(),'r');if($handle===false){throw ValidationException::withMessages(['register'=>'Could not read the uploaded CSV file.']);}$headers=fgetcsv($handle,0,',','"','');$required=['reference','bank_type','amount','debit_account_no','beneficiary_account_no','expected_date','beneficiary_name'];$requiredWithJob=array_merge($required,['job_code']);
         if($headers) $headers[0]=ltrim($headers[0],"\xEF\xBB\xBF");
         if(!in_array($headers,[$required,$requiredWithJob],true)){fclose($handle);throw ValidationException::withMessages(['register'=>'Use the exact columns in the downloadable CSV template.']);}
         $batch=(string)Str::uuid();$line=1;
         try { DB::transaction(function() use($handle,$headers,$batch,&$line){
-            while(($row=fgetcsv($handle))!==false){$line++;if($row===[null])continue;if($line>10001)throw new \RuntimeException('Maximum 10,000 rows per register.');if(count($row)!==count($headers))throw new \RuntimeException("Invalid column count on row $line.");
+            while(($row=fgetcsv($handle,0,',','"',''))!==false){$line++;if($row===[null])continue;if($line>10001)throw new \RuntimeException('Maximum 10,000 rows per register.');if(count($row)!==count($headers))throw new \RuntimeException("Invalid column count on row $line.");
                 $data=array_combine($headers,$row);
                 $validator=validator($data,['reference'=>'required|string|max:100','bank_type'=>'required|in:ICICI,SBI','amount'=>['required','regex:/^\d{1,16}(\.\d{1,2})?$/','numeric','gt:0'],'debit_account_no'=>'required|string|max:50','beneficiary_account_no'=>'required|string|max:50','expected_date'=>'required|date_format:Y-m-d','beneficiary_name'=>'nullable|string|max:255','job_code'=>'nullable|string|max:60']);
                 if($validator->fails())throw new \RuntimeException("Row $line: ".$validator->errors()->first());

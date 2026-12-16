@@ -524,6 +524,7 @@ class DirectBrsReconciliationService
                         'statement_breaks_total' => BankStatementParser::decimal($breaksSumPaise),
                         'adjusted_proof_difference' => $adjustedProof,
                         'erp_source_difference' => $period['erp_source_difference'], 'source_checks' => $period['checks'], 'balance_breaks' => $period['balance_breaks'],
+                        'bank_order_basis' => $period['bank_order_basis'] ?? 'source_row',
                         'reconciled_from_bank' => $reconciled === null ? null : BankStatementParser::decimal($reconciled),
                         'unresolved_totals' => array_map(fn ($v) => BankStatementParser::decimal($v), $unresolved),
                         'siso_sweeps' => [
@@ -572,9 +573,20 @@ class DirectBrsReconciliationService
         }
     }
 
+    private function assertSessionMutable(DirectBrsSession $session, string $field = 'manual_match'): void
+    {
+        $close = strtoupper((string) ($session->close_status ?: 'OPEN'));
+        if (in_array($close, ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true)) {
+            throw ValidationException::withMessages([
+                $field => "BRS session #{$session->id} is {$close} and locked against edits.",
+            ]);
+        }
+    }
+
     public function resolveErpDiscrepancy(DirectBrsSession $session, ErpCashBookEntry $entry, string $resolutionStatus, string $note, User $actor): void
     {
         abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertSessionMutable($session, 'resolution');
         if ($entry->erp_cash_book_id !== $session->erp_cash_book_id) {
             abort(404);
         }
@@ -588,12 +600,14 @@ class DirectBrsReconciliationService
             'entity_type' => 'erp_cash_book_entry',
             'entity_id' => $entry->id,
             'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
+            'ip_address' => request()?->ip(),
         ]);
     }
 
     public function resolveBankDiscrepancy(DirectBrsSession $session, DirectBrsLineState $lineState, string $resolutionStatus, string $note, User $actor): void
     {
         abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertSessionMutable($session, 'resolution');
         if ($lineState->direct_brs_session_id !== $session->id) {
             abort(404);
         }
@@ -604,6 +618,7 @@ class DirectBrsReconciliationService
             'entity_type' => 'direct_brs_line_state',
             'entity_id' => $lineState->id,
             'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
+            'ip_address' => request()?->ip(),
         ]);
     }
 
@@ -627,6 +642,7 @@ class DirectBrsReconciliationService
     public function approveReviewedMatches(DirectBrsSession $session, array $erpEntryIds, string $note, User $actor, ?string $reviewToken = null): int
     {
         abort_unless($actor->hasAccess('reconciliation.approve') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertSessionMutable($session, 'approval');
         $this->assertMakerCheckerSeparation($session, $actor);
         $ids = array_values(array_unique(array_map('intval', array_filter($erpEntryIds, fn ($v) => ctype_digit((string) $v) || is_int($v)))));
         $cleanNote = trim($note);
@@ -685,6 +701,7 @@ class DirectBrsReconciliationService
     public function approveAllReviewedMatches(DirectBrsSession $session, ?string $ruleFilter, string $note, User $actor, ?string $reviewToken = null): int
     {
         abort_unless($actor->hasAccess('reconciliation.approve') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+        $this->assertSessionMutable($session, 'approval');
         $this->assertMakerCheckerSeparation($session, $actor);
         $cleanNote = trim($note);
         if ($cleanNote === '' || mb_strlen($cleanNote) > 2000) {
@@ -911,6 +928,7 @@ class DirectBrsReconciliationService
             'metadata' => ['count' => count($ids), 'maker_id' => $summary['maker_id'],
                 'erp_entry_ids' => $ids, 'bank_line_ids' => array_keys($allStmtIds),
                 'source_hash' => $summary['approval_source_hash'], 'note' => $cleanNote],
+            'ip_address' => request()?->ip(),
         ]);
 
         return count($ids);
@@ -942,6 +960,7 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $erpIds, $bankIds, $cleanNote, $actor, $allowVariance) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($session, 'manual_match');
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
                 if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before making new manual matches.']);
@@ -1031,6 +1050,7 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $normalized, $cleanNote, $actor, $allowVariance) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($session, 'manual_match');
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
                 if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before confirming suggested pairs.']);
@@ -1067,6 +1087,7 @@ class DirectBrsReconciliationService
                         'amount' => BankStatementParser::decimal($absPaise),
                         'note' => $cleanNote,
                     ],
+                    'ip_address' => request()?->ip(),
                 ]);
 
                 return [
@@ -1276,6 +1297,11 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $matchGroupId, $cleanNote, $actor) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($session, 'manual_match');
+                $fingerprint = $session->summary['approval_source_hash'] ?? '';
+                if ($fingerprint && ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
+                    throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before unmatching.']);
+                }
 
                 $erpStates = DB::table('direct_brs_erp_states')
                     ->where('direct_brs_session_id', $session->id)
@@ -1314,7 +1340,9 @@ class DirectBrsReconciliationService
                     $prev = $ev['previous_erp_state'] ?? null;
                     $restoredStatus = $prev['brs_status'] ?? ($isAutomatic ? 'manual_action' : 'unpresented');
                     $restoredType = $prev['discrepancy_type'] ?? ($isAutomatic ? 'insufficient_identity' : null);
-                    $restoredEv = ! empty($prev['explanation']) ? json_encode(['explanation' => $prev['explanation']], JSON_THROW_ON_ERROR) : null;
+                    $restoredEv = isset($prev['match_evidence']) && is_array($prev['match_evidence'])
+                        ? json_encode($prev['match_evidence'], JSON_THROW_ON_ERROR)
+                        : (! empty($prev['explanation']) ? json_encode(['explanation' => $prev['explanation']], JSON_THROW_ON_ERROR) : null);
 
                     $attrs = [
                         'brs_status' => $restoredStatus,
@@ -1374,6 +1402,7 @@ class DirectBrsReconciliationService
                         'bank_ids' => array_keys($allBankIds),
                         'note' => $cleanNote,
                     ],
+                    'ip_address' => request()?->ip(),
                 ]);
 
                 return $erpStates->count();

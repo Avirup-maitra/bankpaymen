@@ -24,7 +24,7 @@ import { compactInr as compact, createGradient, executiveAnimation, executiveToo
         animation: executiveAnimation(false),
         interaction:{mode:'index', intersect:false},
         plugins:{legend:{display:false}, tooltip: executiveTooltipOptions(context => `${context.dataset.label}: ${currency ? money.format(context.parsed.y) : number.format(context.parsed.y)}`)},
-        scales:{x:{grid:{display:false}, border:{display:false}, ticks:{maxTicksLimit: narrow ? 5 : 8, maxRotation:0, font:{size: narrow ? 10 : 11}}}, y:{beginAtZero:true, border:{display:false}, ticks:{precision:0, font:{size: narrow ? 10 : 11}, callback: value => currency ? `₹${compact(value)}` : number.format(value)}}},
+        scales:{x:{grid:{display:false}, border:{display:false}, ticks:{maxTicksLimit: narrow ? 5 : 8, maxRotation:0, font:{size: narrow ? 11 : 12.5, weight:'600'}}}, y:{beginAtZero:true, border:{display:false}, ticks:{precision:0, font:{size: narrow ? 11 : 12.5, weight:'600'}, callback: value => currency ? `₹${compact(value)}` : number.format(value)}}},
         onClick: click ? (_, elements) => {if (elements.length) click(elements[0]);} : undefined,
         onHover: click ? (event, elements) => {event.native.target.style.cursor = elements.length ? 'pointer' : 'default';} : undefined
     });
@@ -39,7 +39,7 @@ import { compactInr as compact, createGradient, executiveAnimation, executiveToo
     const horizontal = (currency, click) => {
         const config = options(false, click);
         config.indexAxis = 'y';
-        config.scales = {x:{beginAtZero:true, border:{display:false},ticks:{precision:0, maxTicksLimit: narrow ? 5 : 8, font:{size: narrow ? 10 : 11}, callback:value => currency ? `₹${compact(value)}` : number.format(value)}}, y:{border:{display:false},grid:{display:false},ticks:{font:{size: narrow ? 10 : 11}, callback:function(value){const label = this.getLabelForValue(value); const max = narrow ? 16 : 26; return label.length > max ? label.slice(0,max - 1)+'…' : label;}}}};
+        config.scales = {x:{beginAtZero:true, border:{display:false},ticks:{precision:0, maxTicksLimit: narrow ? 5 : 8, font:{size: narrow ? 11 : 12.5, weight:'600'}, callback:value => currency ? `₹${compact(value)}` : number.format(value)}}, y:{border:{display:false},grid:{display:false},ticks:{font:{size: narrow ? 11 : 12.5, weight:'600'}, callback:function(value){const label = this.getLabelForValue(value); const max = narrow ? 16 : 26; return label.length > max ? label.slice(0,max - 1)+'…' : label;}}}};
         config.plugins.tooltip.callbacks.label = context => `${context.dataset.label}: ${currency ? money.format(context.parsed.x) : number.format(context.parsed.x)}`;
         return config;
     };
@@ -48,7 +48,7 @@ import { compactInr as compact, createGradient, executiveAnimation, executiveToo
     (data.advancedCharts || []).forEach((chart, index) => {
         const palette = ['#248a73', '#3c7ea4', '#d56363', '#9172bb'];
         const config = options(chart.currency);
-        config.plugins.legend = {display:chart.datasets.length > 1, position:'bottom',labels:{boxWidth:8,font:{size:10}}};
+        config.plugins.legend = {display:chart.datasets.length > 1, position:'bottom',labels:{boxWidth:12,font:{size:12.5, weight:'600'}}};
         create(chart.id,{type:chart.type || 'bar',data:{labels:chart.labels,datasets:chart.datasets.map((set,i)=>({...set,backgroundColor:palette[i%palette.length],borderColor:palette[i%palette.length],borderWidth:2,pointRadius:chart.type === 'line' ? 3 : 0,pointHoverRadius:5,maxBarThickness:40,borderRadius:3}))},options:config});
     });
     if (charts.length) {

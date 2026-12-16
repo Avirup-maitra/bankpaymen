@@ -6,6 +6,7 @@ use App\Jobs\ReconcileBankStatement;
 use App\Models\AuditLog;
 use App\Models\BankStatement;
 use App\Models\BankStatementLine;
+use App\Models\DirectBrsSession;
 use App\Services\BankStatementImport;
 use App\Services\BankStatementParser;
 use App\Services\BrSWorkbenchService;
@@ -22,10 +23,47 @@ class BankStatementController extends Controller
         $request->validate(['replace' => 'nullable|integer|min:1']);
         $replacement = $request->filled('replace') ? BankStatement::where('user_id', $request->user()->id)->findOrFail($request->integer('replace')) : null;
 
+        $statements = BankStatement::visible($request->user())->latest('id')->paginate(20);
+        $pageIds = $statements->getCollection()->pluck('id')->all();
+        $brsSessionCounts = $pageIds
+            ? DirectBrsSession::query()
+                ->selectRaw('bank_statement_id, COUNT(*) as cnt')
+                ->whereIn('bank_statement_id', $pageIds)
+                ->groupBy('bank_statement_id')
+                ->pluck('cnt', 'bank_statement_id')
+                ->map(fn ($cnt) => (int) $cnt)
+                ->all()
+            : [];
+
+        $activePeers = BankStatement::visible($request->user())
+            ->where('status', '!=', 'superseded')
+            ->whereNotNull('date_from')
+            ->whereNotNull('date_to')
+            ->orderBy('id')
+            ->get(['id', 'user_id', 'bank_type', 'account_number', 'date_from', 'date_to']);
+        $periodGroups = [];
+        foreach ($activePeers as $peer) {
+            $key = $peer->user_id.'|'.$peer->bank_type.'|'.$peer->account_number.'|'.$peer->date_from->toDateString().'|'.$peer->date_to->toDateString();
+            $periodGroups[$key][] = (int) $peer->id;
+        }
+        $duplicatePeriods = [];
+        foreach ($statements->getCollection() as $stmt) {
+            if ($stmt->status === 'superseded' || ! $stmt->date_from || ! $stmt->date_to) {
+                continue;
+            }
+            $key = $stmt->user_id.'|'.$stmt->bank_type.'|'.$stmt->account_number.'|'.$stmt->date_from->toDateString().'|'.$stmt->date_to->toDateString();
+            $others = array_values(array_filter($periodGroups[$key] ?? [], fn (int $id) => $id !== (int) $stmt->id));
+            if ($others) {
+                $duplicatePeriods[$stmt->id] = $others;
+            }
+        }
+
         return view('operations.statements', [
             'replacement' => $replacement,
-            'statements' => BankStatement::visible($request->user())->latest('id')->paginate(20),
+            'statements' => $statements,
             'chains' => $brs->accountContinuityChains($request->user()),
+            'brsSessionCounts' => $brsSessionCounts,
+            'duplicatePeriods' => $duplicatePeriods,
         ]);
     }
 
@@ -91,9 +129,14 @@ class BankStatementController extends Controller
                 ->orWhereRaw("statement_transaction_id LIKE ? ESCAPE '!'", [$search])
                 ->orWhereHas('transaction', fn ($t) => $t->whereRaw("invoice_id LIKE ? ESCAPE '!'", [$search])));
         }
-        $sort = ['row' => 'source_row', 'date' => 'value_date', 'amount' => 'amount'][$request->input('sort', 'row')];
+        $sortKey = $request->input('sort', 'date');
+        $direction = strtolower($request->input('direction', 'asc')) === 'desc' ? 'desc' : 'asc';
+        if ($sortKey === 'date') {
+            return \App\Services\BankStatementOrder::applyLineChronologicalOrder($query, $direction);
+        }
+        $sort = ['row' => 'source_row', 'amount' => 'amount'][$sortKey] ?? 'source_row';
 
-        return $query->orderBy($sort, $request->input('direction', 'asc'))->orderBy('id');
+        return $query->orderBy($sort, $direction)->orderBy('id');
     }
 
     public function show(Request $request, BankStatement $statement, BrSWorkbenchService $brs)
@@ -359,6 +402,57 @@ class BankStatementController extends Controller
             }
             fclose($handle);
         }, 'formal-brs-proof-statement-'.$statement->id.'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    public function supersede(Request $request, BankStatement $statement)
+    {
+        $this->authorizeStatement($request, $statement);
+        $data = $request->validate(['reason' => 'nullable|string|max:500']);
+
+        try {
+            $refCount = DB::transaction(function () use ($request, $statement, $data): int {
+                $locked = BankStatement::query()->lockForUpdate()->findOrFail($statement->id);
+                if (in_array($locked->status, ['queued', 'running', 'superseded'], true)) {
+                    throw new \RuntimeException(
+                        $locked->status === 'superseded'
+                            ? 'This statement is already marked superseded.'
+                            : 'Wait for the active matching run to finish before marking this statement superseded.'
+                    );
+                }
+
+                $sessionCount = DirectBrsSession::where('bank_statement_id', $locked->id)->count();
+                $locked->update(['status' => 'superseded']);
+                DB::table('statement_payment_claims')
+                    ->whereIn('bank_statement_line_id', $locked->lines()->select('id'))
+                    ->delete();
+
+                AuditLog::create([
+                    'user_id' => $request->user()->id,
+                    'action' => 'statement_superseded',
+                    'entity_type' => 'bank_statement',
+                    'entity_id' => $locked->id,
+                    'metadata' => [
+                        'filename' => $locked->original_filename,
+                        'bank_type' => $locked->bank_type,
+                        'account_number' => $locked->account_number,
+                        'date_from' => $locked->date_from?->toDateString(),
+                        'date_to' => $locked->date_to?->toDateString(),
+                        'reason' => $data['reason'] ?? 'Marked superseded from statements page',
+                        'brs_sessions_referencing' => $sessionCount,
+                    ],
+                ]);
+
+                return $sessionCount;
+            });
+        } catch (\RuntimeException $e) {
+            return back()->withErrors(['statement' => $e->getMessage()]);
+        }
+
+        $note = $refCount > 0
+            ? ' It remains viewable for '.$refCount.' historical BRS session(s), and no longer affects continuity checks or payment allocation.'
+            : ' It is now excluded from continuity checks and payment allocation, while remaining in history for audit.';
+
+        return back()->with('success', 'Statement #'.$statement->id.' marked superseded.'.$note);
     }
 
     public function sample()

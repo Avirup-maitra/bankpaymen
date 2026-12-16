@@ -77,7 +77,7 @@ class AccessProfileTest extends TestCase
         $profile->permission_overrides = AccessProfile::defaultViewerOverrides();
 
         $this->assertSame(['transactions.view', 'data.all'], $profile->effectivePermissions());
-        $this->assertSame(['transactions.index'], array_keys($profile->visibleMenus()));
+        $this->assertSame(['transactions.index', 'transactions.supplier-history'], array_keys($profile->visibleMenus()));
 
         $user = new User();
         $user->role = 'VIEWER';
@@ -128,8 +128,46 @@ class AccessProfileTest extends TestCase
         }
 
         $this->assertSame(
-            ['dashboard', 'transactions.index', 'exceptions.index', 'reconciliation.index', 'cash-flow.index', 'ceo.index', 'processing.index', 'bank-files.index', 'upload-preview.show', 'bulk-upload.create', 'exports.index'],
+            ['dashboard', 'transactions.index', 'transactions.supplier-history', 'exceptions.index', 'reconciliation.index', 'cash-flow.index', 'ceo.index', 'processing.index', 'bank-files.index', 'upload-preview.show', 'bulk-upload.create', 'exports.index'],
             array_keys($profile->visibleMenus())
         );
+    }
+
+    public function test_corporate_role_and_profile_allow_reconciliation_except_bank_mappings(): void
+    {
+        $this->assertContains(\App\Constants\Role::CORPORATE, \App\Constants\Role::all());
+
+        $user = new User();
+        $user->role = \App\Constants\Role::CORPORATE;
+        $user->is_active = true;
+
+        $this->assertTrue($user->isCorporate());
+        $this->assertFalse($user->isAdmin());
+        $this->assertFalse($user->isSuperUser());
+        $this->assertTrue($user->canViewAllData());
+        $this->assertFalse($user->canManageBankMappings());
+        $this->assertSame('transactions.index', AccessRights::landing($user));
+
+        $profile = new AccessProfile();
+        $profile->name = 'Corporate';
+        $profile->base_role = \App\Constants\Role::CORPORATE;
+        $profile->landing_route = 'reconciliation.index';
+        $profile->permission_overrides = AccessProfile::corporateOverrides();
+
+        foreach (AccessRights::keys() as $key) {
+            $expected = in_array($key, AccessRights::CORPORATE_ALLOWED, true);
+            $this->assertSame($expected, $user->hasAccess($key), "CORPORATE role mismatch on {$key}");
+            $this->assertSame($expected, $profile->allowsPermission($key), "Corporate profile mismatch on {$key}");
+        }
+
+        $this->assertFalse($user->hasAccess('reconciliation.mapping'));
+        $this->assertSame(
+            ['transactions.index', 'transactions.supplier-history', 'reconciliation.index'],
+            array_keys($profile->visibleMenus())
+        );
+
+        // Even with an explicit override, CORPORATE can never add/import/delete bank mappings
+        $user->permission_overrides = ['reconciliation.mapping' => true];
+        $this->assertFalse($user->canManageBankMappings());
     }
 }

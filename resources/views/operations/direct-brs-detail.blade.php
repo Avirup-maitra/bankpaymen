@@ -1,14 +1,31 @@
 <x-app-layout>
-<div class="payment-overview reconciliation-workspace">
+<div class="payment-overview reconciliation-workspace{{ $tab === 'manual_match' ? ' brs-manual-wide' : '' }}">
     <div class="overview-heading">
         <div>
-            <p class="eyebrow">TWO-BOOK BRS DISCREPANCY REPORT</p>
+            <div class="brs-eyebrow-row">
+                <p class="eyebrow">TWO-BOOK BRS DISCREPANCY REPORT</p>
+                @if($isAutomatic)
+                    <span class="brs-status-pill" title="Qualifying transactions are finalized automatically; only exceptions require action.">Auto-BRS Complete</span>
+                @endif
+            </div>
             <h1>{{ $session->cashBook->erp_bank_name }} <span class="account-number">{{ $session->statement->account_number }}</span></h1>
             <p class="muted">ERP Book: <strong>{{ $session->cashBook->original_filename }}</strong> ↔ Bank Statement: <strong>{{ $session->statement->original_filename }}</strong> (±{{ $session->date_tolerance }}d primary window @if($isAutomatic); uniquely supported delayed clearings up to 15d @endif)</p>
+            @if(!empty($makerUser))
+                @php
+                    $makerLabel = $makerUser->name.' (ID #'.$makerUser->id.($makerUser->employee_no ? ' · Emp '.$makerUser->employee_no : '').')';
+                @endphp
+                <p class="muted" style="margin-top:4px;font-size:12px">Run by: <strong>{{ $makerLabel }}</strong>@if($session->completed_at) on <strong>{{ $session->completed_at->timezone(config('app.timezone') ?: 'UTC')->format('d M Y, H:i:s') }}</strong>@endif @if(auth()->user()?->isAdmin()) · <a class="text-link" style="display:inline;margin:0" href="#brs-audit-trail" data-open-panel="brs-audit-trail">View Audit Trail ({{ number_format($auditTrail['total'] ?? 0) }}) ↓</a>@endif</p>
+            @endif
         </div>
         <div class="template-links">
             <a class="button secondary" href="{{ route('brs.index') }}">All BRS sessions</a>
             @can('reconciliation.export')
+                <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'sheet']) }}">BRS Sheet (1-Page)</a>
+                <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'summary']) }}">Print Summary</a>
+                <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'pack']) }}">
+                    <svg class="brs-btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7V3h10v4M5 14H3V8h14v6h-2M5 11h10v6H5v-6z"/></svg>
+                    <span>Final Pack PDF</span>
+                </a>
                 <a class="button primary" href="{{ route('brs.export', $session) }}">Download Discrepancy CSV Pack ↓</a>
             @endcan
         </div>
@@ -18,157 +35,225 @@
         $canConfirm = !$isAutomatic && ($session->summary['engine_version'] ?? 0) >= 4
             && !empty($session->summary['maker_id']) && (int)$session->summary['maker_id'] !== (int)auth()->id();
         $reviewToken = $canConfirm ? app(\App\Services\BrsApprovalEvidence::class)->token($session) : null;
-    @endphp
-    @if($newerSession)
-        <p class="notice">A newer reconciliation is available for these source files. <a class="text-link" href="{{ route('brs.show', $newerSession) }}">Open updated run #{{ $newerSession->id }}</a>. This historical run is preserved.</p>
-    @endif
-    @if($isAutomatic)
-        <p class="notice"><strong>Automatic reconciliation complete.</strong> Qualifying transactions are finalized. Only unresolved source or transaction exceptions require action; no confirmation queue is used.</p>
-    @elseif(($session->summary['engine_version'] ?? 0) < 4)
-        <p class="notice">Historical results are preserved. Re-run this source pair to apply current matching and approval safety checks.</p>
-    @elseif(!$canConfirm)
-        <p class="notice">Maker–Checker: a different authorized Finance user must confirm this run.</p>
-    @endif
-    @if(empty($session->summary['erp_snapshots']))
-        <p class="notice">Legacy run: ERP results were not stored separately for this session. Re-run the pair to produce a verifiable report. Historical ERP matches are not reconstructed from a later run.</p>
-    @endif
-    <section class="report-panel">
-        <h2>Period and source validation</h2>
-        <p><strong>{{ $session->summary['period_from'] ?? 'Legacy period' }} through {{ $session->summary['period_to'] ?? '—' }}</strong>
-            · {{ $session->summary['erp_row_count'] ?? 0 }} ERP rows · {{ $session->summary['stmt_row_count'] ?? 0 }} bank rows</p>
-        <p class="muted">Outside this period: {{ $session->summary['erp_outside_period'] ?? 0 }} ERP rows, {{ $session->summary['bank_outside_period'] ?? 0 }} bank rows. See All Rows for the complete source.</p>
-        <p>Opening balance difference: <strong>{{ ($session->summary['opening_difference'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['opening_difference']) : 'Unavailable' }}</strong>. Prior-period outstanding items must be explained separately; they are not inferred from current-period matches.</p>
-        @foreach($session->summary['source_checks'] ?? [] as $check)<p class="notice brs-source-warning" role="alert">{{ $check }}</p>@endforeach
-        @if(!empty($session->summary['balance_breaks']))
-            <details><summary>Bank balance differences by source row</summary>
-                <ul>@foreach($session->summary['balance_breaks'] as $gap)<li>Row {{ $gap['row'] }}: ₹{{ \App\Support\Money::format($gap['difference']) }}</li>@endforeach</ul>
-            </details>
-        @endif
-        <p class="muted">{{ $session->summary['payment_bridge']['response_records'] ?? 0 }} relevant payment responses found;
-            {{ $session->summary['payment_bridge']['linked_erp_rows'] ?? 0 }} ERP rows have a unique eligible response link.
-            Upload the corresponding historical responses when CMS/UTR links are missing. Review notes do not change financial matching or certify the report.</p>
-    </section>
-    @php
         $proofTotals = $session->summary['unresolved_totals'] ?? [
             'erp_dr' => $session->unpresented_erp_dr_amount, 'erp_cr' => $session->uncredited_erp_cr_amount,
             'bank_dr' => $session->unbooked_bank_dr_amount, 'bank_cr' => $session->unbooked_bank_cr_amount,
         ];
+        $sourceIssues = $execSummary['source_issues'] ?? \App\Services\BrsSessionSummaryService::buildSourceIssues($session->summary ?? []);
+        $hasCriticalIssue = collect($sourceIssues['items'])->contains(fn ($item) => ($item['severity'] ?? 'warn') === 'critical');
+        $metaNotes = [];
+        if ($newerSession) {
+            $metaNotes[] = 'newer';
+        }
+        if (!$isAutomatic && ($session->summary['engine_version'] ?? 0) < 4) {
+            $metaNotes[] = 'legacy_engine';
+        } elseif (!$isAutomatic && !$canConfirm) {
+            $metaNotes[] = 'maker_checker';
+        }
+        $ovData = is_array($session->summary['overlap_warnings'] ?? null) ? $session->summary['overlap_warnings'] : [];
+        $ovStmts = is_array($ovData['overlapping_statements'] ?? null) ? $ovData['overlapping_statements'] : [];
+        $breaksList = is_array($session->summary['balance_breaks'] ?? null) ? $session->summary['balance_breaks'] : [];
+        $bounceCount = (int) ($session->summary['bounce_count'] ?? 0);
+        $closeStatus = $session->close_status ?: 'OPEN';
+        $openClosePanel = $bounceCount > 0 || $closeStatus !== 'OPEN';
     @endphp
-    <nav class="statement-tabs" aria-label="Reconciliation workflows">
-        <a class="active" href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a>
-        <a href="{{ route('reconciliation.index') }}">ERP cash book (Responses)</a>
-        <a href="{{ route('statements.show', $session->statement) }}">Statement detail & GL</a>
-    </nav>
-
-    <div class="kpi-grid statement-kpis reconciliation-summary">
-        <div class="metric"><span>BRS Status</span><strong>{{ str_replace('_', ' ', $session->status) }}</strong><small>{{ $session->summary['bounce_count'] ?? 0 }} return/bounce item(s)</small></div>
-        <div class="metric"><span>{{ $isAutomatic ? ($manualMatchedCount > 0 ? 'Total Reconciled ERP' : 'Auto-Reconciled ERP') : 'Matched (ERP ↔ Bank)' }}</span><strong>{{ number_format($session->matched_count) }}</strong><small>₹{{ \App\Support\Money::format($session->matched_amount) }} @if($isAutomatic) · {{ number_format(100*$session->matched_count/max(1,$session->summary['erp_row_count']),2) }}%@if($manualMatchedCount > 0) ({{ number_format($session->matched_count - $manualMatchedCount) }} auto + {{ number_format($manualMatchedCount) }} manual)@endif @endif</small></div>
-        <div class="metric"><span>{{ $isAutomatic ? 'Non-Reconciled ERP' : 'In ERP Only (Unpresented)' }}</span><strong>₹{{ \App\Support\Money::format($session->unpresented_erp_dr_amount) }}</strong><small>CR requiring action: ₹{{ \App\Support\Money::format($session->uncredited_erp_cr_amount) }}</small></div>
-        <div class="metric"><span>{{ $isAutomatic ? 'Non-Reconciled Bank' : 'In Bank Only (Actual Ops)' }}</span><strong>₹{{ \App\Support\Money::format($isAutomatic ? $proofTotals['bank_dr'] : $sisoSummary['ops_unbooked_dr']) }} DR</strong><small>CR: ₹{{ \App\Support\Money::format($isAutomatic ? $proofTotals['bank_cr'] : $sisoSummary['ops_unbooked_cr']) }} · SISO excluded</small></div>
-        <div class="metric"><span>Sweep In / Out (SISO)</span><strong>{{ number_format($sisoSummary['count']) }} txns</strong><small>In: ₹{{ \App\Support\Money::format($sisoSummary['cr']) }} · Out: ₹{{ \App\Support\Money::format($sisoSummary['dr']) }} (Excluded)</small></div>
-    </div>
-
-    @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
-    <section class="report-panel">
-        <h2>Rounding adjustments</h2>
-        <p>Finance-authorized automatic limit: <strong>₹{{ $session->summary['rounding_adjustments']['limit'] ?? '0.00' }}</strong> per complete allocation.
-            <strong>{{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }}</strong> allocation(s) used the tolerance.
-            Signed adjustment: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</strong>;
-            total absolute difference: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['absolute'] ?? '0.00') }}</strong>.</p>
-        <p class="muted">Adjustment = signed bank amount minus signed ERP amount, with debits positive and credits negative. Original amounts remain unchanged; this report does not post an ERP journal. Filter Auto-Reconciled by “With rounding adjustment” to inspect affected rows.</p>
-    </section>
-    @endif
-    @if(!empty($session->summary['overlap_warnings']))
-        @php($ov = $session->summary['overlap_warnings'])
-        <p class="notice brs-source-warning" role="alert">
-            <strong>Cross-session overlap warning:</strong>
-            @if(!empty($ov['overlapping_statements'])){{ count($ov['overlapping_statements']) }} overlapping bank statement period(s) detected. @endif
-            @if(!empty($ov['double_cleared_bank_lines'])){{ count($ov['double_cleared_bank_lines']) }} bank line(s) also matched in another session. @endif
-            @if(!empty($ov['double_cleared_erp_entries'])){{ count($ov['double_cleared_erp_entries']) }} ERP entry/entries also matched in another session. @endif
-        </p>
-    @endif
-    <section class="report-panel">
-        <div class="panel-heading">
-            <div>
-                <p class="eyebrow">PERIOD CLOSE &amp; ORACLE TRACKING</p>
-                <h2>Close status: {{ $session->close_status ?: 'OPEN' }}@if($session->oracle_batch_ref) · Oracle Ref: <code>{{ $session->oracle_batch_ref }}</code>@endif</h2>
-                <p class="muted">@if($session->approved_at)Approved {{ $session->approved_at->format('d M Y H:i') }}@endif @if($session->oracle_posted_at) · Posted {{ $session->oracle_posted_at->format('d M Y H:i') }}@endif</p>
-            </div>
-            @if(($session->summary['bounce_count'] ?? 0) > 0 && auth()->user()->hasAccess('reconciliation.review'))
-                <form method="POST" action="{{ route('brs.raise-bounces', $session) }}">@csrf<button type="submit" class="button secondary">Raise bounce exceptions</button></form>
+    @if(!empty($metaNotes))
+        <div class="brs-meta-strip" role="status">
+            @if($newerSession)
+                <span>Newer run available for these files: <a href="{{ route('brs.show', $newerSession) }}">Open run #{{ $newerSession->id }} →</a></span>
+            @endif
+            @if($newerSession && count($metaNotes) > 1)<span class="brs-meta-sep" aria-hidden="true">·</span>@endif
+            @if(!$isAutomatic && ($session->summary['engine_version'] ?? 0) < 4)
+                <span>Historical run preserved — re-run this pair to apply current safety checks.</span>
+            @elseif(!$isAutomatic && !$canConfirm)
+                <span>Maker–Checker: a different authorized Finance user must confirm this run.</span>
             @endif
         </div>
-        @if(!empty($nextCloseStatuses) && auth()->user()->hasAccess('reconciliation.approve'))
-            <form method="POST" action="{{ route('brs.close-status', $session) }}" class="transaction-filter-grid" style="margin-top:10px;align-items:end;">
-                @csrf
-                <label>Transition to<select name="close_status" required>@foreach($nextCloseStatuses as $st)<option value="{{ $st }}">{{ $st }}</option>@endforeach</select></label>
-                <label>Oracle Batch / Request ID (required for POSTED)<input name="oracle_batch_ref" value="{{ $session->oracle_batch_ref }}" maxlength="120" placeholder="e.g. CE-REQ-202612-001"></label>
-                <label>Note (optional)<input name="note" maxlength="1000" placeholder="Close / posting remarks"></label>
-                <div><button type="submit" class="button primary">Update close status</button></div>
-            </form>
-        @endif
-        @if(!empty($ageing) && $ageing['total_count'] > 0)
-            <details style="margin-top:12px;">
-                <summary>Open ERP item ageing (as of {{ $ageing['as_of'] }}) — {{ $ageing['total_count'] }} item(s), ₹{{ \App\Support\Money::format($ageing['total_amount']) }} · {{ $ageing['stale_90_plus_count'] }} stale (90+ days)</summary>
-                <div class="table-scroll" style="margin-top:8px;">
-                    <table class="enterprise-table">
-                        <thead><tr><th>Bucket (days)</th><th>Items</th><th>Unpresented DR</th><th>Uncredited CR</th><th>Total</th></tr></thead>
-                        <tbody>
-                        @foreach($ageing['buckets'] as $bKey => $bData)
-                            <tr><td>{{ str_replace('_', '–', $bKey) }}</td><td>{{ $bData['count'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['dr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['cr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['total_amount']) }}</td></tr>
+    @endif
+    @if($sourceIssues['has_issues'])
+        <details class="brs-issues-bar{{ $hasCriticalIssue ? ' brs-issues-critical' : '' }}" id="brs-issues-bar">
+            <summary>
+                <span class="brs-issues-lead">
+                    <svg class="brs-issues-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 6a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 6zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/>
+                    </svg>
+                    <strong>{{ $sourceIssues['count'] }} {{ $sourceIssues['count'] === 1 ? 'file check' : 'file checks' }} flagged</strong>
+                    <span class="brs-issues-chips">
+                        @foreach($sourceIssues['items'] as $issue)
+                            <span class="brs-issue-chip{{ ($issue['severity'] ?? 'warn') === 'critical' ? ' is-critical' : '' }}">{{ $issue['chip'] }}</span>
                         @endforeach
-                        </tbody>
-                    </table>
+                    </span>
+                </span>
+                <span class="brs-issues-toggle">
+                    <span class="label-closed">Details ▾</span>
+                    <span class="label-open">Hide ▴</span>
+                </span>
+            </summary>
+            <div class="brs-issues-body">
+                <ul class="brs-issues-list">
+                    @foreach($sourceIssues['items'] as $issue)
+                        <li>
+                            <div class="brs-issue-copy">
+                                <strong>{{ $issue['title'] }}</strong>
+                                <span>{{ $issue['detail'] }}</span>
+                            </div>
+                            @if(!empty($issue['metric']))
+                                <div class="brs-issue-side">
+                                    <span class="brs-issue-metric">{{ $issue['metric'] }}</span>
+                                </div>
+                            @endif
+                        </li>
+                    @endforeach
+                </ul>
+                <div class="brs-issues-foot">
+                    <span>Source files are never altered. Matching math remains verified below.</span>
+                    <a href="#brs-source-validation" data-open-panel="brs-source-validation">Inspect row breakdown ↓</a>
                 </div>
-            </details>
-        @endif
-    </section>
-
-    <section class="report-panel">
-        <div class="panel-heading"><div><p class="eyebrow">ACCOUNTING PROOF BRIDGE</p><h2>Closing Balance Reconciliation Proof</h2></div></div>
-        <div class="table-scroll">
-            <table class="enterprise-table">
-                <thead><tr><th>BRS Line Item</th><th>Amount (INR)</th><th>Interpretation</th></tr></thead>
-                <tbody>
-                    @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
-                    <tr><td>Memo: Automatic rounding adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</td><td>Signed bank minus ERP difference; counted once per allocation.</td></tr>
-                    <tr><td>Memo: Manually authorized adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['manual_variance_net'] ?? '0.00') }}</td><td>Recorded separately from automatic tolerance.</td></tr>
-                    <tr><td>Proof difference before authorized adjustments</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['unadjusted_proof_difference'] ?? $session->proof_difference) }}</td><td>Add the signed adjustments above, then subtract opening difference and statement breaks to obtain adjusted allocation proof.</td></tr>
-                    @endif
-                    <tr><td>Closing Balance as per Bank Statement ({{ $session->statement->original_filename }})</td><td class="amount no-wrap">{{ $session->bank_closing_balance !== null ? '₹'.\App\Support\Money::format($session->bank_closing_balance) : 'N/A' }}</td><td><small>Derived opening: {{ ($session->summary['bank_opening'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['bank_opening']) : '—' }}</small></td></tr>
-                    <tr><td>Less: All Unresolved ERP Debits</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format($proofTotals['erp_dr']) }}</td><td><small>@if($isAutomatic){{ $erpCounts['manual_action'] ?? 0 }} ERP exceptions across both directions @else {{ $erpCounts['unpresented'] ?? 0 }} unpresented + {{ ($erpCounts['review'] ?? 0) + ($erpCounts['ambiguous'] ?? 0) }} review/ambiguous @endif</small></td></tr>
-                    <tr><td>Add: All Unresolved ERP Credits</td><td class="amount no-wrap">+₹{{ \App\Support\Money::format($proofTotals['erp_cr']) }}</td><td><small>Deposits / transfers in transit</small></td></tr>
-                    <tr><td>Add: Unresolved Operational Bank Debits (SISO excluded)</td><td class="amount no-wrap">+₹{{ \App\Support\Money::format($sisoSummary['ops_unresolved_dr']) }}</td><td><small>Charges, GST ITC, Statutory Taxes, Operational Payouts</small></td></tr>
-                    <tr><td>Less: Unresolved Operational Bank Credits (SISO excluded)</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format($sisoSummary['ops_unresolved_cr']) }}</td><td><small>Customer Collections, Returns / Bounces CR</small></td></tr>
-                    <tr><td>Sweep-In / Sweep-Out Facility (SISO Non-ERP Memo: Out − In)</td><td class="amount no-wrap">DR ₹{{ \App\Support\Money::format($sisoSummary['dr']) }} / CR -₹{{ \App\Support\Money::format($sisoSummary['cr']) }}</td><td><small>{{ $sisoSummary['count'] }} REVERSAL OF SI &amp; TRANSFER FROM row(s) separated from actual reconciliation (Net CR−DR: ₹{{ \App\Support\Money::format($sisoSummary['net']) }})</small></td></tr>
-                    <tr><td><strong>Reconciled Book Balance (Derived from Bank)</strong></td><td class="amount no-wrap"><strong>{{ ($session->summary['reconciled_from_bank'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['reconciled_from_bank']) : '—' }}</strong></td><td><small>Compared against ERP Closing below</small></td></tr>
-                    <tr><td>ERP Balance Calculated at Selected Cutoff ({{ $session->cashBook->original_filename }})</td><td class="amount no-wrap">{{ $session->erp_closing_balance !== null ? '₹'.\App\Support\Money::format($session->erp_closing_balance) : 'Not printed in ERP file' }}</td><td><small>Raw Proof Diff: {{ $session->proof_difference !== null ? '₹'.\App\Support\Money::format($session->proof_difference) : '—' }} · Matching Variances: ₹{{ \App\Support\Money::format($session->variance_amount) }}</small></td></tr>
-                    @if(!empty($session->summary['adjusted_proof_difference']) || ($session->summary['statement_breaks_total'] ?? '0.00') !== '0.00')
-                    @php
-                        $sourceGapPaise = \App\Services\BankStatementParser::paise(\App\Support\Money::parse((string) ($session->summary['opening_difference'] ?? '0')) ?? '0.00')
-                            + \App\Services\BankStatementParser::paise(\App\Support\Money::parse((string) ($session->summary['statement_breaks_total'] ?? '0')) ?? '0.00');
-                    @endphp
-                    <tr><td>Source Opening &amp; Statement Integrity Breaks (Excluded from Matching Diff)</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format(\App\Services\BankStatementParser::decimal($sourceGapPaise)) }}</td><td><small>Prior-period opening gap (₹{{ \App\Support\Money::format($session->summary['opening_difference'] ?? '0.00') }}) + {{ count($session->summary['balance_breaks'] ?? []) }} statement running-balance break(s) (₹{{ \App\Support\Money::format($session->summary['statement_breaks_total'] ?? '0.00') }})</small></td></tr>
-                    <tr><td><strong>Adjusted Allocation Proof Difference</strong></td><td class="amount no-wrap"><strong>{{ isset($session->summary['adjusted_proof_difference']) ? '₹'.\App\Support\Money::format($session->summary['adjusted_proof_difference']) : 'Unavailable' }}</strong></td><td><small>Raw proof − opening difference − statement breaks. Zero verifies allocation arithmetic; unresolved transactions and source errors still require resolution.</small></td></tr>
-                    @endif
-                </tbody>
-            </table>
-        </div>
-        @if(!empty($session->summary['unbooked_buckets']))
-        @php
-            $opsBuckets = collect($session->summary['unbooked_buckets'])->except(['EOD Sweep (REVERSAL OF SI)', 'Zonal Pool Credits (TRANSFER FROM)']);
-        @endphp
-        @if($opsBuckets->isNotEmpty())
-        <details><summary>Operational Unbooked Bank Statement Breakdown (Excludes SISO Sweeps)</summary>
-            <div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Bank Nature / GL Category</th><th>Rows</th><th>Unbooked Debits</th><th>Unbooked Credits</th></tr></thead><tbody>
-                @foreach($opsBuckets as $label => $bucket)
-                <tr><td>{{ $label }}</td><td>{{ $bucket['count'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bucket['dr']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bucket['cr']) }}</td></tr>
-                @endforeach
-            </tbody></table></div>
+            </div>
         </details>
-        @endif
-        @endif
-    </section>
+    @endif
+
+    <nav class="statement-tabs" aria-label="Reconciliation workflows">
+        <a class="active" href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a>
+        <a href="{{ route('reconciliation.index') }}">Bank Account Master &amp; H2H</a>
+        <a href="{{ route('statements.show', $session->statement) }}">Statement detail &amp; GL</a>
+        <a href="{{ route('brs.banks') }}">Bank Dashboard</a>
+    </nav>
+
+    @php
+        $cov = $execSummary['coverage'];
+        $verdict = $execSummary['verdict'];
+        $topRules = array_slice($execSummary['rule_breakdown'], 0, 5);
+        $extraRules = array_slice($execSummary['rule_breakdown'], 5);
+        $openSummaryPanel = $tab !== 'manual_match';
+        $simpleStatus = $session->status === 'TALLIED'
+            ? 'All Matched'
+            : ($verdict['adjusted_balanced'] ? 'Balanced — Pending' : 'Needs Check');
+    @endphp
+    <div class="kpi-grid statement-kpis reconciliation-summary brs-detail-kpis">
+        <div class="metric"><span>Result</span><strong>{{ $simpleStatus }}</strong><small>Math diff: {{ $execSummary['balance_bridge']['adjusted_proof_diff'] !== null ? '₹'.\App\Support\Money::format($execSummary['balance_bridge']['adjusted_proof_diff']) : '—' }} · {{ $bounceCount }} bounced · {{ $closeStatus }}</small></div>
+        <div class="metric"><span>{{ $isAutomatic ? ($manualMatchedCount > 0 ? 'Matched Payments' : 'Auto-Matched') : 'Matched (ERP ↔ Bank)' }}</span><strong>{{ number_format($session->matched_count) }}</strong><small>₹{{ \App\Support\Money::format($session->matched_amount) }} @if($isAutomatic) · {{ number_format(100*$session->matched_count/max(1,(int)($session->summary['erp_row_count'] ?? 0)),2) }}%@if($manualMatchedCount > 0) ({{ number_format($session->matched_count - $manualMatchedCount) }} auto + {{ number_format($manualMatchedCount) }} manual)@endif @endif</small></div>
+        <div class="metric"><span>Pending in Bank (ERP Only)</span><strong>₹{{ \App\Support\Money::format($session->unpresented_erp_dr_amount) }}</strong><small>Received in transit: ₹{{ \App\Support\Money::format($session->uncredited_erp_cr_amount) }}</small></div>
+        <div class="metric"><span>Missing in ERP (Bank Only)</span><strong>₹{{ \App\Support\Money::format($isAutomatic ? $proofTotals['bank_dr'] : $sisoSummary['ops_unbooked_dr']) }}</strong><small>Received: ₹{{ \App\Support\Money::format($isAutomatic ? $proofTotals['bank_cr'] : $sisoSummary['ops_unbooked_cr']) }} · Auto-sweeps excluded</small></div>
+    </div>
+    <div class="brs-siso-strip">
+        <span><strong>Sweep In / Out (SISO):</strong> {{ number_format($sisoSummary['count']) }} txn(s) excluded from operational totals · In: ₹{{ \App\Support\Money::format($sisoSummary['cr']) }} · Out: ₹{{ \App\Support\Money::format($sisoSummary['dr']) }}</span>
+        <a class="text-link" style="margin-top:0" href="{{ route('brs.show', [$session, 'tab'=>'sweeps']) }}">View SISO rows →</a>
+    </div>
+
+    <details class="report-panel brs-exec-panel" @if($openSummaryPanel) open @endif>
+        <summary>
+            <span class="brs-accordion-head">Reconciliation Summary Report</span>
+            <span class="brs-accordion-meta">
+                <strong>{{ number_format($cov['erp_match_pct'], 2) }}%</strong> ERP reconciled ({{ number_format($cov['erp_matched_count']) }}/{{ number_format($cov['erp_total_count']) }})
+                · Auto: {{ number_format($cov['erp_matched_auto_count']) }} · Manual: {{ number_format($cov['erp_matched_manual_count']) }}
+                · Open: {{ number_format($cov['erp_open_count']) }} ERP / {{ number_format($cov['bank_open_count']) }} Bank
+            </span>
+        </summary>
+        <div class="brs-verdict brs-verdict-{{ $verdict['tone'] }}">
+            <div>
+                <strong>{{ $verdict['headline'] }}</strong>
+                <p>{{ $verdict['detail'] }}</p>
+            </div>
+            @can('reconciliation.export')
+                <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'summary']) }}">
+                    <svg class="brs-btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7V3h10v4M5 14H3V8h14v6h-2M5 11h10v6H5v-6z"/></svg>
+                    <span>Open Printable Report</span>
+                </a>
+            @endcan
+        </div>
+        <div class="brs-progress-wrap">
+            <div class="brs-progress-meta">
+                <span><strong>ERP Reconciliation Coverage:</strong> {{ number_format($cov['erp_matched_count']) }} of {{ number_format($cov['erp_total_count']) }} entries (<strong>{{ number_format($cov['erp_match_pct'], 2) }}%</strong> by count · <strong>{{ number_format($cov['erp_value_pct'], 2) }}%</strong> by value)</span>
+                <span>Auto: {{ number_format($cov['erp_matched_auto_count']) }} ({{ number_format($cov['erp_auto_pct'], 2) }}%) · Manual: {{ number_format($cov['erp_matched_manual_count']) }} ({{ number_format($cov['erp_manual_pct'], 2) }}%)</span>
+            </div>
+            <div class="brs-progress-track" role="img" aria-label="ERP match progress {{ $cov['erp_match_pct'] }} percent">
+                <span class="brs-progress-auto" style="width: {{ min(100, $cov['erp_auto_pct']) }}%"></span>
+                <span class="brs-progress-manual" style="width: {{ min(max(0, 100 - $cov['erp_auto_pct']), $cov['erp_manual_pct']) }}%"></span>
+            </div>
+        </div>
+        <div class="brs-summary-grid">
+            <div class="brs-summary-box">
+                <h3>
+                    <span>How Entries Matched</span>
+                    <a class="text-link" style="margin:0;font-size:11px" href="{{ route('brs.show', [$session, 'tab' => 'matched']) }}">View →</a>
+                </h3>
+                @if(!empty($topRules))
+                <ul class="brs-summary-list">
+                    @foreach($topRules as $rb)
+                    <li>
+                        <span><strong>{{ $rb['label'] }}</strong><small>{{ number_format($rb['share_pct'], 1) }}% of matches · {{ $rb['source'] === 'manual' ? 'Manual' : 'Auto' }}</small></span>
+                        <span class="no-wrap" style="text-align:right"><strong>{{ number_format($rb['count']) }}</strong><small>₹{{ \App\Support\Money::format($rb['amount']) }}</small></span>
+                    </li>
+                    @endforeach
+                </ul>
+                @if(!empty($extraRules))
+                <details style="margin-top:8px">
+                    <summary style="font-size:11.5px;padding-top:4px">Show {{ count($extraRules) }} more rule(s)</summary>
+                    <ul class="brs-summary-list" style="margin-top:6px">
+                        @foreach($extraRules as $rb)
+                        <li>
+                            <span>{{ $rb['label'] }}<small>{{ $rb['source'] === 'manual' ? 'Manual' : 'Auto' }}</small></span>
+                            <span class="no-wrap" style="text-align:right"><strong>{{ number_format($rb['count']) }}</strong><small>₹{{ \App\Support\Money::format($rb['amount']) }}</small></span>
+                        </li>
+                        @endforeach
+                    </ul>
+                </details>
+                @endif
+                @else
+                <p class="muted" style="margin:0">No matched entries in this session yet.</p>
+                @endif
+            </div>
+
+            <div class="brs-summary-box">
+                <h3>
+                    <span>Why ERP Items Are Open ({{ number_format($cov['erp_open_count']) }})</span>
+                    <a class="text-link" style="margin:0;font-size:11px" href="{{ route('brs.show', [$session, 'tab' => 'exceptions']) }}">Review →</a>
+                </h3>
+                @if(!empty($execSummary['exception_breakdown']))
+                <ul class="brs-summary-list">
+                    @foreach($execSummary['exception_breakdown'] as $eb)
+                    <li>
+                        <span>
+                            <strong>{{ $eb['label'] }}</strong>
+                            <small>@if($eb['dr_count'] > 0){{ $eb['dr_count'] }} DR (₹{{ \App\Support\Money::format($eb['dr_amount']) }})@endif @if($eb['dr_count'] > 0 && $eb['cr_count'] > 0) · @endif @if($eb['cr_count'] > 0){{ $eb['cr_count'] }} CR (₹{{ \App\Support\Money::format($eb['cr_amount']) }})@endif</small>
+                        </span>
+                        <span class="no-wrap" style="text-align:right"><strong>{{ number_format($eb['total_count']) }}</strong><small>₹{{ \App\Support\Money::format($eb['total_amount']) }}</small></span>
+                    </li>
+                    @endforeach
+                </ul>
+                @else
+                <p class="muted" style="margin:0">All in-period ERP entries are reconciled.</p>
+                @endif
+            </div>
+
+            <div class="brs-summary-box">
+                <h3>
+                    <span>Open Bank Ops ({{ number_format($cov['bank_open_count']) }})</span>
+                    <a class="text-link" style="margin:0;font-size:11px" href="{{ route('brs.show', [$session, 'tab' => 'exceptions']) }}">Inspect →</a>
+                </h3>
+                @if(!empty($execSummary['bank_open_breakdown']))
+                <ul class="brs-summary-list">
+                    @foreach($execSummary['bank_open_breakdown'] as $bb)
+                    <li>
+                        <span><strong>{{ $bb['label'] }}</strong><small>{{ $bb['count'] }} row(s) @if($bb['dr_paise'] > 0 && $bb['cr_paise'] > 0)· DR + CR @elseif($bb['dr_paise'] > 0)· DR @else · CR @endif</small></span>
+                        <span class="no-wrap" style="text-align:right"><strong>₹{{ \App\Support\Money::format($bb['total_amount']) }}</strong></span>
+                    </li>
+                    @endforeach
+                </ul>
+                @else
+                <p class="muted" style="margin:0">All operational bank statement lines are reconciled.</p>
+                @endif
+                @if(!empty($execSummary['next_actions']))
+                <ul class="brs-action-list">
+                    @foreach(array_slice($execSummary['next_actions'], 0, 3) as $act)
+                    <li>{{ $act['label'] }} @if($act['tab'])<a href="{{ route('brs.show', [$session, 'tab' => $act['tab']]) }}">Open →</a>@endif</li>
+                    @endforeach
+                </ul>
+                @endif
+            </div>
+        </div>
+    </details>
 
     <section class="report-panel">
         <div class="panel-heading brs-explorer-head">
@@ -176,7 +261,10 @@
             @can('reconciliation.export')
             <div class="brs-section-actions">
                 <a class="button secondary" href="{{ route('brs.export', ['session'=>$session,'tab'=>$tab] + request()->except(['erp_page','stmt_page','page','session','tab'])) }}">Download Section CSV ↓</a>
-                <a class="button primary" target="_blank" rel="noopener" href="{{ route('brs.print', ['session'=>$session,'tab'=>$tab] + request()->except(['erp_page','stmt_page','page','session','tab'])) }}">Print Section Report 🖨</a>
+                <a class="button primary" target="_blank" rel="noopener" href="{{ route('brs.print', ['session'=>$session,'tab'=>$tab] + request()->except(['erp_page','stmt_page','page','session','tab'])) }}">
+                    <svg class="brs-btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7V3h10v4M5 14H3V8h14v6h-2M5 11h10v6H5v-6z"/></svg>
+                    <span>Print Section Report</span>
+                </a>
             </div>
             @endcan
         </div>
@@ -186,8 +274,8 @@
         @endphp
         <nav class="statement-tabs" aria-label="Discrepancy buckets">
             @if($isAutomatic)
-            <a class="@if($tab==='matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'matched']) }}">Auto-Reconciled ({{ ($erpCounts['matched'] ?? 0) + ($erpCounts['batch_matched'] ?? 0) - $manualMatchedCount }} ERP)</a>
-            <a class="@if($tab==='exceptions') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'exceptions']) }}">Non-Reconciled — Manual Action Required ({{ $openErpCount }} ERP · {{ $openBankCount }} Bank)</a>
+            <a class="@if($tab==='matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'matched']) }}">Auto-Reconciled ({{ ($erpCounts['matched'] ?? 0) + ($erpCounts['batch_matched'] ?? 0) - $manualMatchedCount }})</a>
+            <a class="@if($tab==='exceptions') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'exceptions']) }}">Non-Reconciled ({{ $openErpCount }} ERP · {{ $openBankCount }} Bank)</a>
             <a class="@if($tab==='manual_match') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}">Side-by-Side Manual Match ({{ $openErpCount }} ↔ {{ $openBankCount }})</a>
             <a class="@if($tab==='manual_matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_matched']) }}">Manually Reconciled ({{ $manualMatchedCount }} ERP{{ $manualMatchedBankCount > 0 ? ' · '.$manualMatchedBankCount.' Bank' : '' }})</a>
             @else
@@ -208,26 +296,75 @@
             @if($tab === 'exceptions')
             <details><summary>Why ERP entries require manual action</summary>
                 <ul>@foreach($session->summary['automatic_rules']['erp_exception_reasons'] ?? [] as $reason=>$count)
-                    <li><strong>{{ $count }}</strong> — {{ \App\Services\IciciReconciliationRules::reasonLabel($reason) }}</li>
+                    <li><strong>{{ $count }}</strong> — {{ \App\Services\BrsSessionSummaryService::exceptionMeta($reason)['label'] }}</li>
                 @endforeach</ul>
             </details>
             @endif
         @endif
 
         @if($tab === 'manual_match')
+            @if(!empty($approvalSourceStale))
+            <div class="notice" id="brs-mm-stale-notice" role="alert" style="margin:0 0 12px;border-left:4px solid #d97706;background:#fffbeb;color:#78350f;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+                <div>
+                    <strong>Action required before saving matches:</strong> Sources, account mapping, H2H history, or reconciliation code changed after Run #{{ $session->id }}, so manual saves are locked on this snapshot to protect audit integrity.
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                    @if($newerSession)
+                        <a class="button primary" href="{{ route('brs.show', [$newerSession, 'tab' => 'manual_match']) }}">Open newer Run #{{ $newerSession->id }} →</a>
+                    @endif
+                    @can('reconciliation.run')
+                        <form method="POST" action="{{ route('brs.run') }}" style="margin:0">@csrf
+                            <input type="hidden" name="erp_cash_book_id" value="{{ $session->erp_cash_book_id }}">
+                            <input type="hidden" name="bank_statement_id" value="{{ $session->bank_statement_id }}">
+                            <input type="hidden" name="date_tolerance" value="{{ $session->date_tolerance }}">
+                            <input type="hidden" name="period_from" value="{{ $session->summary['period_from'] ?? '' }}">
+                            <input type="hidden" name="period_to" value="{{ $session->summary['period_to'] ?? '' }}">
+                            <button type="submit" class="button {{ $newerSession ? 'secondary' : 'primary' }}">Refresh / Re-run BRS</button>
+                        </form>
+                    @endcan
+                </div>
+            </div>
+            @endif
+            @php
+                $mmInlineErrors = array_values(array_unique(array_merge(
+                    $errors->get('manual_match'),
+                    $errors->get('selected_pairs'),
+                    $errors->get('manual_note'),
+                    $errors->get('erp_entry_ids'),
+                    $errors->get('bank_line_ids')
+                )));
+            @endphp
+            @if(!empty($mmInlineErrors))
+            <div class="notice" id="brs-mm-inline-error" role="alert" style="margin:0 0 12px;border-left:4px solid #dc2626;background:#fef2f2;color:#7f1d1d">
+                <strong>Could not save match:</strong>
+                @if(count($mmInlineErrors) === 1)
+                    {{ $mmInlineErrors[0] }}
+                @else
+                    <ul style="margin:6px 0 0;padding-left:18px">@foreach($mmInlineErrors as $err)<li>{{ $err }}</li>@endforeach</ul>
+                @endif
+            </div>
+            @endif
             @if(!empty($batchSuggestions))
             <details class="report-panel" open id="brs-suggested-pairs-card">
                 <summary style="cursor:pointer;font-weight:700">Suggested Exact Counterparts ({{ number_format(count($batchSuggestions)) }} Non-Overlapping Ready Pairs)</summary>
                 <p class="muted" style="margin:6px 0 10px">System-identified unique 1:1 or 1:N signed-paise counterparts that omit counterparty narration on the bank side (e.g. Clearing-GL RTGS/NEFT). Verify advice and confirm selected items atomically, or click <strong>Load Pair</strong> to inspect side-by-side.</p>
                 @can('reconciliation.approve')
                 <form id="brs-suggested-batch-form" method="POST" action="{{ route('brs.manual-match-batch', $session) }}">@csrf
+                    <input type="hidden" name="manual_form" value="batch">
                     <input type="hidden" name="erp_q" value="{{ $erpQ }}">
                     <input type="hidden" name="bank_q" value="{{ $bankQ }}">
                     <input type="hidden" name="dir" value="{{ $dir }}">
-                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
+                    @foreach($mmFilters ?? [] as $fk => $fv)<input type="hidden" name="{{ $fk }}" value="{{ $fv }}">@endforeach
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
                         <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="brs-sug-select-all"> Select all ({{ count($batchSuggestions) }})</label>
-                        <input type="text" name="manual_note" maxlength="2000" required value="{{ old('manual_note', 'Verified Clearing-GL / settlement advice matches') }}" placeholder="Audit reason for batch confirmation" style="flex:1 1 260px">
+                        <input type="text" id="brs-sug-note" name="manual_note" maxlength="2000" required value="{{ old('manual_form') === 'batch' ? old('manual_note') : '' }}" placeholder="Enter audit reason for confirming selected pairs..." style="flex:1 1 260px">
                         <button type="submit" class="button primary">Confirm Selected Suggested Matches</button>
+                    </div>
+                    <div class="brs-reason-chips" style="margin-bottom:10px">
+                        <span>Quick reason:</span>
+                        <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified Clearing-GL / settlement advice matches">Clearing-GL advice</button>
+                        <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified UTR and amount on bank portal">Verified UTR / portal</button>
+                        <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified exact RTGS/NEFT tranche split">Exact tranche split</button>
                     </div>
                 </form>
                 @endcan
@@ -262,11 +399,14 @@
                 </div>
             </details>
             @endif
+            <div id="brs-mm-workbench" class="brs-mm-workbench">
             @can('reconciliation.approve')
             <form id="brs-manual-match-form" class="brs-match-bar" method="POST" action="{{ route('brs.manual-match', $session) }}">@csrf
+                <input type="hidden" name="manual_form" value="single">
                 <input type="hidden" name="erp_q" value="{{ $erpQ }}">
                 <input type="hidden" name="bank_q" value="{{ $bankQ }}">
                 <input type="hidden" name="dir" value="{{ $dir }}">
+                @foreach($mmFilters ?? [] as $fk => $fv)<input type="hidden" name="{{ $fk }}" value="{{ $fv }}">@endforeach
                 <div id="brs-manual-hidden-inputs"></div>
                 <div class="brs-match-metrics">
                     <div><strong>ERP Selected:</strong> <span id="brs-mm-erp-count">0</span> (<span id="brs-mm-erp-amt">₹0.00</span>)</div>
@@ -278,33 +418,72 @@
                     </label>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 360px;justify-content:flex-end">
-                    <input type="text" name="manual_note" id="brs-mm-note" value="{{ old('manual_note') }}" maxlength="2000" placeholder="Audit reason (e.g. Verified employee spelling / ₹0.01 LC commission rounding)" style="flex:1 1 220px">
-                    <button type="submit" id="brs-mm-submit" class="button primary">Link & Match Selected</button>
+                    <input type="text" name="manual_note" id="brs-mm-note" value="{{ old('manual_form') === 'single' ? old('manual_note') : '' }}" maxlength="2000" placeholder="Audit reason (or pick a quick chip below)" style="flex:1 1 220px">
+                    <button type="submit" id="brs-mm-submit" class="button primary">Link &amp; Match Selected</button>
                     <button type="button" id="brs-mm-clear" class="button secondary">Clear</button>
+                    <button type="button" id="brs-mm-expand-btn" class="button secondary brs-mm-expand-btn" aria-pressed="false" title="Expand side-by-side workspace to full screen (Esc to exit)">
+                        <svg class="brs-btn-icon brs-icon-expand" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5"/></svg>
+                        <svg class="brs-btn-icon brs-icon-collapse" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 3v5H3M17 8h-5V3M12 17v-5h5M3 12h5v5"/></svg>
+                        <span class="brs-expand-label">Expand</span>
+                    </button>
                 </div>
+                <div class="brs-reason-chips">
+                    <span>Quick reason:</span>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="Verified UTR / bank advice">Verified UTR / advice</button>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="Salary + TA clubbed payment">Salary + TA clubbed</button>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="GST / statutory tax challan verified">GST / tax challan</button>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="Bank charges + GST verified">Bank charges + GST</button>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="Party name / spelling variant verified">Name / spelling variant</button>
+                    <button type="button" class="brs-reason-chip" data-fill-target="brs-mm-note" data-reason="Authorized rounding / commission difference">Rounding / commission</button>
+                </div>
+                <div id="brs-mm-sel-preview" class="brs-sel-preview" style="display:none"></div>
                 <div id="brs-mm-client-error" class="notice" style="display:none;width:100%;margin:4px 0 0;padding:8px 12px" role="alert"></div>
             </form>
             @else
-            <p class="notice">View-only mode: Reconciliation Approval permission is required to save manual matches.</p>
+            <div class="brs-mm-view-bar">
+                <p class="notice" style="margin:0;padding:8px 12px;flex:1">View-only mode: Reconciliation Approval permission is required to save manual matches.</p>
+                <button type="button" id="brs-mm-expand-btn" class="button secondary brs-mm-expand-btn" aria-pressed="false" title="Expand side-by-side workspace to full screen (Esc to exit)">
+                    <svg class="brs-btn-icon brs-icon-expand" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5"/></svg>
+                    <svg class="brs-btn-icon brs-icon-collapse" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 3v5H3M17 8h-5V3M12 17v-5h5M3 12h5v5"/></svg>
+                    <span class="brs-expand-label">Expand</span>
+                </button>
+            </div>
             @endcan
 
+            @php
+                $mmf = $mmFilters ?? ['erp_from'=>'','erp_to'=>'','erp_min'=>'','erp_max'=>'','bank_from'=>'','bank_to'=>'','bank_min'=>'','bank_max'=>''];
+                $hasErpRange = $mmf['erp_from'] !== '' || $mmf['erp_to'] !== '' || $mmf['erp_min'] !== '' || $mmf['erp_max'] !== '';
+                $hasBankRange = $mmf['bank_from'] !== '' || $mmf['bank_to'] !== '' || $mmf['bank_min'] !== '' || $mmf['bank_max'] !== '';
+                $keepBankParams = array_filter(['bank_q' => $bankQ, 'bank_from' => $mmf['bank_from'], 'bank_to' => $mmf['bank_to'], 'bank_min' => $mmf['bank_min'], 'bank_max' => $mmf['bank_max']], fn ($v) => $v !== '');
+                $keepErpParams = array_filter(['erp_q' => $erpQ, 'dir' => $dir !== 'ALL' ? $dir : '', 'erp_from' => $mmf['erp_from'], 'erp_to' => $mmf['erp_to'], 'erp_min' => $mmf['erp_min'], 'erp_max' => $mmf['erp_max']], fn ($v) => $v !== '');
+            @endphp
             <div class="brs-split-grid">
                 <div class="brs-pane">
                     <h3>ERP Cash Book — Open ({{ number_format($erpRows->total()) }})</h3>
-                    <form class="brs-pane-filters" method="GET" action="{{ route('brs.show', $session) }}">
+                    <form id="brs-mm-erp-filter-form" method="GET" action="{{ route('brs.show', $session) }}" style="margin-top:0;gap:8px">
                         <input type="hidden" name="tab" value="manual_match">
-                        <input type="hidden" name="bank_q" value="{{ $bankQ }}">
-                        <input type="hidden" name="stmt_page" value="{{ request('stmt_page') }}">
-                        <select name="dir" style="min-width:85px">
-                            <option value="ALL" @selected($dir==='ALL')>All Dir</option>
-                            <option value="DR" @selected($dir==='DR')>DR Only</option>
-                            <option value="CR" @selected($dir==='CR')>CR Only</option>
-                        </select>
-                        <input name="erp_q" value="{{ $erpQ }}" placeholder="Search ERP vendor, invoice, ref or amount..." maxlength="100">
-                        <button class="button primary">Find ERP</button>
-                        @if($erpQ !== '' || $dir !== 'ALL')
-                            <a class="text-link" href="{{ route('brs.show', [$session, 'tab'=>'manual_match', 'bank_q'=>$bankQ]) }}">Reset</a>
-                        @endif
+                        @foreach($keepBankParams as $pk => $pv)<input type="hidden" name="{{ $pk }}" value="{{ $pv }}">@endforeach
+                        <div class="brs-pane-filters" style="display:flex;margin-bottom:0">
+                            <select name="dir" style="min-width:85px">
+                                <option value="ALL" @selected($dir==='ALL')>All Dir</option>
+                                <option value="DR" @selected($dir==='DR')>DR Only</option>
+                                <option value="CR" @selected($dir==='CR')>CR Only</option>
+                            </select>
+                            <input id="brs-mm-erp-q-input" name="erp_q" value="{{ $erpQ }}" placeholder="Search vendor, invoice, ref or ₹..." maxlength="100">
+                            <button class="button primary">Find ERP</button>
+                            @if($erpQ !== '' || $dir !== 'ALL' || $hasErpRange)
+                                <a class="text-link" href="{{ route('brs.show', array_merge([$session, 'tab'=>'manual_match'], $keepBankParams)) }}">Reset</a>
+                            @endif
+                        </div>
+                        <details class="brs-pane-range" @if($hasErpRange) open @endif>
+                            <summary>Date &amp; amount range @if($hasErpRange)(active)@endif</summary>
+                            <div class="brs-pane-range-grid">
+                                <label>From<input type="date" name="erp_from" value="{{ $mmf['erp_from'] }}"></label>
+                                <label>To<input type="date" name="erp_to" value="{{ $mmf['erp_to'] }}"></label>
+                                <label>Min ₹<input type="number" step="0.01" min="0" name="erp_min" value="{{ $mmf['erp_min'] }}" placeholder="0.00"></label>
+                                <label>Max ₹<input type="number" step="0.01" min="0" name="erp_max" value="{{ $mmf['erp_max'] }}" placeholder="Any"></label>
+                            </div>
+                        </details>
                     </form>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-erp-table">
@@ -323,7 +502,9 @@
                                             @php $rowSug = $erpSuggestions[$erp->id]; @endphp
                                             <div style="margin-top:4px">
                                                 <small><strong>Suggested:</strong> Bank {{ collect($rowSug['bank_lines'])->map(fn($b)=>'#'.$b['source_row'])->implode(', ') }} (₹{{ \App\Support\Money::format($rowSug['erp_amount']) }})</small>
+                                                @can('reconciliation.approve')
                                                 <button type="button" class="brs-quick-find brs-load-pair-btn" data-pair='@json($rowSug)'>Load Pair →</button>
+                                                @endcan
                                             </div>
                                         @endif
                                     </td>
@@ -344,16 +525,25 @@
 
                 <div class="brs-pane">
                     <h3>Bank Statement — Open ({{ number_format($stmtRows->total()) }})</h3>
-                    <form id="brs-mm-bank-filter-form" class="brs-pane-filters" method="GET" action="{{ route('brs.show', $session) }}">
+                    <form id="brs-mm-bank-filter-form" method="GET" action="{{ route('brs.show', $session) }}" style="margin-top:0;gap:8px">
                         <input type="hidden" name="tab" value="manual_match">
-                        <input type="hidden" name="erp_q" value="{{ $erpQ }}">
-                        <input type="hidden" name="dir" value="{{ $dir }}">
-                        <input type="hidden" name="erp_page" value="{{ request('erp_page') }}">
-                        <input id="brs-mm-bank-q-input" name="bank_q" value="{{ $bankQ }}" placeholder="Search narration, UTR or amount..." maxlength="100">
-                        <button class="button primary">Find Bank</button>
-                        @if($bankQ !== '')
-                            <a class="text-link" href="{{ route('brs.show', [$session, 'tab'=>'manual_match', 'erp_q'=>$erpQ, 'dir'=>$dir]) }}">Reset</a>
-                        @endif
+                        @foreach($keepErpParams as $pk => $pv)<input type="hidden" name="{{ $pk }}" value="{{ $pv }}">@endforeach
+                        <div class="brs-pane-filters" style="display:flex;margin-bottom:0">
+                            <input id="brs-mm-bank-q-input" name="bank_q" value="{{ $bankQ }}" placeholder="Search narration, UTR or ₹..." maxlength="100">
+                            <button class="button primary">Find Bank</button>
+                            @if($bankQ !== '' || $hasBankRange)
+                                <a class="text-link" href="{{ route('brs.show', array_merge([$session, 'tab'=>'manual_match'], $keepErpParams)) }}">Reset</a>
+                            @endif
+                        </div>
+                        <details class="brs-pane-range" @if($hasBankRange) open @endif>
+                            <summary>Date &amp; amount range @if($hasBankRange)(active)@endif</summary>
+                            <div class="brs-pane-range-grid">
+                                <label>From<input type="date" name="bank_from" value="{{ $mmf['bank_from'] }}"></label>
+                                <label>To<input type="date" name="bank_to" value="{{ $mmf['bank_to'] }}"></label>
+                                <label>Min ₹<input type="number" step="0.01" min="0" name="bank_min" value="{{ $mmf['bank_min'] }}" placeholder="0.00"></label>
+                                <label>Max ₹<input type="number" step="0.01" min="0" name="bank_max" value="{{ $mmf['bank_max'] }}" placeholder="Any"></label>
+                            </div>
+                        </details>
                     </form>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-bank-table">
@@ -372,7 +562,11 @@
                                         <small>{{ $sl->statement_transaction_id ?: 'No ID' }}</small>
                                         <div>{{ $sl->narration }}</div>
                                     </td>
-                                    <td class="amount no-wrap">₹{{ \App\Support\Money::format($sl->amount) }}<small>{{ $sl->direction }}</small></td>
+                                    <td class="amount no-wrap">
+                                        ₹{{ \App\Support\Money::format($sl->amount) }}
+                                        <small>{{ $sl->direction }}</small>
+                                        <button type="button" class="brs-quick-find" data-find-erp-amt="{{ number_format((float)$sl->amount, 2, '.', '') }}">← Find ₹ on ERP</button>
+                                    </td>
                                 </tr>
                                 @endif
                             @empty
@@ -383,6 +577,7 @@
                     </div>
                     <div class="pagination-bar">{{ $stmtRows->links() }}</div>
                 </div>
+            </div>
             </div>
 
             <script>
@@ -487,6 +682,21 @@
                             hidden.appendChild(i);
                         });
                     }
+                    const preview = document.getElementById('brs-mm-sel-preview');
+                    if (preview) {
+                        if (erpIds.length > 0 || bankIds.length > 0) {
+                            const eLabels = erpIds.slice(0, 5).map((id) => state.erp[id].label || ('#' + id));
+                            const bLabels = bankIds.slice(0, 5).map((id) => state.bank[id].label || ('#' + id));
+                            if (erpIds.length > 5) eLabels.push('+' + (erpIds.length - 5) + ' more');
+                            if (bankIds.length > 5) bLabels.push('+' + (bankIds.length - 5) + ' more');
+                            preview.textContent = 'Selected — ERP: ' + (eLabels.join(', ') || 'none') + '  ↔  Bank: ' + (bLabels.join(', ') || 'none');
+                            preview.style.display = 'block';
+                        } else {
+                            preview.style.display = 'none';
+                            preview.textContent = '';
+                        }
+                    }
+
                     document.querySelectorAll('input.brs-mm-cb').forEach((cb) => {
                         const side = cb.dataset.side, id = cb.dataset.id;
                         const checked = Boolean(state[side] && state[side][id]);
@@ -495,7 +705,7 @@
                     });
                 };
 
-                @if(session('success'))
+                @if(session('brs_clear_manual_selection'))
                     state = { erp: {}, bank: {} };
                     saveState();
                 @endif
@@ -553,13 +763,34 @@
                     saveState();
                     render();
                 });
-                document.querySelectorAll('.brs-quick-find').forEach((btn) => {
+                document.querySelectorAll('button[data-find-amt]').forEach((btn) => {
                     btn.addEventListener('click', () => {
                         const input = document.getElementById('brs-mm-bank-q-input');
                         const form = document.getElementById('brs-mm-bank-filter-form');
-                        if (input && form) {
+                        if (input && form && btn.dataset.findAmt) {
                             input.value = btn.dataset.findAmt.replace(/\.00$/, '');
                             form.submit();
+                        }
+                    });
+                });
+                document.querySelectorAll('button[data-find-erp-amt]').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const input = document.getElementById('brs-mm-erp-q-input');
+                        const form = document.getElementById('brs-mm-erp-filter-form');
+                        if (input && form && btn.dataset.findErpAmt) {
+                            input.value = btn.dataset.findErpAmt.replace(/\.00$/, '');
+                            form.submit();
+                        }
+                    });
+                });
+                document.querySelectorAll('.brs-reason-chip').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const target = document.getElementById(btn.dataset.fillTarget || 'brs-mm-note');
+                        if (target && btn.dataset.reason) {
+                            target.value = btn.dataset.reason;
+                            hideError();
+                            target.focus();
+                            try { target.setSelectionRange(target.value.length, target.value.length); } catch (e) {}
                         }
                     });
                 });
@@ -584,11 +815,45 @@
                             }
                             saveState();
                             render();
-                            document.getElementById('brs-manual-match-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            if (!workbench?.classList.contains('is-expanded')) {
+                                document.getElementById('brs-manual-match-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }
                         } catch (e) {}
                     });
                 });
+                const workbench = document.getElementById('brs-mm-workbench');
+                const expandBtn = document.getElementById('brs-mm-expand-btn');
+                const expandKey = 'brs_mm_expanded_{{ $session->id }}';
+                const setExpanded = (on) => {
+                    if (!workbench || !expandBtn) return;
+                    workbench.classList.toggle('is-expanded', on);
+                    document.body.style.overflow = on ? 'hidden' : '';
+                    expandBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+                    const lbl = expandBtn.querySelector('.brs-expand-label');
+                    if (lbl) lbl.textContent = on ? 'Exit Full Screen' : 'Expand';
+                    try {
+                        if (on) sessionStorage.setItem(expandKey, '1');
+                        else sessionStorage.removeItem(expandKey);
+                    } catch (e) {}
+                };
+                expandBtn?.addEventListener('click', () => setExpanded(!workbench?.classList.contains('is-expanded')));
+                document.addEventListener('keydown', (e) => {
+                    if (e.key === 'Escape' && workbench?.classList.contains('is-expanded')) {
+                        setExpanded(false);
+                    }
+                });
+                const inlineErr = document.getElementById('brs-mm-inline-error');
+                if (inlineErr) {
+                    setExpanded(false);
+                } else {
+                    try {
+                        if (sessionStorage.getItem(expandKey) === '1') setExpanded(true);
+                    } catch (e) {}
+                }
                 render();
+                if (inlineErr) {
+                    inlineErr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
             })();
             </script>
         @elseif($tab === 'manual_matched')
@@ -608,7 +873,7 @@
                 <span><strong>Bank Reconciled:</strong> {{ number_format($manualStats['bank_count']) }} (₹{{ \App\Support\Money::format($manualStats['bank_amount']) }})</span>
                 <span><strong>Exact Matches:</strong> {{ number_format($manualStats['exact_groups']) }}</span>
                 <span><strong>Authorized Variances:</strong> {{ number_format($manualStats['variance_groups']) }} (₹{{ \App\Support\Money::format($manualStats['variance_total']) }})</span>
-                <span class="muted">Use <strong>Print Section Report 🖨</strong> above to print a signed audit sheet for management.</span>
+                <span class="muted">Use <strong>Print Section Report</strong> above to print a signed audit sheet for management.</span>
             </div>
             @endif
 
@@ -666,7 +931,7 @@
                             </td>
                             <td>
                                 @can('reconciliation.approve')
-                                <form method="POST" action="{{ route('brs.unmatch', $session) }}">@csrf
+                                <form method="POST" action="{{ route('brs.unmatch', $session) }}" onsubmit="return confirm('Unmatch this manual pair and return rows to open exceptions?');">@csrf
                                     <input type="hidden" name="match_group_id" value="{{ $grp['group_id'] }}">
                                     <input type="hidden" name="unmatch_note" value="Unmatched from Manual Register">
                                     <button class="button secondary" type="submit">Unmatch</button>
@@ -694,7 +959,7 @@
                 <label>Direction<select name="dir">@foreach(['ALL'=>'Both directions','DR'=>'Bank debit','CR'=>'Bank credit'] as $key=>$label)<option value="{{ $key }}" @selected(request('dir','ALL')===$key)>{{ $label }}</option>@endforeach</select></label>
                 <label>Minimum amount<input type="number" step="0.01" min="0" name="amount_min" value="{{ request('amount_min') }}"></label>
                 <label>Maximum amount<input type="number" step="0.01" min="0" name="amount_max" value="{{ request('amount_max') }}"></label>
-                <label>Sort by<select name="sort">@foreach(['source_row'=>'Source row','date'=>'Date','amount'=>'Amount','party'=>'Party / narration','rule'=>'Matching rule'] as $key=>$label)<option value="{{ $key }}" @selected(request('sort','source_row')===$key)>{{ $label }}</option>@endforeach</select></label>
+                <label>Sort by<select name="sort">@foreach(['date'=>'Date','source_row'=>'Source row','amount'=>'Amount','party'=>'Party / narration','rule'=>'Matching rule'] as $key=>$label)<option value="{{ $key }}" @selected(request('sort','date')===$key)>{{ $label }}</option>@endforeach</select></label>
                 <label>Order<select name="order"><option value="asc" @selected(request('order','asc')==='asc')>Ascending</option><option value="desc" @selected(request('order')==='desc')>Descending</option></select></label>
             @endif
             @if($tab === 'ready' || $tab === 'variances')
@@ -753,7 +1018,7 @@
         <h3>ERP Cash Book Entries ({{ $erpRows->total() }})</h3>
         <div class="table-scroll" id="brs-approve-review-table">
             <table class="enterprise-table">
-                <thead><tr><th>Date & Row</th><th>Invoice / Ref</th><th>Party / Description</th><th>Bank Side & Amt</th><th>BRS Result & Counter-Line</th><th>Resolution</th></tr></thead>
+                <thead><tr><th>Date &amp; Row</th><th>Invoice / Ref</th><th>Party / Description</th><th class="amount">Bank Side &amp; Amt</th><th>BRS Result &amp; Counter-Line</th><th>Resolution</th></tr></thead>
                 <tbody>
                 @foreach($erpRows as $erp)
                     <tr>
@@ -823,10 +1088,11 @@
         <h3>Bank Statement Entries ({{ $stmtRows->total() }})</h3>
         <div class="table-scroll">
             <table class="enterprise-table">
-                <thead><tr><th>Value Date & Row</th><th>Statement ID & Description</th><th>Dir & Amount</th><th>Discrepancy Status</th><th>Resolution</th></tr></thead>
+                <thead><tr><th>Value Date &amp; Row</th><th>Statement ID &amp; Description</th><th class="amount">Dir &amp; Amount</th><th>Discrepancy Status</th><th>Resolution</th></tr></thead>
                 <tbody>
                 @foreach($stmtRows as $stState)
                     @php $sl = $stState->statementLine; @endphp
+                    @if($sl)
                     <tr>
                         <td><strong>{{ $sl->value_date->format('d M Y') }}</strong><small>Row {{ $sl->source_row }}</small></td>
                         <td><small>{{ $sl->statement_transaction_id ?: 'No ID' }}</small><div>{{ $sl->narration }}</div></td>
@@ -834,7 +1100,7 @@
                         <td>
                             <span class="status-badge">{{ $stmtStatuses[$stState->brs_status] ?? $stState->brs_status }}</span>
                             <small>{{ $stState->discrepancy_note }}</small>
-                            @if($stState->variance_amount != 0)<small><strong>Variance: ₹{{ \App\Support\Money::format($stState->variance_amount) }}</strong></small>@endif
+                            @if((string) $stState->variance_amount !== '0.00' && (string) $stState->variance_amount !== '0')<small><strong>Variance: ₹{{ \App\Support\Money::format($stState->variance_amount) }}</strong></small>@endif
                             @if($stState->erpEntry)<small>ERP Row {{ $stState->erpEntry->source_row }} ({{ $stState->erpEntry->reference ?: $stState->erpEntry->invoice_num }})</small>@endif
                         </td>
                         <td>
@@ -856,6 +1122,7 @@
                             @endcan
                         </td>
                     </tr>
+                    @endif
                 @endforeach
                 </tbody>
             </table>
@@ -868,5 +1135,295 @@
         @endif
         @endif
     </section>
+
+    <details class="report-panel brs-accordion" id="brs-source-validation">
+        <summary>
+            <span class="brs-accordion-head">
+                Period &amp; source validation
+                @if($sourceIssues['has_issues'])
+                    <span class="brs-issue-chip{{ $hasCriticalIssue ? ' is-critical' : '' }}">{{ $sourceIssues['count'] }} flagged</span>
+                @endif
+            </span>
+            <span class="brs-accordion-meta">{{ $session->summary['period_from'] ?? 'Legacy' }} – {{ $session->summary['period_to'] ?? '—' }} · {{ $session->summary['erp_row_count'] ?? 0 }} ERP / {{ $session->summary['stmt_row_count'] ?? 0 }} bank · Opening diff: {{ ($session->summary['opening_difference'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['opening_difference']) : 'Unavailable' }} · {{ count($breaksList) }} break(s)</span>
+        </summary>
+        <div class="brs-accordion-body">
+            <div class="brs-validation-grid">
+                <div class="brs-validation-stat">
+                    <span>Selected Period</span>
+                    <strong>{{ $session->summary['period_from'] ?? 'Legacy' }} → {{ $session->summary['period_to'] ?? '—' }}</strong>
+                    <small>Outside: {{ $session->summary['erp_outside_period'] ?? 0 }} ERP · {{ $session->summary['bank_outside_period'] ?? 0 }} bank</small>
+                </div>
+                <div class="brs-validation-stat">
+                    <span>In-Period Rows</span>
+                    <strong>{{ number_format($session->summary['erp_row_count'] ?? 0) }} ERP · {{ number_format($session->summary['stmt_row_count'] ?? 0) }} bank</strong>
+                    <small>@if(($session->summary['bank_order_basis'] ?? 'source_row') !== 'source_row')Ordered by {{ str_replace('_', ' ', $session->summary['bank_order_basis']) }} (source rows kept)@else See All Rows tab for complete source @endif</small>
+                </div>
+                <div class="brs-validation-stat">
+                    <span>Opening Difference</span>
+                    <strong>{{ ($session->summary['opening_difference'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['opening_difference']) : 'Unavailable' }}</strong>
+                    <small>Prior-period items tracked separately</small>
+                </div>
+                <div class="brs-validation-stat">
+                    <span>Running-Balance Breaks</span>
+                    <strong>{{ count($breaksList) }} break(s)</strong>
+                    <small>{{ !empty($breaksList) && isset($session->summary['statement_breaks_total']) ? 'Net ₹'.\App\Support\Money::format($session->summary['statement_breaks_total']) : 'Continuous running balance' }}</small>
+                </div>
+            </div>
+            @if($sourceIssues['has_issues'])
+                <div class="brs-issues-bar{{ $hasCriticalIssue ? ' brs-issues-critical' : '' }}" style="margin-bottom:12px">
+                    <div class="brs-issues-body" style="border-top:0;padding-top:10px">
+                        <ul class="brs-issues-list">
+                            @foreach($sourceIssues['items'] as $issue)
+                                <li>
+                                    <div class="brs-issue-copy">
+                                        <strong>{{ $issue['title'] }}</strong>
+                                        <span>{{ $issue['detail'] }}</span>
+                                    </div>
+                                    @if(!empty($issue['metric']))
+                                        <div class="brs-issue-side">
+                                            <span class="brs-issue-metric">{{ $issue['metric'] }}</span>
+                                        </div>
+                                    @endif
+                                </li>
+                            @endforeach
+                        </ul>
+                    </div>
+                </div>
+            @endif
+            @if(!empty($breaksList))
+                <details open>
+                    <summary>Bank running-balance differences by source row ({{ count($breaksList) }})</summary>
+                    <div class="brs-breaks-scroll">
+                        <table class="enterprise-table">
+                            <thead><tr><th>Source Row</th><th class="amount">Unexplained Difference (INR)</th></tr></thead>
+                            <tbody>
+                                @foreach($breaksList as $gap)
+                                    <tr><td>Row {{ $gap['row'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($gap['difference']) }}</td></tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            @endif
+            @if(!empty($ovStmts))
+                <details style="margin-top:10px">
+                    <summary>Overlapping bank statements ({{ count($ovStmts) }})</summary>
+                    <div class="brs-breaks-scroll">
+                        <table class="enterprise-table">
+                            <thead><tr><th>Statement</th><th>Account</th><th>Period</th></tr></thead>
+                            <tbody>
+                                @foreach($ovStmts as $ovStmt)
+                                    <tr>
+                                        <td>Statement #{{ $ovStmt['statement_id'] ?? '—' }}</td>
+                                        <td class="account-number">{{ $ovStmt['account_number'] ?? '—' }}</td>
+                                        <td>{{ $ovStmt['date_from'] ?? '—' }} to {{ $ovStmt['date_to'] ?? '—' }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            @endif
+            <p class="muted" style="margin:12px 0 0">{{ $session->summary['payment_bridge']['response_records'] ?? 0 }} relevant payment responses found;
+                {{ $session->summary['payment_bridge']['linked_erp_rows'] ?? 0 }} ERP rows have a unique eligible response link.
+                Upload corresponding historical responses when CMS/UTR links are missing. Review notes do not alter financial matching or certify the report.</p>
+        </div>
+    </details>
+    <script>
+        document.querySelectorAll('a[data-open-panel]').forEach(function (link) {
+            link.addEventListener('click', function () {
+                var target = document.getElementById(link.getAttribute('data-open-panel'));
+                if (target && target.tagName === 'DETAILS') {
+                    target.open = true;
+                }
+            });
+        });
+    </script>
+
+    <details class="report-panel brs-accordion">
+        <summary>
+            <span class="brs-accordion-head">Closing Balance Proof &amp; Unbooked Breakdown</span>
+            <span class="brs-accordion-meta">
+                @if(isset($session->summary['adjusted_proof_difference']))
+                    Adjusted Proof Diff: <strong>₹{{ \App\Support\Money::format($session->summary['adjusted_proof_difference']) }}</strong>
+                @else
+                    Raw Proof Diff: <strong>{{ $session->proof_difference !== null ? '₹'.\App\Support\Money::format($session->proof_difference) : '—' }}</strong>
+                @endif
+                · Bank Closing: {{ $session->bank_closing_balance !== null ? '₹'.\App\Support\Money::format($session->bank_closing_balance) : 'N/A' }}
+            </span>
+        </summary>
+        <div class="brs-accordion-body">
+            <div class="table-scroll">
+                <table class="enterprise-table">
+                    <thead><tr><th>BRS Line Item</th><th class="amount">Amount (INR)</th><th>Interpretation</th></tr></thead>
+                    <tbody>
+                        @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
+                        <tr><td>Memo: Automatic rounding adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</td><td>Signed bank minus ERP difference; counted once per allocation.</td></tr>
+                        <tr><td>Memo: Manually authorized adjustment included in derived balance</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['manual_variance_net'] ?? '0.00') }}</td><td>Recorded separately from automatic tolerance.</td></tr>
+                        <tr><td>Proof difference before authorized adjustments</td><td class="amount">₹{{ \App\Support\Money::format($session->summary['unadjusted_proof_difference'] ?? $session->proof_difference) }}</td><td>Add the signed adjustments above, then subtract opening difference and statement breaks to obtain adjusted allocation proof.</td></tr>
+                        @endif
+                        <tr><td>Closing Balance as per Bank Statement ({{ $session->statement->original_filename }})</td><td class="amount no-wrap">{{ $session->bank_closing_balance !== null ? '₹'.\App\Support\Money::format($session->bank_closing_balance) : 'N/A' }}</td><td><small>Derived opening: {{ ($session->summary['bank_opening'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['bank_opening']) : '—' }}</small></td></tr>
+                        <tr><td>Less: All Unresolved ERP Debits</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format($proofTotals['erp_dr']) }}</td><td><small>@if($isAutomatic){{ $erpCounts['manual_action'] ?? 0 }} ERP exceptions across both directions @else {{ $erpCounts['unpresented'] ?? 0 }} unpresented + {{ ($erpCounts['review'] ?? 0) + ($erpCounts['ambiguous'] ?? 0) }} review/ambiguous @endif</small></td></tr>
+                        <tr><td>Add: All Unresolved ERP Credits</td><td class="amount no-wrap">+₹{{ \App\Support\Money::format($proofTotals['erp_cr']) }}</td><td><small>Deposits / transfers in transit</small></td></tr>
+                        <tr><td>Add: Unresolved Operational Bank Debits (SISO excluded)</td><td class="amount no-wrap">+₹{{ \App\Support\Money::format($sisoSummary['ops_unresolved_dr']) }}</td><td><small>Charges, GST ITC, Statutory Taxes, Operational Payouts</small></td></tr>
+                        <tr><td>Less: Unresolved Operational Bank Credits (SISO excluded)</td><td class="amount no-wrap">-₹{{ \App\Support\Money::format($sisoSummary['ops_unresolved_cr']) }}</td><td><small>Customer Collections, Returns / Bounces CR</small></td></tr>
+                        <tr><td>Sweep-In / Sweep-Out Facility (SISO Non-ERP Memo: In − Out)</td><td class="amount no-wrap">DR ₹{{ \App\Support\Money::format($sisoSummary['dr']) }} / CR -₹{{ \App\Support\Money::format($sisoSummary['cr']) }}</td><td><small>{{ $sisoSummary['count'] }} REVERSAL OF SI &amp; TRANSFER FROM row(s) separated from actual reconciliation (Net CR−DR: ₹{{ \App\Support\Money::format($sisoSummary['net']) }})</small></td></tr>
+                        <tr><td><strong>Reconciled Book Balance (Derived from Bank)</strong></td><td class="amount no-wrap"><strong>{{ ($session->summary['reconciled_from_bank'] ?? null) !== null ? '₹'.\App\Support\Money::format($session->summary['reconciled_from_bank']) : '—' }}</strong></td><td><small>Compared against ERP Closing below</small></td></tr>
+                        <tr><td>ERP Balance Calculated at Selected Cutoff ({{ $session->cashBook->original_filename }})</td><td class="amount no-wrap">{{ $session->erp_closing_balance !== null ? '₹'.\App\Support\Money::format($session->erp_closing_balance) : 'Not printed in ERP file' }}</td><td><small>Raw Proof Diff: {{ $session->proof_difference !== null ? '₹'.\App\Support\Money::format($session->proof_difference) : '—' }} · Matching Variances: ₹{{ \App\Support\Money::format($session->variance_amount) }}</small></td></tr>
+                        @if(!empty($session->summary['adjusted_proof_difference']) || ($session->summary['statement_breaks_total'] ?? '0.00') !== '0.00')
+                        @php
+                            $sourceGapPaise = \App\Services\BankStatementParser::paise(\App\Support\Money::parse((string) ($session->summary['opening_difference'] ?? '0')) ?? '0.00')
+                                + \App\Services\BankStatementParser::paise(\App\Support\Money::parse((string) ($session->summary['statement_breaks_total'] ?? '0')) ?? '0.00');
+                        @endphp
+                        <tr><td>Source Opening &amp; Statement Integrity Breaks (Excluded from Matching Diff)</td><td class="amount no-wrap">{{ $sourceGapPaise > 0 ? '-₹' : ($sourceGapPaise < 0 ? '+₹' : '₹') }}{{ \App\Support\Money::format(\App\Services\BankStatementParser::decimal(abs($sourceGapPaise))) }}</td><td><small>Prior-period opening gap (₹{{ \App\Support\Money::format($session->summary['opening_difference'] ?? '0.00') }}) + {{ count($session->summary['balance_breaks'] ?? []) }} statement running-balance break(s) (₹{{ \App\Support\Money::format($session->summary['statement_breaks_total'] ?? '0.00') }})</small></td></tr>
+                        <tr><td><strong>Adjusted Allocation Proof Difference</strong></td><td class="amount no-wrap"><strong>{{ isset($session->summary['adjusted_proof_difference']) ? '₹'.\App\Support\Money::format($session->summary['adjusted_proof_difference']) : 'Unavailable' }}</strong></td><td><small>Raw proof − opening difference − statement breaks. Zero verifies allocation arithmetic; unresolved transactions and source errors still require resolution.</small></td></tr>
+                        @endif
+                    </tbody>
+                </table>
+            </div>
+            @if(!empty($session->summary['unbooked_buckets']))
+            @php
+                $opsBuckets = collect($session->summary['unbooked_buckets'])->except(['EOD Sweep (REVERSAL OF SI)', 'Zonal Pool Credits (TRANSFER FROM)']);
+            @endphp
+            @if($opsBuckets->isNotEmpty())
+            <details style="margin-top:12px"><summary>Operational Unbooked Bank Statement Breakdown (Excludes SISO Sweeps)</summary>
+                <div class="table-scroll" style="margin-top:8px"><table class="enterprise-table"><thead><tr><th>Bank Nature / GL Category</th><th>Rows</th><th class="amount">Unbooked Debits</th><th class="amount">Unbooked Credits</th></tr></thead><tbody>
+                    @foreach($opsBuckets as $label => $bucket)
+                    <tr><td>{{ $label }}</td><td>{{ $bucket['count'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bucket['dr']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bucket['cr']) }}</td></tr>
+                    @endforeach
+                </tbody></table></div>
+            </details>
+            @endif
+            @endif
+        </div>
+    </details>
+
+    @if(isset($session->summary['rounding_adjustments']) || isset($session->summary['manual_variance_net']))
+    <details class="report-panel brs-accordion">
+        <summary>
+            <span class="brs-accordion-head">Rounding adjustments</span>
+            <span class="brs-accordion-meta">{{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }} allocation(s) · Net ₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }} · Limit ₹{{ $session->summary['rounding_adjustments']['limit'] ?? '0.00' }}</span>
+        </summary>
+        <div class="brs-accordion-body">
+            <p>Finance-authorized automatic limit: <strong>₹{{ $session->summary['rounding_adjustments']['limit'] ?? '0.00' }}</strong> per complete allocation.
+                <strong>{{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }}</strong> allocation(s) used the tolerance.
+                Signed adjustment: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['net'] ?? '0.00') }}</strong>;
+                total absolute difference: <strong>₹{{ \App\Support\Money::format($session->summary['rounding_adjustments']['absolute'] ?? '0.00') }}</strong>.</p>
+            <p class="muted">Adjustment = signed bank amount minus signed ERP amount, with debits positive and credits negative. Original amounts remain unchanged; this report does not post an ERP journal. Filter Auto-Reconciled by “With rounding adjustment” to inspect affected rows.</p>
+        </div>
+    </details>
+    @endif
+
+    <details class="report-panel brs-accordion" @if($openClosePanel) open @endif>
+        <summary>
+            <span class="brs-accordion-head">Period Close, Oracle Tracking &amp; Open Item Ageing</span>
+            <span class="brs-accordion-meta">Status: <strong>{{ $closeStatus }}</strong>@if($session->oracle_batch_ref) · Ref: {{ $session->oracle_batch_ref }}@endif · {{ $bounceCount }} bounce(s)@if(!empty($ageing) && $ageing['total_count'] > 0) · {{ $ageing['total_count'] }} open (₹{{ \App\Support\Money::format($ageing['total_amount']) }})@endif</span>
+        </summary>
+        <div class="brs-accordion-body">
+            <div class="panel-heading" style="margin-bottom:10px">
+                <div>
+                    <p class="muted" style="margin:0">
+                        Close status: <strong>{{ $closeStatus }}</strong>
+                        @if($session->oracle_batch_ref) · Oracle Ref: <code>{{ $session->oracle_batch_ref }}</code>@endif
+                        @if($session->approved_at) · Approved {{ $session->approved_at->format('d M Y H:i') }}@endif
+                        @if($session->oracle_posted_at) · Posted {{ $session->oracle_posted_at->format('d M Y H:i') }}@endif
+                    </p>
+                </div>
+                @can('reconciliation.review')
+                @if($bounceCount > 0)
+                    <form method="POST" action="{{ route('brs.raise-bounces', $session) }}" style="margin:0">@csrf<button type="submit" class="button secondary">Raise bounce exceptions</button></form>
+                @endif
+                @endcan
+            </div>
+            @can('reconciliation.approve')
+            @if(!empty($nextCloseStatuses))
+                <form method="POST" action="{{ route('brs.close-status', $session) }}" class="transaction-filter-grid" style="margin-top:10px;align-items:end;">
+                    @csrf
+                    <label>Transition to<select name="close_status" required>@foreach($nextCloseStatuses as $st)<option value="{{ $st }}">{{ $st }}</option>@endforeach</select></label>
+                    <label>Oracle Batch / Request ID (required for POSTED)<input name="oracle_batch_ref" value="{{ $session->oracle_batch_ref }}" maxlength="120" placeholder="e.g. CE-REQ-202612-001"></label>
+                    <label>Note (optional)<input name="note" maxlength="1000" placeholder="Close / posting remarks"></label>
+                    <div><button type="submit" class="button primary">Update close status</button></div>
+                </form>
+            @endif
+            @endcan
+            @if(!empty($ageing) && $ageing['total_count'] > 0)
+                <details style="margin-top:12px;">
+                    <summary>Open ERP item ageing (as of {{ $ageing['as_of'] }}) — {{ $ageing['total_count'] }} item(s), ₹{{ \App\Support\Money::format($ageing['total_amount']) }} · {{ $ageing['stale_90_plus_count'] }} stale (90+ days)</summary>
+                    <div class="table-scroll" style="margin-top:8px;">
+                        <table class="enterprise-table">
+                            <thead><tr><th>Bucket (days)</th><th>Items</th><th class="amount">Unpresented DR</th><th class="amount">Uncredited CR</th><th class="amount">Total</th></tr></thead>
+                            <tbody>
+                            @foreach($ageing['buckets'] as $bKey => $bData)
+                                <tr><td>{{ str_replace('_', '–', $bKey) }}</td><td>{{ $bData['count'] }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['dr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['cr_amount']) }}</td><td class="amount no-wrap">₹{{ \App\Support\Money::format($bData['total_amount']) }}</td></tr>
+                            @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            @endif
+        </div>
+    </details>
+
+    @if(auth()->user()?->isAdmin())
+    <details class="report-panel brs-accordion" id="brs-audit-trail">
+        <summary>
+            <span class="brs-accordion-head">Audit Trail (Who Did What &amp; When)</span>
+            <span class="brs-accordion-meta">
+                {{ number_format($auditTrail['total'] ?? 0) }} event(s)
+                @if(!empty($auditTrail['latest']))
+                    · Latest: {{ $auditTrail['latest']['action_label'] }} by <strong>{{ $auditTrail['latest']['user_name'] }}</strong>@if($auditTrail['latest']['user_id']) (#{{ $auditTrail['latest']['user_id'] }})@endif · {{ $auditTrail['latest']['timestamp'] }}
+                @endif
+            </span>
+        </summary>
+        <div class="brs-accordion-body">
+            @if(!empty($auditTrail['events']))
+                <p class="muted" style="margin:0 0 10px">Immutable log of uploads, BRS runs, manual matches/undos, exception notes, close-status changes, CSV exports, and report views tied to this session.</p>
+                <div class="table-scroll" style="max-height:420px">
+                    <table class="enterprise-table">
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>User (ID / Emp # / Role)</th>
+                                <th>Action</th>
+                                <th>Details</th>
+                                <th>IP Address</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($auditTrail['events'] as $ev)
+                                @php
+                                    $evBadge = match($ev['tone'] ?? 'info') {
+                                        'ok' => 'status-matched',
+                                        'warn' => 'brs-badge-warn',
+                                        default => 'brs-badge-pending',
+                                    };
+                                @endphp
+                                <tr>
+                                    <td class="no-wrap"><strong>{{ $ev['timestamp'] }}</strong></td>
+                                    <td>
+                                        <strong>{{ $ev['user_name'] }}</strong>
+                                        <small>
+                                            @if($ev['user_id']) ID #{{ $ev['user_id'] }} @else System @endif
+                                            @if($ev['user_employee_no']) · Emp {{ $ev['user_employee_no'] }} @endif
+                                            @if($ev['user_role']) · {{ str_replace('_', ' ', $ev['user_role']) }} @endif
+                                        </small>
+                                    </td>
+                                    <td class="no-wrap"><span class="status-badge {{ $evBadge }}">{{ $ev['action_label'] }}</span></td>
+                                    <td>{{ $ev['detail'] }}</td>
+                                    <td class="no-wrap"><span class="account-number">{{ $ev['ip_address'] }}</span></td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+                @if(!empty($auditTrail['truncated']))
+                    <p class="muted" style="margin:8px 0 0">Showing latest {{ count($auditTrail['events']) }} of {{ number_format($auditTrail['total']) }} recorded audit event(s).</p>
+                @endif
+            @else
+                <p class="muted" style="margin:0">No audit trail events recorded for this session yet.</p>
+            @endif
+        </div>
+    </details>
+    @endif
 </div>
 </x-app-layout>

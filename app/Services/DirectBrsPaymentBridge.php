@@ -42,7 +42,9 @@ class DirectBrsPaymentBridge
         if (! $accountNumbers) {
             return ['entries' => [], 'failed_by_ref' => [], 'corroborations' => [], 'response_records' => 0, 'linked_erp_rows' => 0];
         }
-        app(BrsResponseReferenceIndex::class)->pending($statement->account_number);
+        foreach ($accountNumbers as $acctNo) {
+            app(BrsResponseReferenceIndex::class)->pending($acctNo);
+        }
         $history = [];
         // Run per-column indexed queries (debit_account_no, col) so production MySQL uses B-tree range scans across large H2H archives.
         foreach (['invoice_id', 'transaction_id', 'instrument_no', 'payment_ref_no', 'customer_ref_no'] as $col) {
@@ -68,7 +70,7 @@ class DirectBrsPaymentBridge
                     ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->whereIn('id', \Illuminate\Support\Facades\DB::table('bank_transaction_references')
-                        ->select('bank_transaction_id')->where('account_number', $statement->account_number)
+                        ->select('bank_transaction_id')->whereIn('account_number', $accountNumbers)
                         ->whereIn('reference_key', array_merge(
                             array_map(fn ($v) => 'UTR:'.$v, $bKeys),
                             array_map(fn ($v) => 'CMS:'.$v, $bKeys))))

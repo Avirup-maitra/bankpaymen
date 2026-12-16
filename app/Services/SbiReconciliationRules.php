@@ -166,8 +166,11 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
     private function hasTypedReferenceConflict(array $h2h, array $bm): bool
     {
         $h2hKeys = $this->h2hTypedKeys($h2h);
+        if ($h2hKeys['utrs'] && $bm['utrs'] && ! array_intersect($h2hKeys['utrs'], $bm['utrs'])) {
+            return true;
+        }
 
-        return (bool) ($h2hKeys['utrs'] && $bm['utrs'] && ! array_intersect($h2hKeys['utrs'], $bm['utrs']));
+        return (bool) ($h2hKeys['cms'] && $bm['cms'] && ! array_intersect($h2hKeys['cms'], $bm['cms']));
     }
 
     private function h2hMatchType(array $em, array $bm, array $h2h): ?string

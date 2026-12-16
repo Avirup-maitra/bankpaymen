@@ -85,7 +85,7 @@ class BrsAgeingAndBounceService
         $openRows = DB::table('direct_brs_erp_states as s')
             ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
             ->where('s.direct_brs_session_id', $session->id)
-            ->whereNotIn('s.brs_status', ['matched', 'batch_matched'])
+            ->whereNotIn('s.brs_status', ['matched', 'batch_matched', 'out_of_period'])
             ->select(['e.id', 'e.entry_date', 'e.amount', 'e.bank_direction', 'e.reference', 'e.vendor_name', 's.brs_status'])
             ->cursor();
 
@@ -102,7 +102,7 @@ class BrsAgeingAndBounceService
         return DB::table('direct_brs_erp_states as s')
             ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
             ->where('s.direct_brs_session_id', $previousSession->id)
-            ->whereNotIn('s.brs_status', ['matched', 'batch_matched'])
+            ->whereNotIn('s.brs_status', ['matched', 'batch_matched', 'out_of_period'])
             ->orderBy('e.entry_date')
             ->orderBy('e.id')
             ->get(['e.id as erp_entry_id', 'e.entry_date', 'e.reference', 'e.vendor_name', 'e.bank_direction', 'e.amount', 's.brs_status'])

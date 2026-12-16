@@ -273,6 +273,18 @@ abstract class AutoBrsRuleEngine
             }
         }
 
+        $failedH2h = false;
+        if (! empty($bridge['failed_by_ref'])) {
+            foreach (StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper) as $typedRef) {
+                $rType = strtoupper((string) ($typedRef['type'] ?? ''));
+                $rVal = strtoupper((string) ($typedRef['value'] ?? ''));
+                if ($rVal !== '' && in_array($rType, ['UTR', 'CMS', 'INB'], true) && isset($bridge['failed_by_ref'][$rType.':'.$rVal])) {
+                    $failedH2h = true;
+                    break;
+                }
+            }
+        }
+
         return [
             'row' => $e,
             'id' => $e->id,
@@ -291,7 +303,7 @@ abstract class AutoBrsRuleEngine
             'emp_variants' => $isEmp ? $this->employeeVariants($vendorRaw) : [],
             'h2h' => $bridge['entries'][$e->id] ?? null,
             'unpaid_h2h' => ! empty($bridge['unpaid_entries'][$e->id]),
-            'failed_h2h' => isset($bridge['failed_by_ref'][$e->id]),
+            'failed_h2h' => $failedH2h,
             'bg_ids' => $bgIds,
             'svc_refs' => array_values(array_unique($svcRefs)),
         ];
@@ -716,7 +728,7 @@ abstract class AutoBrsRuleEngine
             [$dir, $date] = explode('|', $k, 3);
             $bList = array_values(array_filter(
                 $bByDay[$dir.'|'.$date] ?? [],
-                fn ($bm) => $this->nameEvidence($eList[0]['vendor_upper'], $bm) !== null
+                fn ($bm) => ! $this->hasAnyErpTypedRefConflict($eList, $bm) && $this->nameEvidence($eList[0]['vendor_upper'], $bm) !== null
             ));
             if (! $bList || (count($eList) < 2 && count($bList) < 2)) {
                 continue;
@@ -782,7 +794,7 @@ abstract class AutoBrsRuleEngine
             }
             $bm = $bList[0];
             $bSigned = ($bm['dir'] === 'DR' ? 1 : -1) * $bm['paise'];
-            if ($net !== 0 && $net === $bSigned) {
+            if ($net !== 0 && $net === $bSigned && ! $this->hasAnyErpTypedRefConflict($eList, $bm)) {
                 $this->propose(
                     array_unique(array_column($eList, 'id')),
                     [$bm['id']],
@@ -907,7 +919,7 @@ abstract class AutoBrsRuleEngine
                         break;
                     }
                 }
-                if ($allWithin && $this->isVendorHintMatch($unclaimed[0], $bm)) {
+                if ($allWithin && ! $this->hasAnyErpTypedRefConflict($unclaimed, $bm) && $this->isVendorHintMatch($unclaimed[0], $bm)) {
                     $cands[] = $bm;
                 }
             }
@@ -937,9 +949,20 @@ abstract class AutoBrsRuleEngine
             }
             $ev = $rev['match_evidence'] ?? [];
             $ruleName = $rev['match_rule'] ?? '';
-            $eIds = $ruleName === 'vendor_batch_sum_review'
-                ? array_values(array_filter(array_keys($legacyReviews), fn ($id) => ($legacyReviews[$id]['match_group_id'] ?? null) === ($rev['match_group_id'] ?? '__none') && ! isset($this->claimedErp[$id])))
+            $eIds = $ruleName === 'vendor_batch_sum_review' && ! empty($rev['match_group_id'])
+                ? array_values(array_filter(array_keys($legacyReviews), fn ($id) => ($legacyReviews[$id]['match_group_id'] ?? null) === $rev['match_group_id'] && ! isset($this->claimedErp[$id])))
                 : [$eid];
+            $siblingBlocked = false;
+            foreach ($eIds as $siblingId) {
+                $sem = $this->erpMeta[$siblingId] ?? null;
+                if (! $sem || $sem['failed_h2h'] || $sem['unpaid_h2h']) {
+                    $siblingBlocked = true;
+                    break;
+                }
+            }
+            if ($siblingBlocked) {
+                continue;
+            }
             $bIds = $ev['split_statement_line_ids'] ?? ($ev['group_statement_line_ids'] ?? ($rev['matched_statement_line_id'] ? [$rev['matched_statement_line_id']] : []));
             $bIds = array_values(array_unique(array_filter(array_map('intval', $bIds))));
             if (! $eIds || ! $bIds) {
@@ -992,7 +1015,11 @@ abstract class AutoBrsRuleEngine
             return false;
         }
         $firstE = $this->erpMeta[$eIds[0]];
+        $groupEmList = array_map(fn ($id) => $this->erpMeta[$id], $eIds);
         foreach ($bIds as $bid) {
+            if ($this->hasAnyErpTypedRefConflict($groupEmList, $this->bankMeta[$bid])) {
+                return false;
+            }
             if (! $this->isVendorHintMatch($firstE, $this->bankMeta[$bid]) && ! $this->isPurposeOrPartySplitEligible($firstE, $this->bankMeta[$bid])) {
                 return false;
             }
@@ -1017,7 +1044,7 @@ abstract class AutoBrsRuleEngine
                 if ($bm['dir'] !== $em['dir'] || abs($bm['day'] - $em['day']) > $splitWindow || $bm['paise'] >= $em['paise']) {
                     continue;
                 }
-                if ($this->isPurposeOrPartySplitEligible($em, $bm)) {
+                if (! $this->hasErpTypedRefConflict($em, $bm) && $this->isPurposeOrPartySplitEligible($em, $bm)) {
                     $pool[] = $bm;
                 }
             }
@@ -1026,7 +1053,7 @@ abstract class AutoBrsRuleEngine
             }
 
             // When rounding tolerance is active, an exact subset AND another tolerance-band subset compete and must fail closed.
-            $tolAmb = $this->amountTolerance > 0 && count($pool) <= 16
+            $tolAmb = $this->amountTolerance > 0 && count($pool) <= 24
                 && $this->uniqueToleranceSubset($pool, $em['paise'], $this->amountTolerance, 10) === 'AMBIGUOUS';
             if ($tolAmb) {
                 $this->holdReasons[$e->id] = 'ambiguous_split';
@@ -1181,6 +1208,9 @@ abstract class AutoBrsRuleEngine
                     if ($delta === 0 || $delta > $this->amountTolerance) {
                         continue;
                     }
+                    if ($this->hasErpTypedRefConflict($em, $bm)) {
+                        continue;
+                    }
                     if ($this->evaluatePairIdentity($em, $bm, $bridge, $days, false) !== null || $this->sharesBankServiceRef($em, $bm)) {
                         $cands[] = $bm;
                     }
@@ -1237,7 +1267,7 @@ abstract class AutoBrsRuleEngine
                         break;
                     }
                 }
-                if ($allWithin && $this->isVendorHintMatch($list[0], $bm)) {
+                if ($allWithin && ! $this->hasAnyErpTypedRefConflict($list, $bm) && $this->isVendorHintMatch($list[0], $bm)) {
                     $cands[] = $bm;
                 }
             }
@@ -1265,7 +1295,7 @@ abstract class AutoBrsRuleEngine
                 if ($bm['dir'] !== $em['dir'] || abs($bm['day'] - $em['day']) > max($tolerance, 5) || $bm['paise'] >= $em['paise'] + $this->amountTolerance) {
                     continue;
                 }
-                if ($this->isPurposeOrPartySplitEligible($em, $bm)) {
+                if (! $this->hasErpTypedRefConflict($em, $bm) && $this->isPurposeOrPartySplitEligible($em, $bm)) {
                     $splitPool[] = $bm;
                 }
             }
@@ -1676,6 +1706,17 @@ abstract class AutoBrsRuleEngine
         ];
     }
 
+    protected function hasAnyErpTypedRefConflict(array $emList, array $bm): bool
+    {
+        foreach ($emList as $em) {
+            if ($this->hasErpTypedRefConflict($em, $bm)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     protected function hasErpTypedRefConflict(array $em, array $bm): bool
     {
         $eUtrs = [];
@@ -1728,7 +1769,15 @@ abstract class AutoBrsRuleEngine
         if ($party !== '' && ($party === $bankParty || ($txParty !== '' && $party === $txParty))) {
             return 'exact_party';
         }
-        if ($partyAlnum !== '' && strlen($partyAlnum) >= 6 && str_contains($bankAlnum, $partyAlnum)) {
+        $bankPartyAlnum = str_replace(' ', '', $bankParty);
+        $txPartyAlnum = str_replace(' ', '', $txParty);
+        if ($partyAlnum !== '' && strlen($partyAlnum) >= 6 && ($partyAlnum === $bankPartyAlnum || ($txPartyAlnum !== '' && $partyAlnum === $txPartyAlnum))) {
+            return 'exact_party';
+        }
+        if ($partyAlnum !== '' && strlen($partyAlnum) >= 12 && str_contains($bankAlnum, $partyAlnum)) {
+            return 'exact_party';
+        }
+        if ($party !== '' && strlen($partyAlnum) >= 6 && preg_match('/(?:^|[^A-Z0-9])'.preg_quote($party, '/').'(?:[^A-Z0-9]|$)/', $bm['nar'].' '.$bm['tx_party']) === 1) {
             return 'exact_party';
         }
         // Legal permutations strictly on corporate legal entities
@@ -1741,7 +1790,7 @@ abstract class AutoBrsRuleEngine
                 str_replace(' ', '', $legalErp),
                 str_replace(' ', '', preg_replace(['/\bPVT\b/', '/\bLTD\b/'], ['PRIVATE', 'LIMITED'], $legalErp)),
                 str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bPVT\b/', '/\bLTD\b/'], ['COMPANY', 'PRIVATE', 'LIMITED'], $legalErp)),
-                str_replace(['COINDIA', 'COI'], ['CO', 'CO'], str_replace(' ', '', $legalErp)),
+                preg_replace('/CO(?:INDIA|I)(?=LTD|$)/', 'CO', str_replace(' ', '', $legalErp)),
                 preg_replace('/CO(?:INDIA|I)?LTD$/', 'COLTD', str_replace(' ', '', $legalErp)),
                 str_replace(' ', '', preg_replace('/\bINDIA\b/', 'I', $legalErp)),
             ];

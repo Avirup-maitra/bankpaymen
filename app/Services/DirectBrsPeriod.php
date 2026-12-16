@@ -13,9 +13,17 @@ class DirectBrsPeriod
 {
     public function prepare(ErpCashBook $book, BankStatement $statement, Collection $erp, Collection $bank, ?string $from, ?string $to): array
     {
-        $start = $from ?? $statement->date_from->toDateString();
-        // Monthly default deliberately excludes a following month's spillover; users can select a longer period.
-        $end = $to ?? min($statement->date_to->toDateString(), CarbonImmutable::parse($start)->endOfMonth()->toDateString());
+        $dominantMonth = $statement->controls['dominant_month'] ?? null;
+        if ($from === null && is_string($dominantMonth) && preg_match('/^\d{4}-\d{2}$/D', $dominantMonth)) {
+            $monthStart = $dominantMonth.'-01';
+            $monthEnd = CarbonImmutable::parse($monthStart)->endOfMonth()->toDateString();
+            $start = max($statement->date_from->toDateString(), $monthStart);
+            $end = $to ?? min($statement->date_to->toDateString(), $monthEnd);
+        } else {
+            $start = $from ?? $statement->date_from->toDateString();
+            // Monthly default deliberately excludes a following month's spillover; users can select a longer period.
+            $end = $to ?? min($statement->date_to->toDateString(), CarbonImmutable::parse($start)->endOfMonth()->toDateString());
+        }
         foreach ([$start, $end] as $date) {
             $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
             if (! preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) || ! $parsed || $parsed->format('Y-m-d') !== $date) {
@@ -66,6 +74,16 @@ class DirectBrsPeriod
 
         $duplicates = array_fill_keys(array_column($statement->controls['in_file_duplicate_rows'] ?? [], 'row'), true);
         $seen = [];
+        // Identify exact in-file repeats in original source_row order before canonical chronological ordering.
+        foreach ($bank as $line) {
+            // A repeat in another uploaded file is still part of THIS statement's accounting universe.
+            if ($line->statement_transaction_id && $line->balance !== null && isset($seen[$line->identity_hash])) {
+                $duplicates[$line->source_row] = true;
+            }
+            $seen[$line->identity_hash] = true;
+        }
+        $orderedBank = BankStatementOrder::orderLines($bank, $duplicates);
+        $bankOrderBasis = $orderedBank['basis'];
         $bankIds = [];
         $bankOpening = null;
         $bankClosing = null;
@@ -74,12 +92,7 @@ class DirectBrsPeriod
         $breaks = [];
         $reviewRows = [];
         $previousRow = null;
-        foreach ($bank as $line) {
-            // A repeat in another uploaded file is still part of THIS statement's accounting universe.
-            if ($line->statement_transaction_id && $line->balance !== null && isset($seen[$line->identity_hash])) {
-                $duplicates[$line->source_row] = true;
-            }
-            $seen[$line->identity_hash] = true;
+        foreach ($orderedBank['lines'] as $line) {
             if (isset($duplicates[$line->source_row])) {
                 continue;
             }
@@ -129,6 +142,7 @@ class DirectBrsPeriod
 
         return ['from' => $start, 'to' => $end, 'erp_ids' => $erpIds, 'bank_ids' => $bankIds, 'duplicate_rows' => $duplicates,
             'review_rows' => $reviewRows, 'checks' => array_values(array_unique($checks)), 'balance_breaks' => $breaks,
+            'bank_order_basis' => $bankOrderBasis,
             'erp_opening' => $decimal($erpOpening), 'erp_closing' => $decimal($erpClosing), 'erp_source_difference' => $erpControl,
             'bank_opening' => $decimal($bankOpening), 'bank_closing' => $decimal($bankClosing),
             'opening_difference' => $erpOpening !== null && $bankOpening !== null ? $decimal($bankOpening - $erpOpening) : null];

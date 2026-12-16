@@ -19,7 +19,7 @@ class BrsApprovalEvidence
         $statement = $statement->fresh();
         $hash = hash_init('sha256');
         foreach ([DirectBrsReconciliationService::class, DirectBrsPeriod::class, DirectBrsPaymentBridge::class, StatementReferences::class,
-            StatementTaxonomy::class, BankStatementParser::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, AutoBrsRuleEngine::class, IciciReconciliationRules::class, SbiReconciliationRules::class, BrsAmountTolerance::class] as $class) {
+            StatementTaxonomy::class, BankStatementParser::class, BankStatementOrder::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, AutoBrsRuleEngine::class, IciciReconciliationRules::class, SbiReconciliationRules::class, BrsAmountTolerance::class, PaymentReport::class, PaymentHistory::class, BrsPolicyRegistry::class] as $class) {
             hash_update($hash, hash_file('sha256', (new \ReflectionClass($class))->getFileName()));
         }
         hash_update($hash, json_encode(['rounding_limit_paise' => BrsAmountTolerance::limit()], JSON_THROW_ON_ERROR));

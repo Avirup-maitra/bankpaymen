@@ -120,6 +120,18 @@ class User extends Authenticatable
         return $this->is_active && $this->role === Role::SUPERUSER;
     }
 
+    public function isCorporate(): bool
+    {
+        return $this->is_active && $this->role === Role::CORPORATE;
+    }
+
+    public function canManageBankMappings(): bool
+    {
+        return $this->is_active
+            && in_array($this->role, [Role::ADMIN, Role::SUPERUSER], true)
+            && $this->hasAccess('reconciliation.mapping');
+    }
+
     public function isBulkUploadSuperAdmin(): bool
     {
         return $this->isAdmin();

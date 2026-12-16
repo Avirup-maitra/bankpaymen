@@ -116,6 +116,7 @@ class ReconciliationHardeningTest extends TestCase
         $this->assertTrue(BrsCloseWorkflow::canTransition('APPROVED', 'EXPORTED_TO_ORACLE'));
         $this->assertTrue(BrsCloseWorkflow::canTransition('EXPORTED_TO_ORACLE', 'POSTED'));
 
+        $this->assertFalse(BrsCloseWorkflow::canTransition('OPEN', 'APPROVED'));
         $this->assertFalse(BrsCloseWorkflow::canTransition('OPEN', 'POSTED'));
         $this->assertFalse(BrsCloseWorkflow::canTransition('APPROVED', 'OPEN'));
         $this->assertFalse(BrsCloseWorkflow::canTransition('POSTED', 'APPROVED'));
@@ -154,8 +155,151 @@ class ReconciliationHardeningTest extends TestCase
     {
         $this->assertSame('reconciliation.approve', \App\Support\AccessRights::ROUTES['brs.close-status'] ?? null);
         $this->assertSame('reconciliation.review', \App\Support\AccessRights::ROUTES['brs.raise-bounces'] ?? null);
-        $this->assertSame('users.view', \App\Support\AccessRights::ROUTES['admin.audit-logs'] ?? null);
-        $this->assertSame('users.view', \App\Support\AccessRights::ROUTES['admin.audit-logs.export'] ?? null);
+        $this->assertSame('users.permissions', \App\Support\AccessRights::ROUTES['admin.audit-logs'] ?? null);
+        $this->assertSame('users.permissions', \App\Support\AccessRights::ROUTES['admin.audit-logs.export'] ?? null);
+        $nonAdmin = new \App\Models\User(['role' => \App\Constants\Role::SUPERUSER, 'is_active' => true, 'permission_overrides' => ['users.view' => true, 'users.permissions' => true]]);
+        $this->assertFalse($nonAdmin->isAdmin());
+        $this->assertFalse($nonAdmin->hasAccess('users.permissions'));
+        $admin = new \App\Models\User(['role' => \App\Constants\Role::ADMIN, 'is_active' => true, 'permission_overrides' => []]);
+        $this->assertTrue($admin->isAdmin());
+        $this->assertTrue($admin->hasAccess('users.permissions'));
         $this->assertSame('config.view', \App\Support\AccessRights::ROUTES['admin.ops-health'] ?? null);
+        $this->assertSame('reconciliation.mapping', \App\Support\AccessRights::ROUTES['reconciliation.mappings.store'] ?? null);
+        $this->assertSame('reconciliation.mapping', \App\Support\AccessRights::ROUTES['reconciliation.mappings.destroy'] ?? null);
+        $this->assertSame('reconciliation.statements', \App\Support\AccessRights::ROUTES['statements.supersede'] ?? null);
+    }
+
+    public function test_statement_chain_link_distinguishes_duplicate_period_from_balance_gap(): void
+    {
+        $service = app(\App\Services\BrSWorkbenchService::class);
+        $method = new ReflectionMethod($service, 'chainLink');
+        $method->setAccessible(true);
+
+        $makeStmt = function (int $id, string $from, string $to, string $open, string $close, string $dr, string $cr, int $rows): \App\Models\BankStatement {
+            $s = new \App\Models\BankStatement();
+            $s->id = $id;
+            $s->original_filename = "stmt_{$id}.xls";
+            $s->date_from = Carbon::parse($from);
+            $s->date_to = Carbon::parse($to);
+            $s->row_count = $rows;
+            $s->debit_total = $dr;
+            $s->credit_total = $cr;
+            $s->controls = ['derived_opening_balance' => $open, 'closing_balance' => $close];
+
+            return $s;
+        };
+
+        $apr1 = $makeStmt(1, '2026-04-01', '2026-04-30', '278813092.67', '1467242850.87', '17180832450.17', '18260617421.18', 1499);
+        $apr2 = $makeStmt(3, '2026-04-01', '2026-04-30', '278813092.67', '1467242850.87', '17180832450.17', '18260617421.18', 1499);
+        $aprDiff = $makeStmt(4, '2026-04-01', '2026-04-30', '278813092.67', '1467242851.87', '17180832450.17', '18260617422.18', 1499);
+        $mayExact = $makeStmt(5, '2026-05-01', '2026-05-31', '1467242850.87', '1500000000.00', '100.00', '32757249.13', 10);
+        $mayGap = $makeStmt(6, '2026-05-01', '2026-05-31', '1467242855.87', '1500000000.00', '100.00', '32757244.13', 10);
+
+        $dup = $method->invoke($service, $apr1, $apr2);
+        $this->assertSame('duplicate', $dup['status']);
+        $this->assertNull($dup['difference']);
+        $this->assertSame(30, $dup['overlap_days']);
+
+        $conflict = $method->invoke($service, $apr1, $aprDiff);
+        $this->assertSame('same_period_conflict', $conflict['status']);
+        $this->assertNull($conflict['difference']);
+
+        $exact = $method->invoke($service, $apr2, $mayExact);
+        $this->assertSame('exact', $exact['status']);
+        $this->assertSame('0.00', $exact['difference']);
+        $this->assertSame(0, $exact['overlap_days']);
+
+        $gap = $method->invoke($service, $apr2, $mayGap);
+        $this->assertSame('gap', $gap['status']);
+        $this->assertSame('5.00', $gap['difference']);
+    }
+
+    public function test_all_blade_templates_compile_without_stray_uncompiled_directives(): void
+    {
+        $blade = app('blade.compiler');
+        $viewsPath = resource_path('views');
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($viewsPath));
+        $checked = 0;
+
+        foreach ($iterator as $file) {
+            if (! $file->isFile() || ! str_ends_with($file->getFilename(), '.blade.php')) {
+                continue;
+            }
+            $compiled = $blade->compileString((string) file_get_contents($file->getPathname()));
+            $checked++;
+            $this->assertDoesNotMatchRegularExpression(
+                '/(?:^\s*|[^\s@])@(?:php|endphp|if|elseif|else|endif|foreach|endforeach)\b/m',
+                $compiled,
+                'Uncompiled Blade directive found in '.$file->getPathname()
+            );
+
+            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $proc = proc_open([PHP_BINARY, '-l'], $descriptors, $pipes);
+            $this->assertIsResource($proc);
+            fwrite($pipes[0], $compiled);
+            fclose($pipes[0]);
+            $stdout = stream_get_contents($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exit = proc_close($proc);
+            $this->assertSame(0, $exit, 'Compiled Blade syntax error in '.$file->getPathname().': '.$stdout.$stderr);
+        }
+
+        $this->assertGreaterThan(10, $checked);
+    }
+
+    public function test_only_active_admin_and_superuser_can_manage_bank_mappings(): void
+    {
+        $admin = new \App\Models\User();
+        $admin->role = 'ADMIN';
+        $admin->is_active = true;
+        $this->assertTrue($admin->canManageBankMappings());
+
+        $super = new \App\Models\User();
+        $super->role = 'SUPERUSER';
+        $super->is_active = true;
+        $this->assertTrue($super->canManageBankMappings());
+
+        $inactiveAdmin = new \App\Models\User();
+        $inactiveAdmin->role = 'ADMIN';
+        $inactiveAdmin->is_active = false;
+        $this->assertFalse($inactiveAdmin->canManageBankMappings());
+
+        $uploader = new \App\Models\User();
+        $uploader->role = 'UPLOADER';
+        $uploader->is_active = true;
+        $uploader->permission_overrides = ['reconciliation.mapping' => true];
+        $this->assertFalse($uploader->canManageBankMappings());
+
+        $viewer = new \App\Models\User();
+        $viewer->role = 'VIEWER';
+        $viewer->is_active = true;
+        $viewer->permission_overrides = ['reconciliation.mapping' => true];
+        $this->assertFalse($viewer->canManageBankMappings());
+        $this->assertNotContains('reconciliation.mapping', \App\Support\AccessRights::defaults('UPLOADER'));
+        $this->assertNotContains('reconciliation.mapping', \App\Support\AccessRights::defaults('CORPORATE'));
+        $this->assertNotContains('reconciliation.mapping', \App\Support\AccessRights::defaults('VIEWER'));
+    }
+
+    public function test_brs_session_summary_verdicts_and_labels_are_deterministic(): void
+    {
+        $ok = \App\Services\BrsSessionSummaryService::buildVerdict(0, 0, 0, 0, 0, 0, 0);
+        $this->assertSame('ok', $ok['tone']);
+        $this->assertTrue($ok['adjusted_balanced']);
+
+        $explained = \App\Services\BrsSessionSummaryService::buildVerdict(0, 51582653450, 40718174731, 6, 10864478719, 63, 72);
+        $this->assertSame('warn', $explained['tone']);
+        $this->assertTrue($explained['adjusted_balanced']);
+        $this->assertStringContainsString('6 statement running-balance break(s)', $explained['detail']);
+
+        $var = \App\Services\BrsSessionSummaryService::buildVerdict(12500, 12500, 0, 0, 0, 2, 1);
+        $this->assertSame('critical', $var['tone']);
+        $this->assertFalse($var['adjusted_balanced']);
+        $this->assertStringContainsString('125.00', $var['detail']);
+
+        $this->assertSame('Manual side-by-side match', \App\Services\BrsSessionSummaryService::ruleShortLabel('manual_side_by_side'));
+        $this->assertSame('Exact party name', \App\Services\BrsSessionSummaryService::ruleShortLabel('icici_exact_party'));
+        $this->assertSame('No bank counterpart found', \App\Services\BrsSessionSummaryService::exceptionMeta('no_bank_counterpart')['label']);
     }
 }

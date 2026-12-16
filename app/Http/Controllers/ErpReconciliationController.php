@@ -3,6 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
+use App\Models\BankAccountMapping;
+use App\Models\ErpCashBook;
+use App\Models\ExpectedPayment;
 use App\Services\ErpCashBookImportService;
 use App\Services\ErpWorkbook;
 use App\Services\StreamingXlsx;
@@ -42,10 +45,22 @@ class ErpReconciliationController extends Controller
         }, $kind.'_sample.csv', ['Content-Type' => 'text/csv']);
     }
 
+    private function ensureCanManageBankMappings(?\App\Models\User $owner): void
+    {
+        abort_unless(
+            $owner && $owner->canManageBankMappings(),
+            403,
+            'Only ADMIN and SUPERUSER accounts can add, import, or delete bank account mappings.'
+        );
+    }
+
     public function upload(Request $request, ErpWorkbook $reader, string $kind)
     {
         Gate::authorize('operate-payments');
         abort_unless(in_array($kind, ['mapping', 'cashbook']), 404);
+        if ($kind === 'mapping') {
+            $this->ensureCanManageBankMappings($request->user());
+        }
         $request->validate(['files' => 'required|array|min:1|max:5', 'files.*' => 'required|file|extensions:csv,xlsx,xls,doc,rtf|mimes:csv,txt,xlsx,xls,html,doc,rtf|max:10240', 'amount_column' => 'nullable|in:debit,credit']);
         $batch = (string) Str::uuid();
         $count = 0;
@@ -59,7 +74,7 @@ class ErpReconciliationController extends Controller
                         $count += $importer->importMappings($owner, $rows);
                     } else {
                         $fileHash = hash_file('sha256', $file->getRealPath());
-                        $count += $importer->importCashBook($owner, $rows, $batch, $file->getClientOriginalName(), $request->input('amount_column', 'debit'), false, $fileHash, 'MANUAL', true);
+                        $count += $importer->importCashBook($owner, $rows, $batch, $file->getClientOriginalName(), $request->input('amount_column') ?: 'debit', false, $fileHash, 'MANUAL', true);
                     }
                 }
                 if (! $count) {
@@ -76,5 +91,89 @@ class ErpReconciliationController extends Controller
         }
 
         return back()->with('status', "Imported $count $kind rows. Run reconciliation to refresh mapping and matching results.");
+    }
+
+    public function storeMapping(Request $request, ErpCashBookImportService $importer)
+    {
+        $owner = $request->user();
+        $this->ensureCanManageBankMappings($owner);
+
+        $data = $request->validate([
+            'erp_bank_name' => 'required|string|max:190',
+            'bank_type' => 'required|in:ICICI,SBI',
+            'account_number' => 'required|string|max:60',
+        ]);
+
+        try {
+            $name = ErpWorkbook::name($data['erp_bank_name']);
+            $account = ErpWorkbook::account($data['account_number']);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages(['account_number' => $e->getMessage()]);
+        }
+
+        if (! $name || mb_strlen($name) > 190) {
+            throw ValidationException::withMessages(['erp_bank_name' => 'Enter a valid ERP bank ledger name (exact name shown in your ERP Cash Book header).']);
+        }
+
+        $bank = strtoupper(trim($data['bank_type']));
+        $existing = BankAccountMapping::where('user_id', $owner->id)->where('erp_bank_name', $name)->first();
+        if ($existing) {
+            if ($existing->bank_type === $bank && $existing->account_number === $account) {
+                return back()->with('status', "Mapping for '{$name}' ({$bank} · {$account}) already exists.");
+            }
+            throw ValidationException::withMessages([
+                'erp_bank_name' => "Mapping already exists for '{$name}' ({$existing->bank_type} · {$existing->account_number}). Existing mappings cannot be overwritten silently — delete it first only if unused.",
+            ]);
+        }
+
+        DB::transaction(function () use ($owner, $name, $bank, $account, $importer, $request) {
+            $mapping = BankAccountMapping::create([
+                'user_id' => $owner->id,
+                'erp_bank_name' => $name,
+                'bank_type' => $bank,
+                'account_number' => $account,
+            ]);
+            $importer->backfillMappingToExistingRecords($owner->id, $name, $bank, $account);
+            AuditLog::create([
+                'user_id' => $owner->id,
+                'action' => 'erp_mapping_created',
+                'entity_type' => 'bank_account_mapping',
+                'entity_id' => $mapping->id,
+                'metadata' => ['erp_bank_name' => $name, 'bank_type' => $bank, 'account_number' => $account],
+                'ip_address' => $request->ip(),
+            ]);
+        });
+
+        return back()->with('success', "Bank mapping saved: '{$name}' → {$bank} {$account}. Existing unmapped ERP records were updated.");
+    }
+
+    public function destroyMapping(Request $request, BankAccountMapping $mapping)
+    {
+        $owner = $request->user();
+        $this->ensureCanManageBankMappings($owner);
+        abort_unless($owner->canViewAllData() || $mapping->user_id === $owner->id, 403);
+
+        $cashBooksCount = ErpCashBook::where('user_id', $mapping->user_id)->where('erp_bank_name', $mapping->erp_bank_name)->count();
+        $expectedCount = ExpectedPayment::where('user_id', $mapping->user_id)->where('erp_bank_name', $mapping->erp_bank_name)->count();
+
+        if ($cashBooksCount > 0 || $expectedCount > 0) {
+            throw ValidationException::withMessages([
+                'mapping' => "Cannot delete '{$mapping->erp_bank_name}': referenced by {$cashBooksCount} cash book(s) and {$expectedCount} expected payment(s).",
+            ]);
+        }
+
+        DB::transaction(function () use ($mapping, $owner, $request) {
+            AuditLog::create([
+                'user_id' => $owner->id,
+                'action' => 'erp_mapping_deleted',
+                'entity_type' => 'bank_account_mapping',
+                'entity_id' => $mapping->id,
+                'metadata' => ['erp_bank_name' => $mapping->erp_bank_name, 'bank_type' => $mapping->bank_type, 'account_number' => $mapping->account_number],
+                'ip_address' => $request->ip(),
+            ]);
+            $mapping->delete();
+        });
+
+        return back()->with('success', "Unused mapping '{$mapping->erp_bank_name}' deleted.");
     }
 }

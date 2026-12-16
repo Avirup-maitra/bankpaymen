@@ -50,14 +50,21 @@
         create(chart.id,{type:chart.type || 'bar',data:{labels:chart.labels,datasets:chart.datasets.map((set,i)=>({...set,backgroundColor:palette[i%palette.length],borderColor:palette[i%palette.length],borderWidth:2,pointRadius:chart.type === 'line' ? 3 : 0,pointHoverRadius:5,maxBarThickness:40,borderRadius:3}))},options:config});
     });
     function updateTheme() {
-        const dark = document.documentElement.classList.contains('dark');
+        const comfort = document.documentElement.classList.contains('dark');
+        const tickColor = comfort ? '#1d3652' : '#334155';
+        const gridColor = comfort ? 'rgba(148, 175, 204, 0.42)' : 'rgba(148, 163, 184, 0.42)';
+        const legendColor = comfort ? '#14283e' : '#1e293b';
         charts.forEach(chart => {
-            chart.options.color = dark ? '#b1bfd1' : '#64748b';
+            chart.options.color = tickColor;
             Object.values(chart.options.scales || {}).forEach(scale => {
-                scale.ticks.color = dark ? '#b1bfd1' : '#64748b';
-                scale.grid.color = dark ? '#304055' : '#edf1f5';
+                scale.ticks.color = tickColor;
+                scale.ticks.font = {...(scale.ticks.font || {}), size: 12.5, weight: '600'};
+                scale.grid.color = gridColor;
             });
-            if(chart.options.plugins.legend.labels) chart.options.plugins.legend.labels.color = dark ? '#b1bfd1' : '#64748b';
+            if(chart.options.plugins.legend.labels) {
+                chart.options.plugins.legend.labels.color = legendColor;
+                chart.options.plugins.legend.labels.font = {...(chart.options.plugins.legend.labels.font || {}), size: 13, weight: '600'};
+            }
             chart.update('none');
         });
     }

@@ -79,6 +79,24 @@ class AccessProfile extends Model
     }
 
     /**
+     * Explicit permission map for the Corporate profile:
+     * Default_viewer access (Transactions + Supplier payment history across all data)
+     * plus full Reconciliation module access EXCEPT bank account mappings.
+     *
+     * @return array<string, bool>
+     */
+    public static function corporateOverrides(): array
+    {
+        $allowed = AccessRights::CORPORATE_ALLOWED;
+        $overrides = [];
+        foreach (AccessRights::keys() as $key) {
+            $overrides[$key] = in_array($key, $allowed, true);
+        }
+
+        return $overrides;
+    }
+
+    /**
      * Evaluate whether a permission key is effectively allowed by this profile,
      * applying the same role and dependency rules as User::hasAccess().
      */

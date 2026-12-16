@@ -55,6 +55,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/saved-views', [\App\Http\Controllers\OperationsController::class, 'saveView'])->name('saved-views.store');
     Route::delete('/saved-views/{id}', [\App\Http\Controllers\OperationsController::class, 'deleteView'])->name('saved-views.destroy');
     Route::get('/reconciliation/sample/{kind}', [\App\Http\Controllers\ErpReconciliationController::class, 'template'])->name('reconciliation.sample');
+    Route::post('/reconciliation/mappings', [\App\Http\Controllers\ErpReconciliationController::class, 'storeMapping'])->name('reconciliation.mappings.store');
+    Route::delete('/reconciliation/mappings/{mapping}', [\App\Http\Controllers\ErpReconciliationController::class, 'destroyMapping'])->name('reconciliation.mappings.destroy');
     Route::post('/reconciliation/import/{kind}', [\App\Http\Controllers\ErpReconciliationController::class, 'upload'])->name('reconciliation.import');
     Route::get('/reconciliation', [\App\Http\Controllers\OperationsController::class, 'reconciliation'])->name('reconciliation.index');
     Route::get('/reconciliation/brs', [\App\Http\Controllers\DirectBrsController::class, 'index'])->name('brs.index');
@@ -69,6 +71,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/reconciliation/brs/{session}/approve-all', [\App\Http\Controllers\DirectBrsController::class, 'approveAllReady'])->name('brs.approve-all');
     Route::post('/reconciliation/brs/{session}/close-status', [\App\Http\Controllers\DirectBrsController::class, 'transitionCloseStatus'])->name('brs.close-status');
     Route::post('/reconciliation/brs/{session}/raise-bounces', [\App\Http\Controllers\DirectBrsController::class, 'raiseBounces'])->name('brs.raise-bounces');
+    Route::get('/reconciliation/banks', [\App\Http\Controllers\DirectBrsController::class, 'banks'])->name('brs.banks');
     Route::get('/reconciliation/brs/{session}/export', [\App\Http\Controllers\DirectBrsController::class, 'export'])->name('brs.export');
     Route::get('/reconciliation/brs/{session}/print', [\App\Http\Controllers\DirectBrsController::class, 'printSection'])->name('brs.print');
     Route::get('/reconciliation/export-brs', [\App\Http\Controllers\OperationsController::class, 'exportBrsPack'])->name('reconciliation.export-brs');
@@ -78,6 +81,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/reconciliation/statements/{statement}', [\App\Http\Controllers\BankStatementController::class, 'show'])->name('statements.show');
     Route::post('/reconciliation/statements/{statement}/approve', [\App\Http\Controllers\BankStatementController::class, 'approve'])->name('statements.approve');
     Route::post('/reconciliation/statements/{statement}/run', [\App\Http\Controllers\BankStatementController::class, 'run'])->name('statements.run');
+    Route::post('/reconciliation/statements/{statement}/supersede', [\App\Http\Controllers\BankStatementController::class, 'supersede'])->name('statements.supersede');
     Route::get('/reconciliation/statements/{statement}/export', [\App\Http\Controllers\BankStatementController::class, 'export'])->name('statements.export');
     Route::get('/reconciliation/statements/{statement}/export-oracle-ce', [\App\Http\Controllers\BankStatementController::class, 'exportOracleCe'])->name('statements.export-oracle-ce');
     Route::get('/reconciliation/statements/{statement}/export-gl-pack', [\App\Http\Controllers\BankStatementController::class, 'exportGlPack'])->name('statements.export-gl-pack');
@@ -143,11 +147,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
     });
 
     // Admin
+    Route::middleware(['can:users.permissions'])->group(function () {
+        Route::get('/admin/audit-logs', [\App\Http\Controllers\AdminAuditController::class, 'auditLogs'])->name('admin.audit-logs');
+        Route::get('/admin/audit-logs/export', [\App\Http\Controllers\AdminAuditController::class, 'exportAuditLogs'])->name('admin.audit-logs.export');
+    });
+
     Route::middleware(['can:manage-users'])->group(function () {
         Route::get('/admin/users', [AdminController::class, 'users'])->name('admin.users');
         Route::get('/admin/users/export', [AdminController::class, 'exportUsers'])->name('admin.users.export');
-        Route::get('/admin/audit-logs', [\App\Http\Controllers\AdminAuditController::class, 'auditLogs'])->name('admin.audit-logs');
-        Route::get('/admin/audit-logs/export', [\App\Http\Controllers\AdminAuditController::class, 'exportAuditLogs'])->name('admin.audit-logs.export');
         Route::post('/admin/users', [AdminController::class, 'storeUser'])->name('admin.users.store');
         Route::get('/admin/users/bulk-template', [AdminController::class, 'bulkTemplate'])->name('admin.users.bulk-template');
         Route::get('/admin/users/bulk-credentials/{token}', [AdminController::class, 'downloadBulkCredentials'])->name('admin.users.bulk-credentials');

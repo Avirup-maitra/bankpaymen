@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Storage;
 
 class BankStatementImport
 {
-    public function import(User $user, array $files, string $bank, ?string $account = null, ?int $replaceId = null): array
+    public function import(User $user, array $files, string $bank, ?string $account = null, ?int $replaceId = null, ?array $preParsed = null): array
     {
         $lock = Cache::lock('statement-reconciliation-'.$user->id, 3660);
         if (! $lock->get()) {
@@ -20,20 +20,24 @@ class BankStatementImport
         }
         $paths = [];
         try {
-            return DB::transaction(function () use ($user, $files, $bank, $account, $replaceId, &$paths) {
+            return DB::transaction(function () use ($user, $files, $bank, $account, $replaceId, $preParsed, &$paths) {
                 $replacement = $replaceId ? BankStatement::where('user_id', $user->id)->lockForUpdate()->findOrFail($replaceId) : null;
                 if ($replacement && (count($files) !== 1 || in_array($replacement->status, ['queued', 'running', 'superseded'], true))) {
                     throw new \RuntimeException('Replace one inactive statement at a time. Wait for its current run to finish.');
                 }
                 $statements = [];
-                foreach ($files as $file) {
+                foreach ($files as $idx => $file) {
                     $hash = hash_file('sha256', $file->getRealPath());
-                    $existing = BankStatement::where('user_id', $user->id)->where('bank_type', $bank)->where('file_hash', $hash)->first();
+                    $existing = BankStatement::where('user_id', $user->id)
+                        ->where('bank_type', $bank)
+                        ->where('file_hash', $hash)
+                        ->where('status', '<>', 'superseded')
+                        ->first();
                     if ($existing) {
                         if ($replacement) {
                             throw new \RuntimeException('The replacement must be a new, corrected file. The original is unchanged.');
                         }
-                        if ($account && $account !== $existing->account_number) {
+                        if ($account && ! DirectBrsPaymentBridge::accountNumbersMatch($bank, $account, $existing->account_number)) {
                             throw new \RuntimeException('This file is already imported with a different account number.');
                         }
                         $statements[] = $existing;
@@ -41,7 +45,9 @@ class BankStatementImport
                         continue;
                     }
                     try {
-                        $parsed = app(BankStatementParser::class)->parse($file, $account);
+                        $parsed = ($idx === 0 && $preParsed !== null)
+                            ? $preParsed
+                            : app(BankStatementParser::class)->parse($file, $account);
                     } catch (\RuntimeException $e) {
                         throw new \RuntimeException($file->getClientOriginalName().': '.$e->getMessage(), 0, $e);
                     }
@@ -53,7 +59,7 @@ class BankStatementImport
                         );
                     }
                     if ($replacement) {
-                        if ($replacement->bank_type !== $bank || $replacement->account_number !== $parsed['account_number']
+                        if ($replacement->bank_type !== $bank || ! DirectBrsPaymentBridge::accountNumbersMatch($bank, $replacement->account_number, $parsed['account_number'])
                             || $parsed['date_from'] !== $replacement->date_from->toDateString() || $parsed['date_to'] !== $replacement->date_to->toDateString()) {
                             throw new \RuntimeException('A corrected statement must cover the same bank, account and full date period.');
                         }
@@ -62,6 +68,14 @@ class BankStatementImport
                         }
                         $replacement->update(['status' => 'superseded']);
                         DB::table('statement_payment_claims')->whereIn('bank_statement_line_id', $replacement->lines()->select('id'))->delete();
+                        AuditLog::create([
+                            'user_id' => $user->id,
+                            'action' => 'statement_superseded',
+                            'entity_type' => 'bank_statement',
+                            'entity_id' => $replacement->id,
+                            'metadata' => ['reason' => 'replaced_by_upload', 'replacement_hash' => $hash],
+                            'ip_address' => request()?->ip(),
+                        ]);
                     }
                     $path = $file->store('bank-statements/'.$user->id, 'local');
                     if (! $path) {
@@ -89,7 +103,8 @@ class BankStatementImport
                         $known[$identity] ??= $entry->id;
                     }
                     AuditLog::create(['user_id' => $user->id, 'action' => 'statement_imported', 'entity_type' => 'bank_statement', 'entity_id' => $statement->id,
-                        'metadata' => ['supersedes_id' => $replacement?->id, 'file_hash' => $hash, 'rows' => $statement->row_count, 'debit_total' => $statement->debit_total, 'credit_total' => $statement->credit_total]]);
+                        'metadata' => ['supersedes_id' => $replacement?->id, 'file_hash' => $hash, 'rows' => $statement->row_count, 'debit_total' => $statement->debit_total, 'credit_total' => $statement->credit_total],
+                        'ip_address' => request()?->ip()]);
                     $statements[] = $statement;
                 }
 

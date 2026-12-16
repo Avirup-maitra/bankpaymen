@@ -40,20 +40,20 @@ export function executiveAnimation(isHorizontal = false) {
 }
 
 export function executiveTooltipOptions(valueFormatter) {
-    const dark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    const comfort = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
 
     return {
         enabled: true,
         padding: 12,
         cornerRadius: 8,
         borderWidth: 1,
-        backgroundColor: dark ? 'rgba(15, 28, 46, 0.96)' : 'rgba(255, 255, 255, 0.97)',
-        titleColor: dark ? '#f1f5f9' : '#0f172a',
-        bodyColor: dark ? '#cbd5e1' : '#334155',
-        borderColor: dark ? '#324865' : '#cbd5e1',
-        titleFont: { size: 12, weight: '700' },
-        bodyFont: { size: 12, weight: '500' },
-        boxPadding: 5,
+        backgroundColor: comfort ? 'rgba(255, 255, 255, 0.98)' : 'rgba(255, 255, 255, 0.98)',
+        titleColor: comfort ? '#14283e' : '#0f172a',
+        bodyColor: comfort ? '#27405b' : '#1e293b',
+        borderColor: comfort ? '#b7c9de' : '#cbd5e1',
+        titleFont: { size: 13.5, weight: '700' },
+        bodyFont: { size: 13, weight: '600' },
+        boxPadding: 6,
         usePointStyle: true,
         callbacks: {
             label: valueFormatter,
@@ -82,29 +82,44 @@ export function attachBarNavigation(options, onSelectIndex) {
 
 export function syncChartsTheme(charts, onChartThemeHook = null) {
     const apply = () => {
-        const dark = document.documentElement.classList.contains('dark');
-        const tickColor = dark ? '#c2d1e4' : '#526479';
-        const gridColor = dark ? 'rgba(56, 78, 108, 0.55)' : 'rgba(203, 213, 225, 0.65)';
-        const legendColor = dark ? '#d2dfef' : '#3d4f63';
+        // .dark activates the Crisp Sky & Royal Navy Eye-Care Comfort theme (light canvas).
+        const comfort = document.documentElement.classList.contains('dark');
+        const tickColor = comfort ? '#1d3652' : '#334155';
+        const gridColor = comfort ? 'rgba(148, 175, 204, 0.42)' : 'rgba(148, 163, 184, 0.42)';
+        const legendColor = comfort ? '#14283e' : '#1e293b';
 
         charts.forEach(chart => {
             if (chart.options.plugins?.legend?.labels) {
                 chart.options.plugins.legend.labels.color = legendColor;
+                chart.options.plugins.legend.labels.font = {
+                    ...(chart.options.plugins.legend.labels.font || {}),
+                    size: 13,
+                    weight: '600',
+                };
             }
             if (chart.options.plugins?.tooltip) {
                 Object.assign(chart.options.plugins.tooltip, {
-                    backgroundColor: dark ? 'rgba(15, 28, 46, 0.96)' : 'rgba(255, 255, 255, 0.97)',
-                    titleColor: dark ? '#f1f5f9' : '#0f172a',
-                    bodyColor: dark ? '#cbd5e1' : '#334155',
-                    borderColor: dark ? '#324865' : '#cbd5e1',
+                    backgroundColor: comfort ? 'rgba(255, 255, 255, 0.98)' : 'rgba(255, 255, 255, 0.98)',
+                    titleColor: comfort ? '#14283e' : '#0f172a',
+                    bodyColor: comfort ? '#27405b' : '#1e293b',
+                    borderColor: comfort ? '#b7c9de' : '#cbd5e1',
+                    titleFont: { size: 13.5, weight: '700' },
+                    bodyFont: { size: 13, weight: '600' },
                 });
             }
             Object.values(chart.options.scales || {}).forEach(scale => {
-                if (scale.ticks) scale.ticks.color = tickColor;
+                if (scale.ticks) {
+                    scale.ticks.color = tickColor;
+                    scale.ticks.font = {
+                        ...(scale.ticks.font || {}),
+                        size: 12.5,
+                        weight: '600',
+                    };
+                }
                 if (scale.grid) scale.grid.color = gridColor;
             });
             if (typeof onChartThemeHook === 'function') {
-                onChartThemeHook(chart, dark);
+                onChartThemeHook(chart, false);
             }
             chart.update('none');
         });

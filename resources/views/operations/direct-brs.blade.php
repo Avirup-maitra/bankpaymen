@@ -2,70 +2,95 @@
 <div class="payment-overview reconciliation-workspace">
     <div class="overview-heading">
         <div>
-            <p class="eyebrow">TWO-BOOK BANK RECONCILIATION (FINANCE WORKFLOW)</p>
-            <h1>ERP Cash Book ↔ Bank Statement BRS</h1>
-            <p class="muted">Upload the ERP Cash/Bank Book and the Bank Account Statement side-by-side to automatically match transactions (including N:1 batch payments) and isolate every discrepancy.</p>
+            <p class="eyebrow">BANK RECONCILIATION</p>
+            <h1>Compare Books &amp; Bank Statement</h1>
+            <p class="muted">Upload your ERP Book and Bank Statement. The system matches payments automatically and shows what is still pending.</p>
         </div>
         @can('reconciliation.view')
-            <a class="button secondary" href="{{ route('reconciliation.index') }}">H2H Response Matching ↗</a>
+            <a class="button secondary" href="{{ route('reconciliation.index') }}">Bank Account List</a>
         @endcan
     </div>
     @include('operations.messages')
     <nav class="statement-tabs" aria-label="Reconciliation workflows">
         <a class="active" aria-current="page" href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a>
-        <a href="{{ route('reconciliation.index') }}">ERP cash book (Responses)</a>
-        <a href="{{ route('statements.index') }}">Bank statements & invoices</a>
+        <a href="{{ route('reconciliation.index') }}">Bank Account Master &amp; H2H</a>
+        <a href="{{ route('statements.index') }}">Bank statements &amp; invoices</a>
+        <a href="{{ route('brs.banks') }}">Bank Dashboard</a>
     </nav>
 
     <div class="statement-intro">
-        <section class="report-panel">
-            <p class="eyebrow">01 · ONE-SHOT UPLOAD & RECONCILE</p>
-            <h2>Upload ERP Cash Book + Bank Statement</h2>
-            <p class="notice">First map the ERP ledger name to the exact bank account in the <a href="{{ route('reconciliation.index') }}">account master</a>. Existing successful payment responses can link invoices/check numbers to CMS/UTR numbers. Missing or competing references require review.</p>
+        <section class="report-panel" id="brs-upload-card">
+            <p class="eyebrow">STEP 1 · NEW RECONCILIATION</p>
+            <h2>Upload ERP Book &amp; Bank Statement</h2>
+            <p class="muted">Both files are matched automatically — including combined batch payments, taxes, and bank charges.</p>
+            @if(auth()->user()->canManageBankMappings())
+                <details style="margin:10px 0;" @if($errors->has('erp_bank_name') || $errors->has('account_number')) open @endif>
+                    <summary class="text-link" style="cursor:pointer;"><strong>+ Add a new bank account (no Excel needed)</strong></summary>
+                    <form method="POST" action="{{ route('reconciliation.mappings.store') }}" class="statement-upload" style="margin-top:8px;">
+                        @csrf
+                        <label>Bank name shown in your ERP file<input type="text" name="erp_bank_name" value="{{ old('erp_bank_name') }}" maxlength="190" required placeholder="e.g. SBI CC A/C-101"></label>
+                        <label>Bank<select name="bank_type" required><option value="ICICI" @selected(old('bank_type')==='ICICI')>ICICI</option><option value="SBI" @selected(old('bank_type')==='SBI')>SBI</option></select></label>
+                        <label>Full account number (keep leading zeros)<input type="text" name="account_number" value="{{ old('account_number') }}" maxlength="50" inputmode="numeric" required placeholder="e.g. 000651000129"></label>
+                        <div><button type="submit" class="button secondary">Save bank account</button></div>
+                    </form>
+                </details>
+            @endif
             @can('reconciliation.templates')
-                <div class="template-links"><a href="{{ route('reconciliation.sample', ['kind'=>'mapping','format'=>'xlsx']) }}">Account master Excel template ↓</a><a href="{{ route('reconciliation.sample', ['kind'=>'mapping','format'=>'csv']) }}">Account master CSV template ↓</a></div>
+                <details style="margin:8px 0;">
+                    <summary class="muted" style="cursor:pointer;">Need a sample bank-mapping file?</summary>
+                    <div class="template-links" style="margin:8px 0 0;">
+                        <a href="{{ route('reconciliation.sample', ['kind'=>'mapping','format'=>'xlsx']) }}">Excel sample ↓</a>
+                        <a href="{{ route('reconciliation.sample', ['kind'=>'mapping','format'=>'csv']) }}">CSV sample ↓</a>
+                    </div>
+                </details>
             @endcan
-            <p class="muted">Matches both Debits & Credits directly using Check/UTR/CMS/INFT/GIB references, sums multi-invoice batches, and computes the formal Closing Balance BRS Proof.</p>
             @can('reconciliation.run')
             <form class="statement-upload" method="POST" enctype="multipart/form-data" action="{{ route('brs.upload-run') }}">@csrf
                 <label>Bank
-                    <select name="bank_type" required>
-                        <option value="ICICI" @selected(old('bank_type')==='ICICI')>ICICI</option>
-                        <option value="SBI" @selected(old('bank_type')==='SBI')>SBI</option>
+                    <select name="bank_type" id="brs-upload-bank-type" required>
+                        <option value="ICICI" @selected(old('bank_type', $prefill['bank_type'] ?? null)==='ICICI')>ICICI</option>
+                        <option value="SBI" @selected(old('bank_type', $prefill['bank_type'] ?? null)==='SBI')>SBI</option>
                     </select>
                 </label>
-                <label>Account number (optional if statement header or ERP master supplies it)
-                    <input name="account_number" type="text" inputmode="numeric" maxlength="50" pattern="['_ ]*[0-9]{5,50}" value="{{ old('account_number') }}" placeholder="Keep leading zeros (_ optional)">
+                <label>Account number (optional if inside the file)
+                    <input name="account_number" id="brs-upload-account" type="text" inputmode="numeric" maxlength="50" pattern="['_ ]*[0-9]{5,50}" value="{{ old('account_number', $prefill['account_number'] ?? '') }}" placeholder="Keep leading zeros">
                 </label>
-                <label>ERP Cash Book outgoing-payment column
+                <label>Which column shows payments in your ERP file?
                     <select name="payment_side" required>
-                        <option value="debit" @selected(old('payment_side','debit')==='debit')>Debit column = Payments (AP/Cash Book report)</option>
-                        <option value="credit" @selected(old('payment_side')==='credit')>Credit column = Payments (GL Asset Bank Book)</option>
+                        <option value="debit" @selected(old('payment_side','debit')==='debit')>Debit column (most ERP reports)</option>
+                        <option value="credit" @selected(old('payment_side')==='credit')>Credit column (GL Bank Book)</option>
                     </select>
                 </label>
-                <label>Clearing date tolerance
+                <label>Allowed date gap between ERP &amp; Bank
                     <select name="date_tolerance">
                         @foreach([0,1,2,3,5,7,10,15] as $days)
-                            <option value="{{ $days }}" @selected((int)old('date_tolerance',3)===$days)>± {{ $days }} calendar days</option>
+                            <option value="{{ $days }}" @selected((int)old('date_tolerance',3)===$days)>{{ $days === 0 ? 'Same day only' : ($days === 3 ? 'Up to 3 days (recommended)' : "Up to {$days} days") }}</option>
                         @endforeach
                     </select>
                 </label>
-                <label>1. ERP Cash / Bank Book (.xls, .xlsx, .csv, .doc, .rtf)
+                <label>1. ERP Cash / Bank Book (.xls, .xlsx, .csv)
                     <input type="file" name="erp_file" accept=".xls,.xlsx,.csv,.doc,.rtf" required>
                 </label>
-                <label>2. Bank Account Statement (.xls, .xlsx, .csv)
+                <label>2. Bank Statement (.xls, .xlsx, .csv)
                     <input type="file" name="statement_file" accept=".xls,.xlsx,.csv" required>
                 </label>
-                @include('operations.brs-period-fields')
-                <button class="button primary">Reconcile Two Books Now</button>
+                @include('operations.brs-period-fields', ['prefillFrom' => $prefill['period_from'] ?? '', 'prefillTo' => $prefill['period_to'] ?? ''])
+                <label class="brs-replace-opt">
+                    <input type="checkbox" name="replace_existing_statement" value="1" @checked($errors->any() ? (bool) old('replace_existing_statement') : true)>
+                    <span>
+                        Replace previous active statement if re-uploading a corrected file for the same bank, account &amp; period
+                        <small>Re-uploading the exact same files safely reuses them and creates a fresh recheck run (history is always preserved). Corrected balance-continuous statements supersede the older copy cleanly.</small>
+                    </span>
+                </label>
+                <button class="button primary">Start Reconciliation</button>
             </form>
             @endcan
         </section>
 
         <section class="report-panel">
-            <p class="eyebrow">02 · RE-RUN ALREADY IMPORTED FILES</p>
-            <h2>Pair existing Cash Book & Statement</h2>
-            <p class="muted">Compare any imported ERP Cash Book ({{ $cashBooks->count() }}) against any active Bank Statement ({{ $statements->count() }}).</p>
+            <p class="eyebrow">STEP 2 · RE-RUN UPLOADED FILES</p>
+            <h2>Match files you already uploaded</h2>
+            <p class="muted">Pick one ERP Book ({{ $cashBooks->count() }}) and one Bank Statement ({{ $statements->count() }}) to run again without re-uploading.</p>
             @can('reconciliation.run')
             @if($cashBooks->isNotEmpty() && $statements->isNotEmpty())
             <form class="statement-upload" method="POST" action="{{ route('brs.run') }}">@csrf
@@ -83,18 +108,18 @@
                         @endforeach
                     </select>
                 </label>
-                <label>Clearing date tolerance
+                <label>Allowed date gap between ERP &amp; Bank
                     <select name="date_tolerance">
                         @foreach([0,1,2,3,5,7,10,15] as $days)
-                            <option value="{{ $days }}" @selected($days===3)>± {{ $days }} calendar days</option>
+                            <option value="{{ $days }}" @selected($days===3)>{{ $days === 0 ? 'Same day only' : ($days === 3 ? 'Up to 3 days (recommended)' : "Up to {$days} days") }}</option>
                         @endforeach
                     </select>
                 </label>
-                @include('operations.brs-period-fields')
-                <button class="button secondary">Run Direct Two-Book Match</button>
+                @include('operations.brs-period-fields', ['prefillFrom' => $prefill['period_from'] ?? '', 'prefillTo' => $prefill['period_to'] ?? ''])
+                <button class="button secondary">Re-run Matching</button>
             </form>
             @else
-                <p class="notice">Upload both an ERP Cash Book and a Bank Statement on the left to start your first Two-Book BRS session.</p>
+                <p class="notice">Upload an ERP Book and a Bank Statement on the left to run your first reconciliation.</p>
             @endif
             @endcan
         </section>
@@ -103,8 +128,9 @@
     <section class="report-panel">
         <div class="panel-heading">
             <div>
-                <p class="eyebrow">HISTORY & AUDIT SESSIONS</p>
-                <h2>Two-Book Reconciliation Sessions</h2>
+                <p class="eyebrow">PAST RESULTS</p>
+                <h2>Past Reconciliations</h2>
+                <p class="muted" style="margin:0;">Click <strong>Open Report</strong> to see what matched and what needs follow-up.</p>
             </div>
             <span class="muted">{{ $sessions->total() }} run(s)</span>
         </div>
@@ -112,40 +138,83 @@
             <table class="enterprise-table">
                 <thead>
                     <tr>
-                        <th>Books compared</th>
-                        <th>Account & window</th>
+                        <th>Bank &amp; Month</th>
                         <th>Matched</th>
-                        <th>Unpresented (ERP)</th>
-                        <th>Unbooked (Bank)</th>
-                        <th>BRS Status & Export</th>
+                        <th>Pending in Bank<small style="display:block;font-weight:400;text-transform:none;letter-spacing:0;">In ERP, not yet in Bank</small></th>
+                        <th>Missing in ERP<small style="display:block;font-weight:400;text-transform:none;letter-spacing:0;">In Bank, not yet in ERP</small></th>
+                        <th>Result &amp; Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                 @forelse($sessions as $sess)
+                    @php
+                        $sessErpTotal = (int) ($sess->summary['erp_row_count'] ?? 0);
+                        $sessPct = $sessErpTotal > 0 ? round(100 * $sess->matched_count / $sessErpTotal, 2) : null;
+                        $sessAdjDiff = $sess->summary['adjusted_proof_difference'] ?? null;
+                        $sessBreaks = count($sess->summary['balance_breaks'] ?? []);
+                        $pFrom = $sess->summary['period_from'] ?? $sess->statement->date_from->toDateString();
+                        $pTo = $sess->summary['period_to'] ?? $sess->statement->date_to->toDateString();
+                        $cFrom = \Carbon\Carbon::parse($pFrom);
+                        $cTo = \Carbon\Carbon::parse($pTo);
+                        $monthLabel = ($cFrom->year === $cTo->year && $cFrom->month === $cTo->month)
+                            ? $cFrom->format('F Y')
+                            : $cFrom->format('d M Y').' – '.$cTo->format('d M Y');
+                        $isAllMatched = $sess->status === 'TALLIED';
+                        $isMathBalanced = $sessAdjDiff !== null && \App\Services\BankStatementParser::paise(\App\Support\Money::parse((string) $sessAdjDiff) ?? '0.00') === 0;
+                        $resultLabel = $isAllMatched ? 'All Matched' : ($isMathBalanced ? 'Balanced — Items Pending' : 'Needs Check');
+                        $resultClass = $isAllMatched ? 'status-matched' : ($isMathBalanced ? 'brs-badge-warn' : 'status-rejected');
+                        $maker = $makerUsers->get((int) ($sess->summary['maker_id'] ?? $sess->user_id));
+                        $makerText = $maker ? $maker->name.' (#'.$maker->id.($maker->employee_no ? ' · '.$maker->employee_no : '').')' : null;
+                    @endphp
                     <tr>
                         <td>
-                            <a class="text-link" href="{{ route('brs.show', $sess) }}"><strong>{{ $sess->cashBook->original_filename }}</strong> ↔ {{ $sess->statement->original_filename }}</a>
-                            <small>{{ $sess->created_at->format('d M Y H:i') }} · {{ $sess->cashBook->erp_bank_name }}</small>
+                            <a class="text-link" style="margin:0;font-size:14px;" href="{{ route('brs.show', $sess) }}"><strong>{{ $monthLabel }}</strong> · {{ $sess->cashBook->erp_bank_name }}</a>
+                            <small>A/c <span class="account-number">{{ $sess->statement->account_number }}</span> · Run #{{ $sess->id }} ({{ $sess->created_at->format('d M Y, H:i') }})@if($makerText) · By <strong>{{ $makerText }}</strong>@endif</small>
+                            <small title="{{ $sess->cashBook->original_filename }} ↔ {{ $sess->statement->original_filename }}">{{ \Illuminate\Support\Str::limit($sess->cashBook->original_filename, 28) }} ↔ {{ \Illuminate\Support\Str::limit($sess->statement->original_filename, 28) }}</small>
                         </td>
-                        <td>
-                            <span class="account-number">{{ $sess->statement->account_number }}</span>
-                            <small>± {{ $sess->date_tolerance }}d tolerance · {{ $sess->summary['period_from'] ?? $sess->statement->date_from->toDateString() }}–{{ $sess->summary['period_to'] ?? $sess->statement->date_to->toDateString() }}</small>
+                        <td class="no-wrap" style="min-width:155px;">
+                            <strong>{{ number_format($sess->matched_count) }}@if($sessErpTotal > 0) of {{ number_format($sessErpTotal) }}@endif</strong>
+                            @if($sessPct !== null)
+                                <div class="brs-mini-bar" aria-label="{{ number_format($sessPct, 1) }} percent matched"><span style="width:{{ min(100, $sessPct) }}%"></span></div>
+                                <small><strong>{{ number_format($sessPct, 1) }}% done</strong> · ₹{{ \App\Support\Money::format($sess->matched_amount) }}</small>
+                            @else
+                                <small>₹{{ \App\Support\Money::format($sess->matched_amount) }}</small>
+                            @endif
                         </td>
-                        <td class="amount no-wrap"><strong>{{ number_format($sess->matched_count) }}</strong><small>₹{{ \App\Support\Money::format($sess->matched_amount) }}</small></td>
-                        <td class="amount no-wrap">₹{{ \App\Support\Money::format($sess->unpresented_erp_dr_amount) }}<small>CR in transit: ₹{{ \App\Support\Money::format($sess->uncredited_erp_cr_amount) }}</small></td>
-                        <td class="amount no-wrap">DR ₹{{ \App\Support\Money::format($sess->unbooked_bank_dr_amount) }}<small>CR ₹{{ \App\Support\Money::format($sess->unbooked_bank_cr_amount) }}</small></td>
-                        <td>
-                            <span class="status-badge {{ $sess->status === 'TALLIED' ? 'status-matched' : ($sess->status === 'CRITICAL_VARIANCE' ? 'status-rejected' : 'status-review') }}">{{ str_replace('_', ' ', $sess->status) }}</span>
-                            <div class="template-links">
-                                <a class="text-link" href="{{ route('brs.show', $sess) }}">Inspect ↗</a>
+                        <td class="no-wrap">
+                            <strong>₹{{ \App\Support\Money::format($sess->unpresented_erp_dr_amount) }}</strong>
+                            <small>Paid out (in ERP only)</small>
+                            @if((float) $sess->uncredited_erp_cr_amount > 0)
+                                <small>+ ₹{{ \App\Support\Money::format($sess->uncredited_erp_cr_amount) }} received</small>
+                            @endif
+                        </td>
+                        <td class="no-wrap">
+                            <strong>₹{{ \App\Support\Money::format($sess->unbooked_bank_dr_amount) }}</strong>
+                            <small>Paid out (in Bank only)</small>
+                            @if((float) $sess->unbooked_bank_cr_amount > 0)
+                                <small>+ ₹{{ \App\Support\Money::format($sess->unbooked_bank_cr_amount) }} received</small>
+                            @endif
+                        </td>
+                        <td style="min-width:225px;">
+                            <span class="status-badge {{ $resultClass }}">{{ $resultLabel }}</span>
+                            @if($isMathBalanced)
+                                <small>Math checks out (₹0.00 diff)@if($sessBreaks > 0) · {{ $sessBreaks }} bank-file gap(s)@endif</small>
+                            @elseif($sessAdjDiff !== null)
+                                <small>Difference: <strong>₹{{ \App\Support\Money::format($sessAdjDiff) }}</strong></small>
+                            @endif
+                            <div class="brs-session-actions">
+                                <a class="button primary brs-btn-sm" href="{{ route('brs.show', $sess) }}">Open Report</a>
                                 @can('reconciliation.export')
-                                    <a class="text-link" href="{{ route('brs.export', $sess) }}">CSV Pack ↓</a>
+                                    <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$sess, 'tab' => 'sheet']) }}">BRS Sheet</a>
+                                    <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$sess, 'tab' => 'summary']) }}">Summary</a>
+                                    <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$sess, 'tab' => 'pack']) }}">Final Pack</a>
+                                    <a class="button secondary brs-btn-sm" href="{{ route('brs.export', $sess) }}">CSV ↓</a>
                                 @endcan
                             </div>
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="6" class="empty-results">No Two-Book BRS sessions yet. Upload both books above to reconcile automatically.</td></tr>
+                    <tr><td colspan="5" class="empty-results">No reconciliations yet. Upload your ERP Book and Bank Statement above to begin.</td></tr>
                 @endforelse
                 </tbody>
             </table>

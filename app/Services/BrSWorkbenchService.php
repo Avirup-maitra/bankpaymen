@@ -184,7 +184,7 @@ class BrSWorkbenchService
             ->where('status', '<>', 'superseded')
             ->orderBy('date_from')
             ->orderBy('id')
-            ->get(['id', 'original_filename', 'date_from', 'date_to', 'controls', 'status']);
+            ->get(['id', 'original_filename', 'date_from', 'date_to', 'row_count', 'debit_total', 'credit_total', 'controls', 'status']);
 
         $prevPeer = null;
         $nextPeer = null;
@@ -667,15 +667,43 @@ class BrSWorkbenchService
         $diff = null;
         $status = 'unknown';
 
-        if ($prevClose !== null && $currOpen !== null) {
-            $diffPaise = BankStatementParser::paise((string) $currOpen) - BankStatementParser::paise((string) $prevClose);
-            $diff = BankStatementParser::decimal($diffPaise);
-            $status = $diffPaise === 0 ? 'exact' : 'gap';
-        }
+        $samePeriod = $prev->date_from && $curr->date_from && $prev->date_to && $curr->date_to
+            && $prev->date_from->equalTo($curr->date_from)
+            && $prev->date_to->equalTo($curr->date_to);
 
         $overlapDays = 0;
         if ($prev->date_to->gte($curr->date_from)) {
             $overlapDays = (int) $curr->date_from->diffInDays($prev->date_to) + 1;
+        }
+
+        if ($samePeriod) {
+            $prevOpen = $prev->controls['derived_opening_balance'] ?? null;
+            $currClose = $curr->controls['closing_balance'] ?? null;
+            $identicalTotals = $prevOpen !== null && $currOpen !== null
+                && $prevClose !== null && $currClose !== null
+                && BankStatementParser::paise((string) $prevOpen) === BankStatementParser::paise((string) $currOpen)
+                && BankStatementParser::paise((string) $prevClose) === BankStatementParser::paise((string) $currClose)
+                && BankStatementParser::paise((string) ($prev->debit_total ?? '0.00')) === BankStatementParser::paise((string) ($curr->debit_total ?? '0.00'))
+                && BankStatementParser::paise((string) ($prev->credit_total ?? '0.00')) === BankStatementParser::paise((string) ($curr->credit_total ?? '0.00'))
+                && (int) $prev->row_count === (int) $curr->row_count;
+
+            return [
+                'prev_id' => $prev->id,
+                'prev_name' => $prev->original_filename,
+                'curr_id' => $curr->id,
+                'curr_name' => $curr->original_filename,
+                'prev_closing' => $prevClose,
+                'curr_opening' => $currOpen,
+                'difference' => null,
+                'status' => $identicalTotals ? 'duplicate' : 'same_period_conflict',
+                'overlap_days' => $overlapDays,
+            ];
+        }
+
+        if ($prevClose !== null && $currOpen !== null) {
+            $diffPaise = BankStatementParser::paise((string) $currOpen) - BankStatementParser::paise((string) $prevClose);
+            $diff = BankStatementParser::decimal($diffPaise);
+            $status = $diffPaise === 0 ? 'exact' : 'gap';
         }
 
         return [

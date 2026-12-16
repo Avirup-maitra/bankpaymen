@@ -174,31 +174,6 @@ class BankStatementParser
                         $refs[] = ['type' => 'CHECK', 'value' => $refColClean];
                     }
                 }
-                $change = self::paise($amount) * ($direction === 'CR' ? 1 : -1);
-                if ($balance !== null) {
-                    $current = self::paise($balance);
-                    if ($previousBalance !== null) {
-                        $balanceChecks++;
-                        $balanceDiffPaise = $current - $previousBalance - $change;
-                        if ($balanceDiffPaise !== 0) {
-                            $balanceErrors[] = $sourceRow;
-                            $isDisplayRounding = abs($balanceDiffPaise) <= 10 && max(abs($previousBalance), abs($current)) >= 1000000000;
-                            if (! $isDisplayRounding) {
-                                $balanceReviewRows[] = $sourceRow;
-                                if ($lines) {
-                                    $balanceReviewRows[] = end($lines)['source_row'];
-                                }
-                            }
-                            $balanceDifferences[] = ['row' => $sourceRow, 'expected' => self::decimal($previousBalance + $change), 'actual' => self::decimal($current), 'difference' => self::decimal($balanceDiffPaise)];
-                        }
-                    }
-                    if (! $lines) {
-                        $firstOpening = self::decimal($current - $change);
-                    }
-                    $previousBalance = $current;
-                } else {
-                    $previousBalance = null;
-                }
                 if ($direction === 'DR') {
                     $debits += self::paise($amount);
                 } else {
@@ -232,12 +207,6 @@ class BankStatementParser
                     $ym = substr($date, 0, 7);
                     $monthCounts[$ym] = ($monthCounts[$ym] ?? 0) + 1;
                 }
-                if ($lines && ctype_digit($sequence) && strlen($sequence) <= 9) {
-                    $previous = end($lines);
-                    if ($previous['value_date'] === $date && ctype_digit((string) $previous['source_sequence']) && strlen($previous['source_sequence']) <= 9 && (int) $sequence > (int) $previous['source_sequence'] + 1) {
-                        $sequenceGaps[] = ['row' => $sourceRow, 'from' => $previous['source_sequence'], 'to' => $sequence];
-                    }
-                }
                 $lines[] = ['source_sequence' => $sequence === '' ? null : $sequence, 'source_row' => $sourceRow, 'statement_transaction_id' => $id ?: null, 'value_date' => $date, 'posted_at_text' => $posted ?: null,
                     'narration' => $narration, 'direction' => $direction, 'amount' => $amount, 'balance' => $balance, 'references' => $refs,
                     'status' => StatementReferences::category($narration, $direction, $refs)];
@@ -251,6 +220,57 @@ class BankStatementParser
         if (! $lines) {
             throw new \RuntimeException('The statement contains no transactions.');
         }
+
+        // Verify running balances and sequence gaps in canonical chronological order without rewriting source_row.
+        $dupRowSet = array_fill_keys(array_column($inFileDuplicates, 'row'), true);
+        $orderedResult = BankStatementOrder::orderRows($lines, $dupRowSet);
+        $orderBasis = $orderedResult['basis'];
+        $orderedLines = $orderedResult['rows'];
+        $previousBalance = null;
+        $previousOrdered = null;
+        $closingBalance = null;
+        foreach ($orderedLines as $entry) {
+            if ($orderBasis !== 'source_row' && isset($dupRowSet[$entry['source_row']])) {
+                continue;
+            }
+            $rowNo = $entry['source_row'];
+            $entryDate = $entry['value_date'];
+            $entrySeq = (string) ($entry['source_sequence'] ?? '');
+            $change = self::paise($entry['amount']) * ($entry['direction'] === 'CR' ? 1 : -1);
+            if ($entry['balance'] !== null) {
+                $current = self::paise($entry['balance']);
+                if ($previousBalance !== null) {
+                    $balanceChecks++;
+                    $balanceDiffPaise = $current - $previousBalance - $change;
+                    if ($balanceDiffPaise !== 0) {
+                        $balanceErrors[] = $rowNo;
+                        $isDisplayRounding = abs($balanceDiffPaise) <= 10 && max(abs($previousBalance), abs($current)) >= 1000000000;
+                        if (! $isDisplayRounding) {
+                            $balanceReviewRows[] = $rowNo;
+                            if ($previousOrdered !== null) {
+                                $balanceReviewRows[] = $previousOrdered['source_row'];
+                            }
+                        }
+                        $balanceDifferences[] = ['row' => $rowNo, 'expected' => self::decimal($previousBalance + $change), 'actual' => self::decimal($current), 'difference' => self::decimal($balanceDiffPaise)];
+                    }
+                }
+                if ($previousOrdered === null) {
+                    $firstOpening = self::decimal($current - $change);
+                }
+                $previousBalance = $current;
+            } else {
+                $previousBalance = null;
+            }
+            if ($previousOrdered !== null && ctype_digit($entrySeq) && strlen($entrySeq) <= 9) {
+                $prevSeq = (string) ($previousOrdered['source_sequence'] ?? '');
+                if ($previousOrdered['value_date'] === $entryDate && ctype_digit($prevSeq) && strlen($prevSeq) <= 9 && (int) $entrySeq > (int) $prevSeq + 1) {
+                    $sequenceGaps[] = ['row' => $rowNo, 'from' => $prevSeq, 'to' => $entrySeq];
+                }
+            }
+            $closingBalance = $entry['balance'];
+            $previousOrdered = $entry;
+        }
+
         $dates = array_column($lines, 'value_date');
         arsort($monthCounts);
         $dominantMonth = array_key_first($monthCounts);
@@ -271,12 +291,13 @@ class BankStatementParser
             'debit_total' => self::decimal($debits), 'credit_total' => self::decimal($credits), 'lines' => $lines,
             'controls' => ['account_source' => $accounts ? 'statement_header' : 'user_entered', 'balance_checks' => $balanceChecks,
                 'balance_break_rows' => $balanceErrors, 'unexplained_balance_break_rows' => $unexplainedBalanceBreaks,
-                'balance_differences' => $balanceDifferences, 'derived_opening_balance' => $firstOpening, 'closing_balance' => end($lines)['balance'],
+                'balance_differences' => $balanceDifferences, 'derived_opening_balance' => $firstOpening, 'closing_balance' => $closingBalance,
                 'balance_review_rows' => array_values(array_unique($balanceReviewRows)), 'sequence_gaps' => $sequenceGaps,
                 'in_file_duplicate_rows' => $inFileDuplicates, 'in_file_duplicate_debit' => self::decimal($dupDebits), 'in_file_duplicate_credit' => self::decimal($dupCredits),
                 'unique_debit_total' => self::decimal($debits - $dupDebits), 'unique_credit_total' => self::decimal($credits - $dupCredits),
                 'dominant_month' => $dominantMonth, 'spillover_dates' => $spilloverDates, 'detected_ifsc' => $detectedIfsc,
                 'detected_bank_type' => $detectedIfsc && str_starts_with($detectedIfsc, 'SBIN') ? 'SBI' : ($detectedIfsc && str_starts_with($detectedIfsc, 'ICIC') ? 'ICICI' : null),
+                'order_basis' => $orderBasis,
                 'parser_version' => 3]];
     }
 

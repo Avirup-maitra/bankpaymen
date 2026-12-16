@@ -6,6 +6,7 @@ class Role
 {
     public const ADMIN = 'ADMIN';
     public const SUPERUSER = 'SUPERUSER';
+    public const CORPORATE = 'CORPORATE';
     public const UPLOADER = 'UPLOADER';
     public const VIEWER = 'VIEWER';
 
@@ -14,6 +15,7 @@ class Role
         return [
             self::ADMIN,
             self::SUPERUSER,
+            self::CORPORATE,
             self::UPLOADER,
             self::VIEWER,
         ];

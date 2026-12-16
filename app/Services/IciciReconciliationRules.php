@@ -155,6 +155,8 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
             return true;
         }
         if ($h2hKeys['cms'] && $bm['cms'] && ! array_intersect($h2hKeys['cms'], $bm['cms'])) {
+            // ICICI H2H payment_ref_no (e.g. CMS5619664804) uses a different CMS namespace than statement CMS/001919183384/.
+            // Allow ONLY when both ERP party and H2H beneficiary strictly agree with the bank narration (UTR still fails closed above).
             if ($this->nameEvidence($em['vendor_upper'], $bm) === null || ! $this->strictBeneficiaryAgrees($em, $bm, $h2h)) {
                 return true;
             }
@@ -206,7 +208,8 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
 
     protected function isVendorHintMatch(array $em, array $bm): bool
     {
-        if ($em['is_emp'] && $em['emp_variants']) {
+        $isPayrollContext = $em['is_emp'] && ($em['is_payroll'] || str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
+        if ($isPayrollContext && $em['emp_variants']) {
             if ($this->nameEvidence($em['vendor_upper'], $bm, true, $em['emp_variants']) !== null) {
                 return true;
             }

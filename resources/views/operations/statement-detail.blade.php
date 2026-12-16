@@ -9,7 +9,7 @@
             <p><a class="text-link" href="{{ route('statements.index',['replace'=>$statement->id]) }}">Import a corrected copy of this statement ↗</a></p>
         @endif
     @endcan
-    <nav class="statement-tabs" aria-label="Reconciliation workflows"><a href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a><a href="{{ route('reconciliation.index') }}">ERP cash book (Responses)</a><a class="active" href="{{ route('statements.index') }}">Bank statements & invoices</a></nav>
+    <nav class="statement-tabs" aria-label="Reconciliation workflows"><a href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a><a href="{{ route('reconciliation.index') }}">Bank Account Master &amp; H2H</a><a class="active" href="{{ route('statements.index') }}">Bank statements &amp; invoices</a><a href="{{ route('brs.banks') }}">Bank Dashboard</a></nav>
     @if(in_array($statement->status, ['queued','running']))<div class="notice" role="status">Matching is {{ $statement->status }}. Refresh this page to see the result. Large statements are processed by the queue worker. Previous results, if shown, belong to the last completed run.</div>@endif
     @if($statement->failure_message)<div class="notice" role="alert">{{ $statement->failure_message }}</div>@endif
     @if($statement->controls['balance_break_rows'])<div class="notice" role="alert"><strong>Running balance needs review.</strong> Balance differences occur at source rows {{ implode(', ', array_slice($statement->controls['balance_break_rows'],0,20)) }}{{ count($statement->controls['balance_break_rows']) > 20 ? ' and more' : '' }}.@if(!empty($analytics['in_file_duplicate_rows'])) ({{ count($analytics['in_file_duplicate_rows']) }} duplicate bank-portal posting(s) detected inside this file accounting for ₹{{ \App\Support\Money::format($statement->controls['in_file_duplicate_debit'] ?? '0.00') }} raw DR.)@endif Entries bordering these differences need review; unaffected entries can match. The statement completeness warning remains open even after individual matches are approved. Check the original entries and obtain a corrected statement from Finance.</div>@endif
@@ -27,18 +27,18 @@
         <div class="template-links">
             @if($prev = $analytics['continuity']['prev'])
                 <span>Prior (<a class="text-link" href="{{ route('statements.show', $prev['prev_id']) }}">{{ $prev['prev_name'] }}</a>): Closing ₹{{ \App\Support\Money::format($prev['prev_closing'] ?? 0) }} →
-                @if($prev['status']==='exact') <strong>Exact continuity (₹0.00 diff)</strong> @else <strong>Gap ₹{{ \App\Support\Money::format($prev['difference'] ?? 0) }}</strong> @endif</span>
+                @if($prev['status']==='exact') <strong>Exact continuity (₹0.00 diff)</strong> @elseif($prev['status']==='duplicate') <strong>Duplicate of #{{ $prev['prev_id'] }} (identical totals)</strong> @elseif($prev['status']==='same_period_conflict') <strong>Same period as #{{ $prev['prev_id'] }} (totals differ)</strong> @elseif($prev['status']==='gap') <strong>Gap ₹{{ \App\Support\Money::format($prev['difference'] ?? 0) }}</strong> @else <strong>Insufficient balances</strong> @endif</span>
             @endif
             @if($next = $analytics['continuity']['next'])
                 <span>Next (<a class="text-link" href="{{ route('statements.show', $next['curr_id']) }}">{{ $next['curr_name'] }}</a>): Opening ₹{{ \App\Support\Money::format($next['curr_opening'] ?? 0) }} →
-                @if($next['status']==='exact') <strong>Exact continuity (₹0.00 diff)</strong> @else <strong>Gap ₹{{ \App\Support\Money::format($next['difference'] ?? 0) }}</strong> @endif</span>
+                @if($next['status']==='exact') <strong>Exact continuity (₹0.00 diff)</strong> @elseif($next['status']==='duplicate') <strong>Duplicate copy (identical totals)</strong> @elseif($next['status']==='same_period_conflict') <strong>Same period copy (totals differ)</strong> @elseif($next['status']==='gap') <strong>Gap ₹{{ \App\Support\Money::format($next['difference'] ?? 0) }}</strong> @else <strong>Insufficient balances</strong> @endif</span>
             @endif
         </div>
     </section>
     @endif
 
     <section class="report-panel"><div class="panel-heading"><div><p class="eyebrow">CORPORATE TREASURY & GL SCHEDULE</p><h2>GL nature breakdown</h2><p class="muted">Separates overnight EOD Sweeps (REVERSAL OF SI), Zonal Pool Transfers, BG/LC Commissions, Recoverable Input GST, Statutory Tax Challans, and Genuine Payment Bounces. Click any category to filter lines.</p></div></div>
-        <div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Treasury / GL category</th><th>Suggested Oracle GL bucket</th><th>Unique rows</th><th>Total Debits</th><th>Total Credits</th></tr></thead><tbody>
+        <div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Treasury / GL category</th><th>Suggested Oracle GL bucket</th><th>Unique rows</th><th class="amount">Total Debits</th><th class="amount">Total Credits</th></tr></thead><tbody>
             @foreach($analytics['categories'] as $cat)
             <tr>
                 <td><a class="text-link" href="{{ route('statements.show', [$statement, 'tax_category' => $cat['key']]) }}">{{ $cat['label'] }}</a></td>
@@ -51,7 +51,7 @@
         </tbody></table></div>
         @if(!empty($analytics['bounces']))
         <details open><summary><strong>Payment bounces & genuine reversals ({{ count($analytics['bounces']) }})</strong> — excludes routine EOD REVERSAL OF SI sweeps</summary>
-            <div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Row & Date</th><th>Narration</th><th>UTR / Code</th><th>Dr/Cr</th><th>Amount</th><th>Linked Statement Debit</th></tr></thead><tbody>
+            <div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Row &amp; Date</th><th>Narration</th><th>UTR / Code</th><th>Dr/Cr</th><th class="amount">Amount</th><th>Linked Statement Debit</th></tr></thead><tbody>
                 @foreach($analytics['bounces'] as $b)
                 <tr>
                     <td>Row {{ $b['source_row'] }}<small>{{ $b['value_date'] }}</small></td>
@@ -68,20 +68,20 @@
         @if(!empty($analytics['tax_subtypes']) || !empty($analytics['bg_facilities']) || !empty($analytics['pool_accounts']))
         <div class="template-links">
             @if(!empty($analytics['tax_subtypes']))
-            <details><summary>Statutory tax challans ({{ count($analytics['tax_subtypes']) }} types)</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Challan type</th><th>Entries</th><th>Amount</th></tr></thead><tbody>@foreach($analytics['tax_subtypes'] as $tx)<tr><td>{{ $tx['subtype'] }}</td><td>{{ $tx['count'] }}</td><td class="amount">₹{{ \App\Support\Money::format($tx['amount']) }}</td></tr>@endforeach</tbody></table></div></details>
+            <details><summary>Statutory tax challans ({{ count($analytics['tax_subtypes']) }} types)</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Challan type</th><th>Entries</th><th class="amount">Amount</th></tr></thead><tbody>@foreach($analytics['tax_subtypes'] as $tx)<tr><td>{{ $tx['subtype'] }}</td><td>{{ $tx['count'] }}</td><td class="amount">₹{{ \App\Support\Money::format($tx['amount']) }}</td></tr>@endforeach</tbody></table></div></details>
             @endif
             @if(!empty($analytics['bg_facilities']))
-            <details><summary>Top BG / LC facilities ({{ count($analytics['bg_facilities']) }})</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>BG / LC ref</th><th>Type / period</th><th>Charges</th><th>Fee Reversals</th></tr></thead><tbody>@foreach($analytics['bg_facilities'] as $f)<tr><td><strong>{{ $f['facility_ref'] }}</strong></td><td><small>{{ $f['latest_subtype'] }} {{ $f['latest_period'] ? '· '.$f['latest_period'] : '' }}</small></td><td class="amount">₹{{ \App\Support\Money::format($f['debit']) }}</td><td class="amount">{{ $f['reversal_paise'] ? '₹'.\App\Support\Money::format($f['reversal']) : '—' }}</td></tr>@endforeach</tbody></table></div></details>
+            <details><summary>Top BG / LC facilities ({{ count($analytics['bg_facilities']) }})</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>BG / LC ref</th><th>Type / period</th><th class="amount">Charges</th><th class="amount">Fee Reversals</th></tr></thead><tbody>@foreach($analytics['bg_facilities'] as $f)<tr><td><strong>{{ $f['facility_ref'] }}</strong></td><td><small>{{ $f['latest_subtype'] }} {{ $f['latest_period'] ? '· '.$f['latest_period'] : '' }}</small></td><td class="amount">₹{{ \App\Support\Money::format($f['debit']) }}</td><td class="amount">{{ $f['reversal_paise'] ? '₹'.\App\Support\Money::format($f['reversal']) : '—' }}</td></tr>@endforeach</tbody></table></div></details>
             @endif
             @if(!empty($analytics['pool_accounts']))
-            <details><summary>Top zonal pooling accounts ({{ count($analytics['pool_accounts']) }})</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Counter A/c</th><th>Credits</th><th>Total pooled in</th></tr></thead><tbody>@foreach($analytics['pool_accounts'] as $p)<tr><td class="account-number">{{ $p['account'] }}</td><td>{{ $p['count'] }}</td><td class="amount">₹{{ \App\Support\Money::format($p['amount']) }}</td></tr>@endforeach</tbody></table></div></details>
+            <details><summary>Top zonal pooling accounts ({{ count($analytics['pool_accounts']) }})</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Counter A/c</th><th>Credits</th><th class="amount">Total pooled in</th></tr></thead><tbody>@foreach($analytics['pool_accounts'] as $p)<tr><td class="account-number">{{ $p['account'] }}</td><td>{{ $p['count'] }}</td><td class="amount">₹{{ \App\Support\Money::format($p['amount']) }}</td></tr>@endforeach</tbody></table></div></details>
             @endif
         </div>
         @endif
     </section>
     <section class="report-panel"><div class="panel-heading"><div><h2>Matching & controls</h2><p class="muted">Results use this statement owner’s payment responses. Value Date is compared with payment liquidation date, falling back to transaction date.</p></div></div>
         @if(!empty($statement->controls['balance_differences']))
-        <details><summary>Inspect running-balance differences</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Source row</th><th>Expected balance</th><th>Statement balance</th><th>Difference</th></tr></thead><tbody>
+        <details><summary>Inspect running-balance differences</summary><div class="table-scroll"><table class="enterprise-table"><thead><tr><th>Source row</th><th class="amount">Expected balance</th><th class="amount">Statement balance</th><th class="amount">Difference</th></tr></thead><tbody>
             @foreach($statement->controls['balance_differences'] as $difference)<tr><td>{{ $difference['row'] }}</td><td class="amount">{{ $difference['expected'] }}</td><td class="amount">{{ $difference['actual'] }}</td><td class="amount">{{ $difference['difference'] }}</td></tr>@endforeach
         </tbody></table></div></details>
         @endif
@@ -110,7 +110,7 @@
             <label>Search<input name="q" value="{{ request('q') }}" placeholder="CMS, UTR, description or invoice" maxlength="100"></label>
             <label>Result<select name="status"><option value="">All results</option>@foreach($statuses as $key=>$label)<option value="{{ $key }}" @selected(request('status')===$key)>{{ $label }}</option>@endforeach</select></label>
             <label>Treasury / GL<select name="tax_category"><option value="">All GL natures</option>@foreach($taxCategories as $key=>$cat)<option value="{{ $key }}" @selected(request('tax_category')===$key)>{{ $cat['label'] }}</option>@endforeach</select></label>
-            <label>Sort by<select name="sort">@foreach(['row'=>'Source row','date'=>'Value date','amount'=>'Amount'] as $key=>$label)<option value="{{ $key }}" @selected(request('sort','row')===$key)>{{ $label }}</option>@endforeach</select></label>
+            <label>Sort by<select name="sort">@foreach(['date'=>'Value date','row'=>'Source row','amount'=>'Amount'] as $key=>$label)<option value="{{ $key }}" @selected(request('sort','date')===$key)>{{ $label }}</option>@endforeach</select></label>
             <label>Order<select name="direction"><option value="asc" @selected(request('direction','asc')==='asc')>Ascending</option><option value="desc" @selected(request('direction')==='desc')>Descending</option></select></label>
             <button class="button primary">Apply</button><a class="text-link" href="{{ route('statements.show',$statement) }}">Reset</a>
         </form>

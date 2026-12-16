@@ -62,7 +62,8 @@ return [
             'driver' => 'single',
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
-            'permission' => 0660,
+            // Tighten back to 0660 after `usermod -aG www-data apppay` (otherwise CLI-created logs block Apache).
+            'permission' => 0664,
             'replace_placeholders' => true,
         ],
 
@@ -71,7 +72,8 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'days' => env('LOG_DAILY_DAYS', 14),
-            'permission' => 0660,
+            // Tighten back to 0660 after `usermod -aG www-data apppay` (otherwise CLI-created logs block Apache).
+            'permission' => 0664,
             'replace_placeholders' => true,
         ],
 
@@ -134,7 +136,8 @@ return [
             'path' => storage_path('logs/bank_processing.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'days' => 30,
-            'permission' => 0660,
+            // Tighten back to 0660 after `usermod -aG www-data apppay` (otherwise CLI-created logs block Apache).
+            'permission' => 0664,
             'replace_placeholders' => true,
         ],
 

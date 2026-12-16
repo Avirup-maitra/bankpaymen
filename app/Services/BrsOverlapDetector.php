@@ -86,8 +86,10 @@ class BrsOverlapDetector
         $doubleBankIds = DB::table('direct_brs_line_states as a')
             ->join('direct_brs_line_states as b', 'b.bank_statement_line_id', '=', 'a.bank_statement_line_id')
             ->join('direct_brs_sessions as sb', 'sb.id', '=', 'b.direct_brs_session_id')
+            ->join('bank_statements as bs', 'bs.id', '=', 'sb.bank_statement_id')
             ->where('a.direct_brs_session_id', $session->id)
             ->where('b.direct_brs_session_id', '!=', $session->id)
+            ->where('bs.status', '!=', 'superseded')
             ->where(function ($q) use ($session) {
                 $q->where('sb.erp_cash_book_id', '!=', $session->erp_cash_book_id)
                     ->orWhere('sb.bank_statement_id', '!=', $session->bank_statement_id);
@@ -103,8 +105,10 @@ class BrsOverlapDetector
         $doubleErpIds = DB::table('direct_brs_erp_states as a')
             ->join('direct_brs_erp_states as b', 'b.erp_cash_book_entry_id', '=', 'a.erp_cash_book_entry_id')
             ->join('direct_brs_sessions as sb', 'sb.id', '=', 'b.direct_brs_session_id')
+            ->join('bank_statements as bs', 'bs.id', '=', 'sb.bank_statement_id')
             ->where('a.direct_brs_session_id', $session->id)
             ->where('b.direct_brs_session_id', '!=', $session->id)
+            ->where('bs.status', '!=', 'superseded')
             ->where(function ($q) use ($session) {
                 $q->where('sb.erp_cash_book_id', '!=', $session->erp_cash_book_id)
                     ->orWhere('sb.bank_statement_id', '!=', $session->bank_statement_id);

@@ -57,7 +57,7 @@ class AdminAuditController extends Controller
 
     public function auditLogs(Request $request)
     {
-        abort_unless($request->user()->hasAccess('users.view'), 403);
+        abort_unless($request->user()->isAdmin(), 403);
         [$query, $filters] = $this->filteredAuditQuery($request);
 
         $logs = $query->paginate(50)->withQueryString();
@@ -69,7 +69,7 @@ class AdminAuditController extends Controller
 
     public function exportAuditLogs(Request $request)
     {
-        abort_unless($request->user()->hasAccess('users.view'), 403);
+        abort_unless($request->user()->isAdmin(), 403);
         [$query, $filters] = $this->filteredAuditQuery($request);
 
         AuditLog::create([

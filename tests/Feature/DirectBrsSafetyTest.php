@@ -530,4 +530,66 @@ class DirectBrsSafetyTest extends TestCase
         $run = $this->runBrs($book, $this->statement(), 3, '2026-05-01', '2026-05-31');
         $this->assertSame(2, ErpCashBookEntry::forBrsSession($run)->where('result.brs_status', 'unpresented')->count());
     }
+
+    public function test_source_validation_issues_render_as_compact_bar_and_preserve_details(): void
+    {
+        $run = $this->runBrs($this->book(), $this->statement());
+        $summary = $run->summary ?? [];
+        $summary['source_checks'] = [
+            'Bank value dates are out of source order; verify the cutoff balance against the bank.',
+            'Bank running balances contain unexplained differences after exact in-file duplicates are removed.',
+        ];
+        $summary['balance_breaks'] = [
+            ['row' => 9, 'difference' => '-41958.00'],
+            ['row' => 14, 'difference' => '473402332.19'],
+        ];
+        $summary['statement_breaks_total'] = '473360374.19';
+        $summary['overlap_warnings'] = [
+            'overlapping_statements' => [
+                ['statement_id' => 1, 'account_number' => '000651000129', 'date_from' => '2026-05-01', 'date_to' => '2026-05-31'],
+            ],
+            'double_cleared_bank_lines' => [],
+            'double_cleared_erp_entries' => [],
+        ];
+        $run->update(['summary' => $summary]);
+
+        $this->actingAs($this->owner)
+            ->get(route('brs.show', $run))
+            ->assertOk()
+            ->assertSee('brs-issues-bar', false)
+            ->assertSee('3 file checks flagged')
+            ->assertSee('Value dates out of order')
+            ->assertSee('2 balance breaks')
+            ->assertSee('Overlapping period')
+            ->assertSee('Bank value dates are out of source order; verify the cutoff balance against the bank.')
+            ->assertSee('Row 14')
+            ->assertSee('Statement #1')
+            ->assertDontSee('class="notice brs-source-warning"', false);
+
+        $this->actingAs($this->owner)
+            ->get(route('brs.print', [$run, 'tab' => 'summary']))
+            ->assertOk()
+            ->assertSee('File Checks Flagged (3)')
+            ->assertSee('Value dates out of order')
+            ->assertSee('2 balance breaks');
+
+        $this->actingAs($this->owner)
+            ->get(route('brs.print', [$run, 'tab' => 'pack']))
+            ->assertOk()
+            ->assertSee('Final Management Reconciliation Pack')
+            ->assertSee('Part 1 · Executive Summary')
+            ->assertSee('Part 2 · Manual Match Audit')
+            ->assertSee('Part 3 · Open Exceptions Appendix')
+            ->assertSee('Period Close Status');
+
+        $this->actingAs($this->owner)
+            ->get(route('brs.print', [$run, 'tab' => 'sheet']))
+            ->assertOk()
+            ->assertSee('BANK RECONCILIATION STATEMENT AS ON')
+            ->assertSee('POOLING OF FUND / SISO SWEEPS')
+            ->assertSee('TOTAL A)')
+            ->assertSee('TOTAL B)')
+            ->assertSee('TOTAL C)')
+            ->assertSee('TOTAL D)');
+    }
 }

@@ -8,9 +8,9 @@
         </div>
         <div class="template-links">
             <a class="button secondary" href="{{ route('admin.config') }}">← Configuration</a>
-            @can('users.view')
+            @if(auth()->user()?->isAdmin())
                 <a class="button secondary" href="{{ route('admin.audit-logs') }}">Audit logs</a>
-            @endcan
+            @endif
         </div>
     </div>
 

@@ -154,11 +154,15 @@ class ReconciliationService
         $account = (clone $dated)->whereIn('debit_account_no', $accountNumbers);
 
         // Indexed reference lookup via materialized bank_transaction_references first (no TEXT LIKE scans).
+        foreach ($accountNumbers as $acctNo) {
+            app(BrsResponseReferenceIndex::class)->pending($acctNo);
+        }
         $refKeys = self::referenceLookupKeys((string) $p->reference);
         $indexedIds = $refKeys
             ? DB::table('bank_transaction_references')
                 ->whereIn('account_number', $accountNumbers)
                 ->whereIn('reference_key', $refKeys)
+                ->orderByDesc('bank_transaction_id')
                 ->limit(250)
                 ->pluck('bank_transaction_id')
                 ->all()

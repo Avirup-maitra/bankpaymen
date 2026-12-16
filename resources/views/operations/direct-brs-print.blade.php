@@ -27,9 +27,23 @@
         .sub{display:block;color:#475569;font-size:10px;margin-top:2px}
         .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:32px;padding-top:16px;border-top:1px solid #cbd5e1}
         .sign-box{padding-top:28px;border-top:1px dashed #94a3b8;font-size:11px;color:#475569}
+        .pack-toc{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:14px;font-size:11px;color:#334155}
+        .pack-toc strong{color:#0f172a}
+        .pack-section-banner{margin:0 0 12px;padding:8px 12px;background:#0f172a;color:#fff;border-radius:6px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+        .pack-section-banner h2{margin:0;padding:0;border:0;color:#fff;font-size:14px}
+        .pack-section-banner span{font-size:11px;opacity:.88}
+        .pack-stats-bar{display:flex;flex-wrap:wrap;gap:8px 18px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-size:11px;margin-bottom:12px}
+        .pack-gov-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 8px}
+        .pack-gov-box{border:1px solid #cbd5e1;border-radius:6px;padding:7px 10px;background:#f8fafc;font-size:11px}
+        .pack-gov-box span{display:block;font-size:9.5px;text-transform:uppercase;color:#64748b;font-weight:700}
+        .pack-gov-box strong{display:block;margin-top:2px;color:#0f172a}
+        .pack-break{margin-top:24px}
         @media print{
             body{padding:8px}
             .no-print{display:none!important}
+            .pack-break{page-break-before:always;break-before:page;margin-top:0}
+            .pack-section-banner{background:#f1f5f9!important;color:#0f172a!important;border:1px solid #0f172a;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+            .pack-section-banner h2{color:#0f172a!important}
             table{page-break-inside:auto}
             tr{page-break-inside:avoid;page-break-after:auto}
             thead{display:table-header-group}
@@ -43,9 +57,12 @@
             @if($q !== '') <span class="badge">Filter: "{{ $q }}"</span> @endif
         </div>
         <div style="display:flex;gap:8px">
-            <a class="btn" href="{{ route('brs.show', ['session'=>$session,'tab'=>$tab] + request()->except(['session','tab'])) }}">← Back to Session #{{ $session->id }}</a>
-            <a class="btn" href="{{ route('brs.export', ['session'=>$session,'tab'=>$tab] + request()->except(['session','tab'])) }}">Download Section CSV ↓</a>
-            <button type="button" class="btn primary" onclick="window.print()">Print / Save as PDF 🖨</button>
+            <a class="btn" href="{{ route('brs.show', in_array($tab, ['summary', 'pack'], true) ? $session : (['session'=>$session,'tab'=>$tab] + request()->except(['session','tab']))) }}">← Back to Session #{{ $session->id }}</a>
+            @if(in_array($tab, ['summary', 'pack'], true))
+                <a class="btn" href="{{ route('brs.print', [$session, 'tab' => 'sheet']) }}">1-Page BRS Sheet</a>
+            @endif
+            <a class="btn" href="{{ route('brs.export', in_array($tab, ['summary', 'pack'], true) ? $session : (['session'=>$session,'tab'=>$tab] + request()->except(['session','tab']))) }}">{{ in_array($tab, ['summary', 'pack'], true) ? 'Download Full CSV Pack ↓' : 'Download Section CSV ↓' }}</a>
+            <button type="button" class="btn primary" onclick="window.print()">Print / Save as PDF</button>
         </div>
     </div>
 
@@ -59,12 +76,44 @@
         <div style="text-align:right">
             <p class="meta"><strong>Period:</strong> {{ $session->summary['period_from'] ?? $session->statement->date_from->toDateString() }} to {{ $session->summary['period_to'] ?? $session->statement->date_to->toDateString() }}</p>
             <p class="meta"><strong>Session Status:</strong> {{ str_replace('_', ' ', $session->status) }}</p>
+            @if(!empty($makerUser))
+            @php
+                $makerLabel = $makerUser->name.' (ID #'.$makerUser->id.($makerUser->employee_no ? ' · Emp '.$makerUser->employee_no : '').')';
+            @endphp
+            <p class="meta"><strong>Run By:</strong> {{ $makerLabel }}@if($session->completed_at) · {{ $session->completed_at->timezone(config('app.timezone') ?: 'UTC')->format('d M Y, H:i:s') }}@endif</p>
+            @endif
             <p class="meta"><strong>Printed By:</strong> {{ $printedBy }} · {{ now()->format('d M Y, H:i') }}</p>
         </div>
     </header>
 
+    @if($tab === 'pack' && !empty($execSummary))
+    <div class="pack-toc">
+        <strong>Pack Contents:</strong>
+        <span>Part 1 · Executive Summary &amp; Balance Proof</span>
+        <span>·</span>
+        <span>Part 2 · Manual Match Audit Register ({{ number_format($manualGroups->count()) }} group{{ $manualGroups->count() === 1 ? '' : 's' }})</span>
+        <span>·</span>
+        <span>Part 3 · Open Exceptions Appendix ({{ number_format($erpTotal) }} ERP · {{ number_format($stmtTotal) }} Bank)</span>
+        @if(!empty($auditTrail['events']))
+        <span>·</span>
+        <span>Part 4 · Audit Trail ({{ number_format($auditTrail['total']) }} event{{ $auditTrail['total'] === 1 ? '' : 's' }})</span>
+        @endif
+        <span>·</span>
+        <span>Governance &amp; Sign-Off</span>
+    </div>
+    @endif
+
     <div class="kpi-row">
-        @if($tab === 'manual_matched' && $manualStats)
+        @if(in_array($tab, ['summary', 'pack'], true) && !empty($execSummary))
+        @php
+            $cov = $execSummary['coverage'];
+            $bridge = $execSummary['balance_bridge'];
+        @endphp
+        <div class="kpi-box"><span>ERP Reconciled</span><strong>{{ number_format($cov['erp_match_pct'], 2) }}% ({{ number_format($cov['erp_matched_count']) }}/{{ number_format($cov['erp_total_count']) }})</strong><span class="sub">Auto: {{ number_format($cov['erp_matched_auto_count']) }} · Manual: {{ number_format($cov['erp_matched_manual_count']) }}</span></div>
+        <div class="kpi-box"><span>Matched Amount</span><strong>₹{{ \App\Support\Money::format($cov['erp_matched_amount']) }}</strong><span class="sub">{{ number_format($cov['erp_value_pct'], 2) }}% of in-period ERP value</span></div>
+        <div class="kpi-box"><span>Open ERP Items</span><strong>{{ number_format($cov['erp_open_count']) }} (₹{{ \App\Support\Money::format($cov['erp_open_amount']) }})</strong><span class="sub">DR ₹{{ \App\Support\Money::format($cov['erp_open_dr_amount']) }} · CR ₹{{ \App\Support\Money::format($cov['erp_open_cr_amount']) }}</span></div>
+        <div class="kpi-box"><span>Adjusted Proof Diff</span><strong>{{ $bridge['adjusted_proof_diff'] !== null ? '₹'.\App\Support\Money::format($bridge['adjusted_proof_diff']) : 'N/A' }}</strong><span class="sub">SISO excluded: {{ number_format($cov['bank_siso_count']) }} txn(s)</span></div>
+        @elseif($tab === 'manual_matched' && $manualStats)
         <div class="kpi-box"><span>Manual Match Groups</span><strong>{{ number_format($manualStats['group_count']) }} group(s)</strong><span class="sub">{{ $manualStats['exact_groups'] }} exact · {{ $manualStats['variance_groups'] }} authorized variance</span></div>
         <div class="kpi-box"><span>ERP Reconciled Manually</span><strong>{{ number_format($manualStats['erp_count']) }} rows</strong><span class="sub">Total: ₹{{ \App\Support\Money::format($manualStats['erp_amount']) }}</span></div>
         <div class="kpi-box"><span>Bank Reconciled Manually</span><strong>{{ number_format($manualStats['bank_count']) }} rows</strong><span class="sub">Total: ₹{{ \App\Support\Money::format($manualStats['bank_amount']) }}</span></div>
@@ -81,8 +130,168 @@
         {{ $session->summary['rounding_adjustments']['group_count'] ?? 0 }} adjusted allocation(s);
         signed automatic adjustment ₹{{ $session->summary['rounding_adjustments']['net'] ?? '0.00' }};
         signed manual adjustment ₹{{ $session->summary['manual_variance_net'] ?? '0.00' }}. Source amounts are unchanged.</p>
-    @if($tab === 'manual_matched')
+    @if(in_array($tab, ['summary', 'pack'], true) && !empty($execSummary))
+    @php
+        $cov = $execSummary['coverage'];
+        $verdict = $execSummary['verdict'];
+        $bridge = $execSummary['balance_bridge'];
+        $verdictBg = $verdict['tone'] === 'ok' ? '#ecfdf5' : ($verdict['tone'] === 'warn' ? '#fffbeb' : '#fef2f2');
+        $verdictBorder = $verdict['tone'] === 'ok' ? '#86efac' : ($verdict['tone'] === 'warn' ? '#fcd34d' : '#fca5a5');
+    @endphp
+    <div style="border:1px solid {{ $verdictBorder }};background:{{ $verdictBg }};border-radius:6px;padding:10px 14px;margin-bottom:14px">
+        <strong>{{ $verdict['headline'] }}</strong>
+        <span class="sub" style="color:#1e293b;margin-top:3px">{{ $verdict['detail'] }} Close status: <strong>{{ $session->close_status ?: 'OPEN' }}</strong>@if($session->oracle_batch_ref) · Oracle Ref: {{ $session->oracle_batch_ref }}@endif</span>
+    </div>
+    @if(!empty($execSummary['source_issues']['has_issues']))
+    @php
+        $printIssues = $execSummary['source_issues'];
+    @endphp
+    <div style="border:1px solid #f0d08a;border-left:3px solid #d97706;background:#fffaf0;color:#78350f;border-radius:6px;padding:8px 12px;margin-bottom:14px;font-size:11px">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:5px">
+            <strong>File Checks Flagged ({{ $printIssues['count'] }}):</strong>
+            @foreach($printIssues['items'] as $issue)
+                <span class="badge" style="background:#fef3c7;border:1px solid #f5d27a;color:#92400e">{{ $issue['chip'] }}</span>
+            @endforeach
+        </div>
+        <ul style="margin:0;padding-left:16px;line-height:1.45">
+            @foreach($printIssues['items'] as $issue)
+                <li><strong>{{ $issue['title'] }}:</strong> {{ $issue['detail'] }}@if(!empty($issue['metric'])) <span style="color:#92400e">({{ $issue['metric'] }})</span>@endif</li>
+            @endforeach
+        </ul>
+    </div>
+    @endif
+
+    @if($tab === 'pack')
+    <div class="pack-section-banner">
+        <h2>Part 1 · Executive Summary &amp; Balance Proof</h2>
+        <span>{{ number_format($cov['erp_match_pct'], 2) }}% ERP reconciled · {{ number_format($cov['erp_matched_auto_count']) }} auto · {{ number_format($cov['erp_matched_manual_count']) }} manual</span>
+    </div>
+    @endif
+    <h2>1. Formal Closing Balance Reconciliation Proof</h2>
+    <table>
+        <thead><tr><th>BRS Line Item</th><th class="num">Amount (INR)</th><th>Explanation</th></tr></thead>
+        <tbody>
+            <tr><td>Closing Balance as per Bank Statement</td><td class="num">{{ $bridge['bank_closing'] !== null ? '₹'.\App\Support\Money::format($bridge['bank_closing']) : 'N/A' }}</td><td>Derived opening: {{ $bridge['bank_opening'] !== null ? '₹'.\App\Support\Money::format($bridge['bank_opening']) : '—' }}</td></tr>
+            <tr><td>Less: Open ERP Debits ({{ number_format($cov['erp_open_dr_count']) }} items)</td><td class="num">-₹{{ \App\Support\Money::format($bridge['open_erp_dr']) }}</td><td>Unpresented payments / unresolved ERP debits</td></tr>
+            <tr><td>Add: Open ERP Credits ({{ number_format($cov['erp_open_cr_count']) }} items)</td><td class="num">+₹{{ \App\Support\Money::format($bridge['open_erp_cr']) }}</td><td>Deposits / transfers in transit</td></tr>
+            <tr><td>Add: Open Operational Bank Debits ({{ number_format($cov['bank_open_dr_count']) }} lines)</td><td class="num">+₹{{ \App\Support\Money::format($bridge['open_bank_dr']) }}</td><td>Unbooked charges, taxes, bounces &amp; payouts (SISO excluded)</td></tr>
+            <tr><td>Less: Open Operational Bank Credits ({{ number_format($cov['bank_open_cr_count']) }} lines)</td><td class="num">-₹{{ \App\Support\Money::format($bridge['open_bank_cr']) }}</td><td>Unbooked collections / return credits (SISO excluded)</td></tr>
+            <tr><td>Sweep-In / Sweep-Out Facility (SISO Memo, {{ number_format($cov['bank_siso_count']) }} txns)</td><td class="num">DR ₹{{ \App\Support\Money::format($bridge['siso_dr']) }} / CR -₹{{ \App\Support\Money::format($bridge['siso_cr']) }}</td><td>Isolated facility sweeps (Net CR−DR: ₹{{ \App\Support\Money::format($bridge['siso_net']) }})</td></tr>
+            <tr><td>Authorized Rounding / Manual Variance Adjustments (Net)</td><td class="num">₹{{ \App\Support\Money::format($bridge['total_adj_net']) }}</td><td>Auto rounding: ₹{{ \App\Support\Money::format($bridge['rounding_adj_net']) }} · Manual: ₹{{ \App\Support\Money::format($bridge['manual_var_net']) }}</td></tr>
+            <tr><td><strong>Derived Reconciled Book Balance</strong></td><td class="num"><strong>{{ $bridge['reconciled_from_bank'] !== null ? '₹'.\App\Support\Money::format($bridge['reconciled_from_bank']) : '—' }}</strong></td><td>Compared against ERP closing balance below</td></tr>
+            <tr><td>ERP Cash Book Closing Balance at Cutoff</td><td class="num">{{ $bridge['erp_closing'] !== null ? '₹'.\App\Support\Money::format($bridge['erp_closing']) : 'N/A' }}</td><td>Raw proof difference: {{ $bridge['raw_proof_diff'] !== null ? '₹'.\App\Support\Money::format($bridge['raw_proof_diff']) : '—' }}</td></tr>
+            <tr><td>Less: Prior-Period Opening Diff &amp; Statement Breaks (Signed)</td><td class="num">Opening: {{ $bridge['opening_diff'] !== null ? '₹'.\App\Support\Money::format($bridge['opening_diff']) : 'N/A' }} / Breaks: ₹{{ \App\Support\Money::format($bridge['breaks_total']) }}</td><td>{{ $bridge['breaks_count'] }} bank statement running-balance break(s)</td></tr>
+            <tr style="background:#f1f5f9"><td><strong>Adjusted Allocation Proof Difference</strong></td><td class="num"><strong>{{ $bridge['adjusted_proof_diff'] !== null ? '₹'.\App\Support\Money::format($bridge['adjusted_proof_diff']) : 'N/A' }}</strong></td><td><strong>₹0.00 confirms exact allocation arithmetic</strong></td></tr>
+        </tbody>
+    </table>
+
+    <h2>2. Reconciliation Coverage by Match Method ({{ number_format($cov['erp_matched_count']) }} ERP Entries)</h2>
+    @if(!empty($execSummary['rule_breakdown']))
+    <table>
+        <thead><tr><th>Match Method</th><th>Mode</th><th class="num">ERP Entries</th><th class="num">% of Matched</th><th class="num">Amount (INR)</th></tr></thead>
+        <tbody>
+            @foreach($execSummary['rule_breakdown'] as $rb)
+            <tr>
+                <td><strong>{{ $rb['label'] }}</strong><span class="sub">{{ $rb['detail'] }}</span></td>
+                <td><span class="badge">{{ $rb['source'] === 'manual' ? 'Manual' : 'Auto' }}</span></td>
+                <td class="num">{{ number_format($rb['count']) }}</td>
+                <td class="num">{{ number_format($rb['share_pct'], 2) }}%</td>
+                <td class="num">₹{{ \App\Support\Money::format($rb['amount']) }}</td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @else
+        <p class="meta">No matched entries in this session.</p>
+    @endif
+
+    <h2>3. Open ERP Exceptions by Reason ({{ number_format($cov['erp_open_count']) }} Entries · ₹{{ \App\Support\Money::format($cov['erp_open_amount']) }})</h2>
+    @if(!empty($execSummary['exception_breakdown']))
+    <table>
+        <thead><tr><th>Exception Reason</th><th class="num">DR (Count / INR)</th><th class="num">CR (Count / INR)</th><th class="num">Total (Count / INR)</th><th>Recommended Action</th></tr></thead>
+        <tbody>
+            @foreach($execSummary['exception_breakdown'] as $eb)
+            <tr>
+                <td><strong>{{ $eb['label'] }}</strong></td>
+                <td class="num">{{ $eb['dr_count'] }} · ₹{{ \App\Support\Money::format($eb['dr_amount']) }}</td>
+                <td class="num">{{ $eb['cr_count'] }} · ₹{{ \App\Support\Money::format($eb['cr_amount']) }}</td>
+                <td class="num"><strong>{{ $eb['total_count'] }} · ₹{{ \App\Support\Money::format($eb['total_amount']) }}</strong></td>
+                <td>{{ $eb['action'] }}</td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @else
+        <p class="meta">Zero open ERP entries — all in-period entries are reconciled.</p>
+    @endif
+
+    <h2>4. Open Operational Bank Lines by Nature ({{ number_format($cov['bank_open_count']) }} Lines · SISO Excluded)</h2>
+    @if(!empty($execSummary['bank_open_breakdown']))
+    <table>
+        <thead><tr><th>Category</th><th class="num">Rows</th><th class="num">Debits (INR)</th><th class="num">Credits (INR)</th><th class="num">Total Volume (INR)</th></tr></thead>
+        <tbody>
+            @foreach($execSummary['bank_open_breakdown'] as $bb)
+            <tr>
+                <td><strong>{{ $bb['label'] }}</strong></td>
+                <td class="num">{{ number_format($bb['count']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bb['dr_amount']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bb['cr_amount']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bb['total_amount']) }}</td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @else
+        <p class="meta">Zero open operational bank lines.</p>
+    @endif
+
+    @if(!empty($ageing) && $ageing['total_count'] > 0)
+    <h2>5. Open ERP Item Ageing (as of {{ $ageing['as_of'] }})</h2>
+    <table>
+        <thead><tr><th>Bucket (Days)</th><th class="num">Items</th><th class="num">Unpresented DR</th><th class="num">Uncredited CR</th><th class="num">Total (INR)</th></tr></thead>
+        <tbody>
+            @foreach($ageing['buckets'] as $bKey => $bData)
+            <tr>
+                <td>{{ str_replace('_', '–', $bKey) }}</td>
+                <td class="num">{{ number_format($bData['count']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bData['dr_amount']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bData['cr_amount']) }}</td>
+                <td class="num">₹{{ \App\Support\Money::format($bData['total_amount']) }}</td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @endif
+
+    @if(!empty($execSummary['next_actions']))
+    <h2>6. Recommended Next Actions &amp; Period Notes</h2>
+    <ul style="margin:0 0 14px;padding-left:20px;font-size:11px;line-height:1.6">
+        @foreach($execSummary['next_actions'] as $act)
+        <li>{{ $act['label'] }}</li>
+        @endforeach
+    </ul>
+    @endif
+    <p class="meta">Scope note: Out-of-period ERP rows excluded: {{ number_format($cov['erp_outside_count']) }} · Duplicate / out-of-period bank rows excluded: {{ number_format($cov['bank_excluded_count']) }} · SISO facility sweeps isolated: {{ number_format($cov['bank_siso_count']) }}@if(($session->summary['bank_order_basis'] ?? 'source_row') !== 'source_row') · Bank order restored via {{ str_replace('_', ' ', $session->summary['bank_order_basis']) }} (original row numbers kept)@endif.</p>
+    @endif
+
+    @if(in_array($tab, ['manual_matched', 'pack'], true))
+    @if($tab === 'pack')
+    <div class="pack-break"></div>
+    <div class="pack-section-banner">
+        <h2>Part 2 · Manual Match Audit &amp; Criteria Register</h2>
+        <span>{{ number_format($manualGroups->count()) }} group(s){{ $manualStats ? ' · '.$manualStats['exact_groups'].' exact · '.$manualStats['variance_groups'].' authorized variance' : '' }}</span>
+    </div>
+    @if($manualStats && $manualGroups->isNotEmpty())
+    <div class="pack-stats-bar">
+        <span><strong>Groups:</strong> {{ number_format($manualStats['group_count']) }}</span>
+        <span><strong>ERP Rows:</strong> {{ number_format($manualStats['erp_count']) }} (₹{{ \App\Support\Money::format($manualStats['erp_amount']) }})</span>
+        <span><strong>Bank Lines:</strong> {{ number_format($manualStats['bank_count']) }} (₹{{ \App\Support\Money::format($manualStats['bank_amount']) }})</span>
+        <span><strong>Authorized Variance:</strong> ₹{{ \App\Support\Money::format($manualStats['variance_total']) }}</span>
+    </div>
+    @endif
+    @else
     <h2>Side-by-Side Manually Reconciled Audit &amp; Criteria Register ({{ number_format($manualGroups->count()) }} group(s))</h2>
+    @endif
     @if($manualGroups->isNotEmpty())
     <table>
         <thead>
@@ -138,9 +347,18 @@
         </tbody>
     </table>
     @else
-        <p class="meta" style="padding:20px 0">Zero manually reconciled entries match this section and filter.</p>
+        <p class="meta" style="padding:16px 0">{{ $tab === 'pack' ? 'No manual side-by-side matches recorded in this session — all reconciled entries were matched automatically.' : 'Zero manually reconciled entries match this section and filter.' }}</p>
     @endif
-    @else
+    @endif
+
+    @if(!in_array($tab, ['summary', 'manual_matched'], true))
+    @if($tab === 'pack')
+    <div class="pack-break"></div>
+    <div class="pack-section-banner">
+        <h2>Part 3 · Open Exceptions Appendix (Action Required)</h2>
+        <span>{{ number_format($erpTotal) }} ERP (DR ₹{{ \App\Support\Money::format($erpDrTotal) }} · CR ₹{{ \App\Support\Money::format($erpCrTotal) }}) · {{ number_format($stmtTotal) }} Bank Ops (DR ₹{{ \App\Support\Money::format($bankDrTotal) }} · CR ₹{{ \App\Support\Money::format($bankCrTotal) }})</span>
+    </div>
+    @endif
     @if($erpRows->isNotEmpty())
     <h2>ERP Cash Book Entries ({{ number_format($erpTotal) }}@if($erpTotal > $erpRows->count()) · showing first {{ $erpRows->count() }}@endif)</h2>
     <table>
@@ -211,6 +429,59 @@
     @if($erpRows->isEmpty() && $stmtRows->isEmpty())
         <p class="meta" style="padding:20px 0">Zero entries match this section and filter.</p>
     @endif
+    @endif
+
+    @if($tab === 'pack')
+    @if(!empty($auditTrail['events']))
+    <div class="pack-break"></div>
+    <div class="pack-section-banner">
+        <h2>Part 4 · Reconciliation Audit Trail (Who Did What &amp; When)</h2>
+        <span>{{ number_format($auditTrail['total']) }} event{{ $auditTrail['total'] === 1 ? '' : 's' }}@if(!empty($auditTrail['truncated'])) (latest {{ count($auditTrail['events']) }} shown)@endif</span>
+    </div>
+    <table>
+        <thead>
+            <tr>
+                <th>Timestamp</th>
+                <th>User &amp; ID / Emp #</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>IP Address</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($auditTrail['events'] as $ev)
+            <tr>
+                <td style="white-space:nowrap"><strong>{{ $ev['timestamp'] }}</strong></td>
+                <td>
+                    <strong>{{ $ev['user_name'] }}</strong>
+                    @php
+                        $evMetaParts = [$ev['user_id'] ? 'ID #'.$ev['user_id'] : 'System'];
+                        if ($ev['user_employee_no']) {
+                            $evMetaParts[] = 'Emp '.$ev['user_employee_no'];
+                        }
+                        if ($ev['user_role']) {
+                            $evMetaParts[] = str_replace('_', ' ', $ev['user_role']);
+                        }
+                    @endphp
+                    <span class="sub">{{ implode(' · ', $evMetaParts) }}</span>
+                </td>
+                <td style="white-space:nowrap"><span class="badge">{{ $ev['action_label'] }}</span></td>
+                <td>{{ $ev['detail'] }}</td>
+                <td style="white-space:nowrap;font-family:ui-monospace,monospace">{{ $ev['ip_address'] }}</td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @if(!empty($auditTrail['truncated']))
+        <p class="meta">Showing latest {{ count($auditTrail['events']) }} of {{ number_format($auditTrail['total']) }} recorded audit event(s). Full history is retained in the system audit log.</p>
+    @endif
+    @endif
+    <div class="pack-gov-grid">
+        <div class="pack-gov-box"><span>Period Close Status</span><strong>{{ $session->close_status ?: 'OPEN' }}</strong></div>
+        <div class="pack-gov-box"><span>Oracle Batch / Req ID</span><strong>{{ $session->oracle_batch_ref ?: 'Not assigned' }}</strong></div>
+        <div class="pack-gov-box"><span>Approved At</span><strong>{{ $session->approved_at ? $session->approved_at->format('d M Y, H:i') : 'Pending approval' }}</strong></div>
+        <div class="pack-gov-box"><span>Posted At</span><strong>{{ $session->oracle_posted_at ? $session->oracle_posted_at->format('d M Y, H:i') : 'Pending posting' }}</strong></div>
+    </div>
     @endif
 
     <footer class="signoff">
