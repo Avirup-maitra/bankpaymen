@@ -40,6 +40,16 @@
             <strong>{{ $metrics['privileged_without_mfa'] === 0 ? 'ALL ON' : $metrics['privileged_without_mfa'].' OFF' }}</strong>
             <small>{{ $metrics['users_mfa_enabled'] }} / {{ $metrics['users_total'] }} total users enabled</small>
         </div>
+        <div class="metric">
+            <span>Disk Space Free</span>
+            <strong>{{ $metrics['disk_free_gb'] !== null ? $metrics['disk_free_gb'].' GB' : 'N/A' }}</strong>
+            <small>{{ $metrics['disk_total_gb'] !== null ? $metrics['disk_free_pct'].'% free of '.$metrics['disk_total_gb'].' GB' : 'Unavailable' }}</small>
+        </div>
+        <div class="metric">
+            <span>Latest Local Backup</span>
+            <strong>{{ !empty($metrics['latest_backup']) ? $metrics['latest_backup']['size_mb'].' MB' : 'NONE FOUND' }}</strong>
+            <small>{{ !empty($metrics['latest_backup']) ? $metrics['latest_backup']['modified_ist'] : 'No backup file in storage/app/backups' }}</small>
+        </div>
     </div>
 
     <section class="report-panel">
@@ -56,6 +66,22 @@
             </table>
         </div>
     </section>
+
+    @if(!empty($metrics['failed_breakdown']))
+    <section class="report-panel">
+        <h2>Failed jobs summary ({{ number_format($metrics['failed_jobs']) }} recorded)</h2>
+        <div class="table-scroll">
+            <table class="enterprise-table">
+                <thead><tr><th>Error</th><th>Count</th><th>Latest</th></tr></thead>
+                <tbody>
+                @foreach($metrics['failed_breakdown'] as $errMsg => $info)
+                    <tr><td><small><code>{{ $errMsg }}</code></small></td><td><strong>{{ $info['count'] }}</strong></td><td class="no-wrap">{{ $info['latest'] }}</td></tr>
+                @endforeach
+                </tbody>
+            </table>
+        </div>
+    </section>
+    @endif
 
     <section class="report-panel">
         <h2>Rejected inbox error files (<code>.error.txt</code>)</h2>
@@ -96,11 +122,11 @@
         @else
             <div class="table-scroll">
                 <table class="enterprise-table">
-                    <thead><tr><th>Time</th><th>Action</th><th>IP</th><th>Details</th></tr></thead>
+                    <thead><tr><th>Time (IST)</th><th>Action</th><th>IP</th><th>Details</th></tr></thead>
                     <tbody>
                     @foreach($recentLogins as $ev)
                         <tr>
-                            <td class="no-wrap">{{ $ev->created_at?->format('d M Y H:i:s') }}</td>
+                            <td class="no-wrap">{{ $ev->created_at?->timezone('Asia/Kolkata')->format('d M Y, H:i:s') }} IST</td>
                             <td><code>{{ $ev->action }}</code></td>
                             <td class="account-number">{{ $ev->ip_address ?? '—' }}</td>
                             <td><small><code>{{ json_encode($ev->metadata ?? [], JSON_UNESCAPED_SLASHES) }}</code></small></td>

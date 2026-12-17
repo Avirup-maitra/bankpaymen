@@ -120,6 +120,11 @@
         <div class="kpi-box"><span>Matched Amount</span><strong>₹{{ \App\Support\Money::format($cov['erp_matched_amount']) }}</strong><span class="sub">{{ number_format($cov['erp_value_pct'], 2) }}% of in-period ERP value</span></div>
         <div class="kpi-box"><span>Open ERP Items</span><strong>{{ number_format($cov['erp_open_count']) }} (₹{{ \App\Support\Money::format($cov['erp_open_amount']) }})</strong><span class="sub">DR ₹{{ \App\Support\Money::format($cov['erp_open_dr_amount']) }} · CR ₹{{ \App\Support\Money::format($cov['erp_open_cr_amount']) }}</span></div>
         <div class="kpi-box"><span>Adjusted Proof Diff</span><strong>{{ $bridge['adjusted_proof_diff'] !== null ? '₹'.\App\Support\Money::format($bridge['adjusted_proof_diff']) : 'N/A' }}</strong><span class="sub">SISO excluded: {{ number_format($cov['bank_siso_count']) }} txn(s)</span></div>
+        @elseif($tab === 'date_diff' && !empty($dateDiffStats))
+        <div class="kpi-box"><span>Date-Gap Groups</span><strong>{{ number_format($dateDiffStats['group_count']) }} group(s)</strong><span class="sub">Auto: {{ $dateDiffStats['auto_groups'] }} · Manual: {{ $dateDiffStats['manual_groups'] }}</span></div>
+        <div class="kpi-box"><span>ERP / Bank Rows</span><strong>{{ number_format($dateDiffStats['erp_count']) }} / {{ number_format($dateDiffStats['bank_count']) }}</strong><span class="sub">Total ERP: ₹{{ \App\Support\Money::format($dateDiffStats['erp_amount']) }}</span></div>
+        <div class="kpi-box"><span>Clearing Direction</span><strong>{{ $dateDiffStats['bank_later_groups'] }} Later · {{ $dateDiffStats['bank_earlier_groups'] }} Earlier</strong><span class="sub">Mixed: {{ $dateDiffStats['mixed_groups'] }}</span></div>
+        <div class="kpi-box"><span>Max Date Gap</span><strong>{{ number_format($dateDiffStats['max_abs_lag']) }} day{{ $dateDiffStats['max_abs_lag'] === 1 ? '' : 's' }}</strong><span class="sub">Tolerance: ±{{ $session->date_tolerance }}d</span></div>
         @elseif($tab === 'manual_matched' && $manualStats)
         <div class="kpi-box"><span>Manual Match Groups</span><strong>{{ number_format($manualStats['group_count']) }} group(s)</strong><span class="sub">{{ $manualStats['exact_groups'] }} exact · {{ $manualStats['variance_groups'] }} authorized variance</span></div>
         <div class="kpi-box"><span>ERP Reconciled Manually</span><strong>{{ number_format($manualStats['erp_count']) }} rows</strong><span class="sub">Total: ₹{{ \App\Support\Money::format($manualStats['erp_amount']) }}</span></div>
@@ -358,7 +363,7 @@
     @endif
     @endif
 
-    @if(!in_array($tab, ['summary', 'manual_matched'], true))
+    @if(!in_array($tab, ['summary', 'manual_matched', 'date_diff'], true))
     @if($tab === 'pack')
     <div class="pack-break"></div>
     <div class="pack-section-banner">
@@ -483,6 +488,75 @@
         <p class="meta">Showing latest {{ count($auditTrail['events']) }} of {{ number_format($auditTrail['total']) }} recorded audit event(s). Full history is retained in the system audit log.</p>
     @endif
     @endif
+    @endif
+    @if($tab === 'date_diff' || ($tab === 'pack' && !empty($dateDiffGroups) && $dateDiffGroups->isNotEmpty()))
+    @if($tab === 'pack')
+    <div class="pack-break"></div>
+    <div class="pack-section-banner">
+        <h2>Part 5 · Date Differences Appendix (ERP Date vs Bank Value Date)</h2>
+        <span>{{ number_format($dateDiffGroups->count()) }} group(s) · Max lag {{ (int) ($dateDiffStats['max_abs_lag'] ?? 0) }}d</span>
+    </div>
+    @else
+    <h2>Matched Transactions Where ERP Date &amp; Bank Value Date Differ ({{ number_format($dateDiffGroups->count()) }} group(s))</h2>
+    @endif
+    @if($dateDiffGroups->isNotEmpty())
+    <table>
+        <thead>
+            <tr>
+                <th>Date Gap (Bank − ERP)</th>
+                <th>ERP Cash Book Entry(s)</th>
+                <th>Bank Statement Line(s)</th>
+                <th>Why It Was Matched</th>
+                <th class="num">ERP / Bank (INR)</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($dateDiffGroups as $grp)
+            <tr>
+                <td>
+                    <span class="badge">{{ $grp['lag_label'] }}</span>
+                    <span class="sub"><strong>ERP:</strong> {{ $grp['erp_date_label'] }}</span>
+                    <span class="sub"><strong>Bank:</strong> {{ $grp['bank_date_label'] }}</span>
+                    <span class="sub">{{ $grp['cardinality'] }} · {{ $grp['is_manual'] ? 'Manual' : 'Auto' }}</span>
+                </td>
+                <td>
+                    @foreach($grp['erp_rows'] as $erp)
+                    <div style="margin-bottom:4px">
+                        <strong>Row {{ $erp->source_row }}</strong> ({{ $erp->entry_date->format('d M Y') }}) — <strong>₹{{ \App\Support\Money::format($erp->amount) }} {{ $erp->bank_direction }}</strong>
+                        <span class="sub">{{ $erp->vendor_name ?: '—' }} · {{ $erp->invoice_num ?: '—' }}{{ $erp->reference ? ' · Ref '.$erp->reference : '' }}</span>
+                        @if($erp->description)<span class="sub">{{ $erp->description }}</span>@endif
+                    </div>
+                    @endforeach
+                </td>
+                <td>
+                    @foreach($grp['bank_states'] as $bs)
+                    @php $sl = $bs->statementLine; @endphp
+                    @if($sl)
+                    <div style="margin-bottom:4px">
+                        <strong>Row {{ $sl->source_row }}</strong> ({{ $sl->value_date->format('d M Y') }}) — <strong>₹{{ \App\Support\Money::format($sl->amount) }} {{ $sl->direction }}</strong>
+                        <span class="sub">{{ $sl->statement_transaction_id ?: 'No ID' }} · {{ $sl->narration }}</span>
+                    </div>
+                    @endif
+                    @endforeach
+                </td>
+                <td>
+                    <div>{{ $grp['why_matched'] }}</div>
+                    <span class="sub">Rule: {{ $grp['match_rule'] ?: 'matched' }}</span>
+                </td>
+                <td class="num">
+                    ERP: ₹{{ \App\Support\Money::format($grp['erp_amount']) }}
+                    <span class="sub">Bank: ₹{{ \App\Support\Money::format($grp['bank_amount']) }}</span>
+                </td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    @else
+        <p class="meta" style="padding:16px 0">No matched entries in this session have differing ERP and Bank payment dates for the selected filter.</p>
+    @endif
+    @endif
+
+    @if($tab === 'pack')
     <div class="pack-gov-grid">
         <div class="pack-gov-box"><span>Period Close Status</span><strong>{{ $session->close_status ?: 'OPEN' }}</strong></div>
         <div class="pack-gov-box"><span>Oracle Batch / Req ID</span><strong>{{ $session->oracle_batch_ref ?: 'Not assigned' }}</strong></div>

@@ -142,6 +142,7 @@ abstract class AutoBrsRuleEngine
             'lc_invoice_fee_family', 'icici_lc_invoice_fee_family' => 'LC/BG amendment & fee family conserved exact signed paise.',
             'bank_service_reclass', 'icici_bank_service_reclass', 'sbi_bank_service_reclass' => 'Bank-service reclassification family (DR/CR net) matched statement line on shared service reference.',
             'sbi_bg_commission_family' => 'SBI BG/TS guarantee charge family (commission, GST, SFMS/postage) matched ERP charge by exact guarantee ID.',
+            'sbi_invoice_batch_rtgs_cr' => 'SBI multi-voucher same-invoice inter-office CR batch conserved exact paise against unique ICICI-to-SBI RTGS credit (0-1d).',
             'sbi_nrl_pool_account' => 'SBI statement NRL reference and pooling account 40660771133 matched Numaligarh Refinery.',
             'sbi_mstc_scrap' => 'SBI MSTC scrap receipt matched ERP scrap disposal voucher.',
             'sbi_bank_service' => 'SBI internal WCDL, liquidity charge, CMP fee, margin or interest matched bank ledger.',

@@ -16,9 +16,21 @@
                 @endphp
                 <p class="muted" style="margin-top:4px;font-size:12px">Run by: <strong>{{ $makerLabel }}</strong>@if($session->completed_at) on <strong>{{ $session->completed_at->timezone('Asia/Kolkata')->format('d M Y, H:i:s') }} IST</strong>@endif @if(auth()->user()?->isAdmin()) · <a class="text-link" style="display:inline;margin:0" href="#brs-audit-trail" data-open-panel="brs-audit-trail">View Audit Trail ({{ number_format($auditTrail['total'] ?? 0) }}) ↓</a>@endif</p>
             @endif
+            @if(!empty($runDiff))
+                @php
+                    $md = $runDiff['matched_delta'];
+                    $mdStr = $md > 0 ? '+'.number_format($md) : number_format($md);
+                @endphp
+                <p class="muted" style="margin-top:3px;font-size:12px">
+                    Compared to <a class="text-link" style="display:inline;margin:0" href="{{ route('brs.show', $runDiff['prev_id']) }}">Run #{{ $runDiff['prev_id'] }}</a>:
+                    Matched <strong>{{ number_format($runDiff['prev_matched']) }} → {{ number_format($runDiff['cur_matched']) }}</strong> ({{ $mdStr }})
+                    · Balance breaks <strong>{{ $runDiff['prev_breaks'] }} → {{ $runDiff['cur_breaks'] }}</strong>
+                </p>
+            @endif
         </div>
         <div class="template-links">
             <a class="button secondary" href="{{ route('brs.index') }}">All BRS sessions</a>
+            <a class="button secondary" href="{{ route('brs.show', [$session, 'tab' => 'date_diff']) }}">Date Differences ({{ $dateDiffCount }})</a>
             @can('reconciliation.export')
                 <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'sheet']) }}">BRS Sheet (1-Page)</a>
                 <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'summary']) }}">Print Summary</a>
@@ -31,6 +43,19 @@
         </div>
     </div>
     @include('operations.messages')
+    @if(!empty($carryForwardPreview))
+        <div class="notice" id="brs-carry-forward-bar" style="margin:0 0 14px;border-left:4px solid #1d5fa7;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+                <strong>{{ $carryForwardPreview['eligible_groups'] }} manual match group(s) available from Run #{{ $carryForwardPreview['source_session_id'] }}</strong>
+                <span style="display:block;font-size:12.5px;margin-top:2px">Re-verify and carry forward open side-by-side pairs without re-selecting them manually. @if($carryForwardPreview['skipped_groups'] > 0) {{ $carryForwardPreview['skipped_groups'] }} already auto-matched or changed group(s) will be skipped safely. @endif</span>
+            </div>
+            <form method="POST" action="{{ route('brs.carry-forward', $session) }}" style="margin:0" onsubmit="return confirm('Carry forward {{ $carryForwardPreview['eligible_groups'] }} verified manual match group(s) from Run #{{ $carryForwardPreview['source_session_id'] }} into Run #{{ $session->id }}?');">
+                @csrf
+                <input type="hidden" name="source_session_id" value="{{ $carryForwardPreview['source_session_id'] }}">
+                <button type="submit" class="button primary">Carry Forward from Run #{{ $carryForwardPreview['source_session_id'] }}</button>
+            </form>
+        </div>
+    @endif
     @php
         $canConfirm = !$isAutomatic && ($session->summary['engine_version'] ?? 0) >= 4
             && !empty($session->summary['maker_id']) && (int)$session->summary['maker_id'] !== (int)auth()->id();
@@ -275,6 +300,7 @@
         <nav class="statement-tabs" aria-label="Discrepancy buckets">
             @if($isAutomatic)
             <a class="@if($tab==='matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'matched']) }}">Auto-Reconciled ({{ ($erpCounts['matched'] ?? 0) + ($erpCounts['batch_matched'] ?? 0) - $manualMatchedCount }})</a>
+            <a class="@if($tab==='date_diff') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'date_diff']) }}">Date Differences ({{ $dateDiffCount }})</a>
             <a class="@if($tab==='exceptions') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'exceptions']) }}">Non-Reconciled ({{ $openErpCount }} ERP · {{ $openBankCount }} Bank)</a>
             <a class="@if($tab==='manual_match') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}">Side-by-Side Manual Match ({{ $openErpCount }} ↔ {{ $openBankCount }})</a>
             <a class="@if($tab==='manual_matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_matched']) }}">Manually Reconciled ({{ $manualMatchedCount }} ERP{{ $manualMatchedBankCount > 0 ? ' · '.$manualMatchedBankCount.' Bank' : '' }})</a>
@@ -288,6 +314,7 @@
             <a class="@if($tab==='manual_match') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}">Side-by-Side Manual Match</a>
             <a class="@if($tab==='manual_matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'manual_matched']) }}">Manually Reconciled ({{ $manualMatchedCount }})</a>
             <a class="@if($tab==='matched') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'matched']) }}">Matched ({{ ($erpCounts['matched'] ?? 0) + ($erpCounts['batch_matched'] ?? 0) }})</a>
+            <a class="@if($tab==='date_diff') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'date_diff']) }}">Date Differences ({{ $dateDiffCount }})</a>
             <a class="@if($tab==='all') active @endif" href="{{ route('brs.show', [$session, 'tab'=>'all']) }}">All Rows</a>
             @endif
         </nav>
@@ -485,13 +512,14 @@
                             </div>
                         </details>
                     </form>
+                    <div id="brs-mm-erp-days" class="brs-mm-day-strip" aria-label="Filter ERP by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-erp-table">
                             <thead><tr><th class="brs-mm-check-col"></th><th>Date / Row</th><th>Party & Ref</th><th class="num">Dir / Amount</th></tr></thead>
                             <tbody>
                             @forelse($erpRows as $erp)
                                 @php $erpPaise = \App\Services\BankStatementParser::paise((string)$erp->amount) * ($erp->bank_direction === 'DR' ? 1 : -1); @endphp
-                                <tr data-mm-row="erp-{{ $erp->id }}">
+                                <tr data-mm-row="erp-{{ $erp->id }}" data-mm-date="{{ $erp->entry_date->format('Y-m-d') }}" data-mm-date-label="{{ $erp->entry_date->format('d M') }}" class="brs-mm-clickable-row">
                                     <td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="erp" data-id="{{ $erp->id }}" data-paise="{{ $erpPaise }}" data-label="Row {{ $erp->source_row }} ({{ \App\Support\Money::format($erp->amount) }})"></td>
                                     <td><strong>{{ $erp->entry_date->format('d M Y') }}</strong><small>Row {{ $erp->source_row }} · {{ $erpStatuses[$erp->brs_status] ?? $erp->brs_status }}</small></td>
                                     <td>
@@ -545,6 +573,7 @@
                             </div>
                         </details>
                     </form>
+                    <div id="brs-mm-bank-days" class="brs-mm-day-strip" aria-label="Filter Bank by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-bank-table">
                             <thead><tr><th class="brs-mm-check-col"></th><th>Date / Row</th><th>Narration & ID</th><th class="num">Dir / Amount</th></tr></thead>
@@ -555,7 +584,7 @@
                                     $bankPaise = $sl ? (\App\Services\BankStatementParser::paise((string)$sl->amount) * ($sl->direction === 'DR' ? 1 : -1)) : 0;
                                 @endphp
                                 @if($sl)
-                                <tr data-mm-row="bank-{{ $sl->id }}">
+                                <tr data-mm-row="bank-{{ $sl->id }}" data-mm-date="{{ $sl->value_date->format('Y-m-d') }}" data-mm-date-label="{{ $sl->value_date->format('d M') }}" class="brs-mm-clickable-row">
                                     <td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="bank" data-id="{{ $sl->id }}" data-paise="{{ $bankPaise }}" data-label="Row {{ $sl->source_row }} ({{ \App\Support\Money::format($sl->amount) }})"></td>
                                     <td><strong>{{ $sl->value_date->format('d M Y') }}</strong><small>Row {{ $sl->source_row }}</small></td>
                                     <td>
@@ -757,6 +786,50 @@
                         render();
                     });
                 });
+                document.querySelectorAll('tr.brs-mm-clickable-row').forEach((row) => {
+                    row.addEventListener('click', (e) => {
+                        if (e.target.closest('a,button,input,select,textarea,label,summary')) return;
+                        if (window.getSelection && String(window.getSelection()).trim().length > 0) return;
+                        const cb = row.querySelector('input.brs-mm-cb');
+                        if (!cb) return;
+                        cb.checked = !cb.checked;
+                        cb.dispatchEvent(new Event('change'));
+                    });
+                });
+                const renderDayStrip = (tableId, stripId, fromName, toName, formId) => {
+                    const strip = document.getElementById(stripId);
+                    const form = document.getElementById(formId);
+                    const table = document.getElementById(tableId);
+                    if (!strip || !form || !table) return;
+                    const counts = new Map();
+                    table.querySelectorAll('tr[data-mm-date]').forEach((tr) => {
+                        const d = tr.dataset.mmDate;
+                        const lbl = tr.dataset.mmDateLabel || d;
+                        const prev = counts.get(d);
+                        counts.set(d, { label: lbl, count: (prev ? prev.count : 0) + 1 });
+                    });
+                    if (counts.size <= 1) { strip.innerHTML = ''; return; }
+                    strip.innerHTML = '<span class="brs-mm-day-lbl">Day:</span>';
+                    Array.from(counts.entries()).slice(0, 7).forEach(([iso, info]) => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'brs-mm-day-chip';
+                        btn.textContent = info.label + ' (' + info.count + ')';
+                        btn.title = 'Filter to ' + iso;
+                        btn.addEventListener('click', () => {
+                            const fIn = form.querySelector('input[name="' + fromName + '"]');
+                            const tIn = form.querySelector('input[name="' + toName + '"]');
+                            if (fIn && tIn) {
+                                fIn.value = iso;
+                                tIn.value = iso;
+                                form.submit();
+                            }
+                        });
+                        strip.appendChild(btn);
+                    });
+                };
+                renderDayStrip('brs-mm-erp-table', 'brs-mm-erp-days', 'erp_from', 'erp_to', 'brs-mm-erp-filter-form');
+                renderDayStrip('brs-mm-bank-table', 'brs-mm-bank-days', 'bank_from', 'bank_to', 'brs-mm-bank-filter-form');
                 document.getElementById('brs-mm-clear')?.addEventListener('click', () => {
                     state = { erp: {}, bank: {} };
                     if (allowVarianceCb) allowVarianceCb.checked = false;
@@ -856,6 +929,109 @@
                 }
             })();
             </script>
+        @elseif($tab === 'date_diff')
+            <form class="statement-filters" method="GET" action="{{ route('brs.show', $session) }}">
+                <input type="hidden" name="tab" value="date_diff">
+                <label>Date Gap
+                    <select name="date_lag">
+                        @foreach(\App\Services\BrsDateDifferenceReportService::LAG_FILTERS as $key => $label)
+                            <option value="{{ $key }}" @selected(($dateDiffLag ?? 'all') === $key)>{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </label>
+                <label>Match Type
+                    <select name="match_source">
+                        @foreach(\App\Services\BrsDateDifferenceReportService::SOURCE_FILTERS as $key => $label)
+                            <option value="{{ $key }}" @selected(($dateDiffSource ?? 'all') === $key)>{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </label>
+                <label>Search Ref / Party / Narration / Reason
+                    <input name="q" value="{{ $q }}" placeholder="Cheque no, UTR, CESC, rule or approver..." maxlength="100">
+                </label>
+                <button class="button primary">Filter</button>
+                @if($q !== '' || ($dateDiffLag ?? 'all') !== 'all' || ($dateDiffSource ?? 'all') !== 'all')
+                    <a class="text-link" href="{{ route('brs.show', [$session, 'tab' => 'date_diff']) }}">Reset</a>
+                @endif
+            </form>
+
+            @if($dateDiffStats)
+            <div class="brs-manual-summary">
+                <span><strong>Matched Groups with Date Gap:</strong> {{ number_format($dateDiffStats['group_count']) }}</span>
+                <span><strong>ERP / Bank Rows:</strong> {{ number_format($dateDiffStats['erp_count']) }} / {{ number_format($dateDiffStats['bank_count']) }}</span>
+                <span><strong>Total Value (ERP):</strong> ₹{{ \App\Support\Money::format($dateDiffStats['erp_amount']) }}</span>
+                <span><strong>Bank Later:</strong> {{ number_format($dateDiffStats['bank_later_groups']) }} · <strong>Bank Earlier:</strong> {{ number_format($dateDiffStats['bank_earlier_groups']) }} @if($dateDiffStats['mixed_groups'] > 0) · <strong>Mixed:</strong> {{ number_format($dateDiffStats['mixed_groups']) }} @endif</span>
+                <span><strong>Auto / Manual:</strong> {{ number_format($dateDiffStats['auto_groups']) }} / {{ number_format($dateDiffStats['manual_groups']) }}</span>
+                <span><strong>Max Gap:</strong> {{ number_format($dateDiffStats['max_abs_lag']) }} day{{ $dateDiffStats['max_abs_lag'] === 1 ? '' : 's' }}</span>
+            </div>
+            @endif
+
+            @if($dateDiffGroups && $dateDiffGroups->total() > 0)
+            <div class="table-scroll">
+                <table class="enterprise-table" id="brs-date-diff-table">
+                    <thead>
+                        <tr>
+                            <th>Date Gap (Bank − ERP)</th>
+                            <th>ERP Cash Book Side</th>
+                            <th>Bank Statement Side</th>
+                            <th>Why It Was Matched</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach($dateDiffGroups as $grp)
+                        @php
+                            $lagClass = $grp['lag_kind'] === 'bank_later' ? 'brs-lag-later' : ($grp['lag_kind'] === 'bank_earlier' ? 'brs-lag-earlier' : 'brs-lag-mixed');
+                        @endphp
+                        <tr>
+                            <td>
+                                <span class="brs-lag-badge {{ $lagClass }}">{{ $grp['lag_label'] }}</span>
+                                <small><strong>ERP:</strong> {{ $grp['erp_date_label'] }}</small>
+                                <small><strong>Bank:</strong> {{ $grp['bank_date_label'] }}</small>
+                                <small class="muted">{{ $grp['cardinality'] }} match · {{ $grp['is_manual'] ? 'Manual' : 'Auto' }}</small>
+                            </td>
+                            <td>
+                                <div class="brs-paired-list">
+                                @foreach($grp['erp_rows'] as $erp)
+                                    <div class="brs-paired-item">
+                                        <div><strong>Row {{ $erp->source_row }}</strong> · {{ $erp->entry_date->format('d M Y') }} · <strong class="no-wrap">₹{{ \App\Support\Money::format($erp->amount) }} {{ $erp->bank_direction }}</strong></div>
+                                        <small><strong>{{ $erp->vendor_name ?: '—' }}</strong></small>
+                                        <small>{{ $erp->invoice_num ?: '—' }}{{ $erp->reference ? ' · Ref '.$erp->reference : '' }}</small>
+                                        @if($erp->description)<small>{{ \Illuminate\Support\Str::limit($erp->description, 90) }}</small>@endif
+                                    </div>
+                                @endforeach
+                                </div>
+                            </td>
+                            <td>
+                                <div class="brs-paired-list">
+                                @foreach($grp['bank_states'] as $bs)
+                                    @php $sl = $bs->statementLine; @endphp
+                                    @if($sl)
+                                    <div class="brs-paired-item">
+                                        <div><strong>Row {{ $sl->source_row }}</strong> · {{ $sl->value_date->format('d M Y') }} · <strong class="no-wrap">₹{{ \App\Support\Money::format($sl->amount) }} {{ $sl->direction }}</strong></div>
+                                        <small>{{ $sl->statement_transaction_id ?: 'No ID' }}</small>
+                                        <small>{{ $sl->narration }}</small>
+                                    </div>
+                                    @endif
+                                @endforeach
+                                </div>
+                            </td>
+                            <td>
+                                <span class="status-badge">{{ $grp['is_manual'] ? 'Manually Reconciled' : 'Auto-Reconciled' }}</span>
+                                <div style="margin-top:4px">{{ $grp['why_matched'] }}</div>
+                                <small class="brs-why-meta">Rule: <code>{{ $grp['match_rule'] ?: 'matched' }}</code> @if($grp['variance_paise'] !== 0) · Variance: ₹{{ \App\Support\Money::format(\App\Services\BankStatementParser::decimal($grp['variance_paise'])) }} @else · Exact ₹0.00 diff @endif</small>
+                                @if($grp['is_manual'] && $grp['matched_at'])
+                                    <small class="muted">Paired on {{ $grp['matched_at'] }}</small>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+            <div class="pagination-bar">{{ $dateDiffGroups->links() }}</div>
+            @else
+            <p class="empty-results">No matched transactions have an ERP vs Bank date difference matching these filters.</p>
+            @endif
         @elseif($tab === 'manual_matched')
             <form class="statement-filters" method="GET" action="{{ route('brs.show', $session) }}">
                 <input type="hidden" name="tab" value="manual_matched">

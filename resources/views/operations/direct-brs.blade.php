@@ -82,8 +82,64 @@
                         <small>Re-uploading the exact same files safely reuses them and creates a fresh recheck run (history is always preserved). Corrected balance-continuous statements supersede the older copy cleanly.</small>
                     </span>
                 </label>
-                <button class="button primary">Start Reconciliation</button>
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+                    <button class="button primary" type="submit">Start Reconciliation</button>
+                    <button class="button secondary" type="button" id="brs-preflight-btn">Verify Files First</button>
+                </div>
+                <div id="brs-preflight-out" style="display:none;margin-top:8px" role="status"></div>
             </form>
+            <script>
+            (() => {
+                const btn = document.getElementById('brs-preflight-btn');
+                const out = document.getElementById('brs-preflight-out');
+                const form = btn?.closest('form');
+                if (!btn || !out || !form) return;
+                const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+                btn.addEventListener('click', async () => {
+                    const erpInput = form.querySelector('input[name="erp_file"]');
+                    const stmtInput = form.querySelector('input[name="statement_file"]');
+                    if (!erpInput?.files?.length || !stmtInput?.files?.length) {
+                        out.style.display = 'block';
+                        out.className = 'notice';
+                        out.innerHTML = '<strong>Choose both files first:</strong> select your ERP Cash Book and Bank Statement before verifying.';
+                        return;
+                    }
+                    const fd = new FormData();
+                    fd.append('_token', form.querySelector('input[name="_token"]')?.value || '');
+                    fd.append('bank_type', form.querySelector('[name="bank_type"]')?.value || '');
+                    fd.append('account_number', form.querySelector('[name="account_number"]')?.value || '');
+                    fd.append('erp_file', erpInput.files[0]);
+                    fd.append('statement_file', stmtInput.files[0]);
+                    btn.disabled = true;
+                    const oldTxt = btn.textContent;
+                    btn.textContent = 'Checking…';
+                    try {
+                        const res = await fetch(@js(route('brs.preflight')), { method: 'POST', body: fd, headers: { 'Accept': 'application/json' } });
+                        const d = await res.json();
+                        out.style.display = 'block';
+                        if (res.ok && d.ok && !(d.issues && d.issues.length)) {
+                            out.className = 'notice';
+                            out.innerHTML = '<strong>Files look ready:</strong> ' + esc(d.bank_type) + ' · A/c <code>' + esc(d.account_number) + '</code> (' + esc(d.erp_bank_name) + ') · Period ' + esc(d.period_from) + ' to ' + esc(d.period_to) + ' · ' + esc(d.statement_rows) + ' bank row(s), ' + esc(d.duplicates) + ' duplicate(s), 0 balance breaks.';
+                        } else {
+                            const summary = d.account_number
+                                ? ('<strong>' + (d.ok ? 'Check notes before running:' : 'Issue found:') + '</strong> ' + esc(d.bank_type) + ' · A/c <code>' + esc(d.account_number) + '</code> · ' + esc(d.period_from) + ' to ' + esc(d.period_to) + ' · ' + esc(d.statement_rows) + ' row(s), ' + esc(d.balance_breaks) + ' break(s).')
+                                : '<strong>Pre-flight check failed:</strong>';
+                            const list = (d.issues || []).map((i) => '<li>' + esc(i) + '</li>').join('');
+                            out.className = 'notice';
+                            out.style.borderLeft = d.ok ? '4px solid #d97706' : '4px solid #dc2626';
+                            out.innerHTML = summary + (list ? '<ul style="margin:6px 0 0;padding-left:18px">' + list + '</ul>' : '');
+                        }
+                    } catch (e) {
+                        out.style.display = 'block';
+                        out.className = 'notice';
+                        out.innerHTML = '<strong>Could not verify files right now.</strong> Please try again or start reconciliation directly.';
+                    } finally {
+                        btn.disabled = false;
+                        btn.textContent = oldTxt;
+                    }
+                });
+            })();
+            </script>
             @endcan
         </section>
 

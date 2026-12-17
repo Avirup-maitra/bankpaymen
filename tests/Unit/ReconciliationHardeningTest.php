@@ -155,6 +155,9 @@ class ReconciliationHardeningTest extends TestCase
     {
         $this->assertSame('reconciliation.approve', \App\Support\AccessRights::ROUTES['brs.close-status'] ?? null);
         $this->assertSame('reconciliation.review', \App\Support\AccessRights::ROUTES['brs.raise-bounces'] ?? null);
+        $this->assertSame('reconciliation.run', \App\Support\AccessRights::ROUTES['brs.preflight'] ?? null);
+        $this->assertSame('reconciliation.export', \App\Support\AccessRights::ROUTES['brs.export-sheet'] ?? null);
+        $this->assertSame('reconciliation.approve', \App\Support\AccessRights::ROUTES['brs.carry-forward'] ?? null);
         $this->assertSame('users.permissions', \App\Support\AccessRights::ROUTES['admin.audit-logs'] ?? null);
         $this->assertSame('users.permissions', \App\Support\AccessRights::ROUTES['admin.audit-logs.export'] ?? null);
         $nonAdmin = new \App\Models\User(['role' => \App\Constants\Role::SUPERUSER, 'is_active' => true, 'permission_overrides' => ['users.view' => true, 'users.permissions' => true]]);

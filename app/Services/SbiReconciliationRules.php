@@ -352,6 +352,94 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
         }
         $this->allocateNetGroups($windowGroups, $byBankDirAmt, $erp, $bank, $bridge, $er, 7);
         $this->commitTier($erp, $bank, $bridge, $er, $br);
+
+        // 3. SBI multi-voucher same-invoice corporate inter-office CR batches settled via single ICICI->SBI RTGS (0-1d)
+        $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
+        $invBatches = [];
+        foreach ($unclaimedErp as $e) {
+            $em = $this->erpMeta[$e->id];
+            $inv = trim((string) $em['inv']);
+            if ($em['dir'] !== 'CR' || $inv === '' || $em['is_emp'] || $em['failed_h2h'] || $em['unpaid_h2h']) {
+                continue;
+            }
+            if (! self::isBridgeAndRoofVendor((string) $em['party'], (string) ($em['vendor_upper'] ?? ''))) {
+                continue;
+            }
+            $desc = $em['desc'];
+            if (! (str_contains($desc, 'REMIT') || str_contains($desc, 'TRANSFER') || str_contains($desc, 'ICICI'))) {
+                continue;
+            }
+            $invBatches[$em['date'].'|'.$inv.'|CR'][] = $em;
+        }
+        $this->allocateInvoiceBatchRtgs($invBatches, $byBankDirAmt, $erp, $bank, $bridge, $er);
+        $this->commitTier($erp, $bank, $bridge, $er, $br);
+    }
+
+    public static function isBridgeAndRoofVendor(string $party, string $vendorUpper): bool
+    {
+        if (str_contains($party, 'BRIDGE ROOF')) {
+            return true;
+        }
+
+        return str_contains($vendorUpper, 'BRIDGE') && str_contains($vendorUpper, 'ROOF');
+    }
+
+    /**
+     * Proposes exact-paise N:1 corporate inter-office CR invoice batches settled by a single
+     * ICICI->SBI anonymous RTGS credit (`BY TRANSFER-RTGS UTR NO: ICICR...`) within 0-1 day.
+     *
+     * @param  array<string, list<array<string, mixed>>>  $batches
+     * @param  array<string, list<array<string, mixed>>>  $byBankDirAmt
+     */
+    protected function allocateInvoiceBatchRtgs(array $batches, array $byBankDirAmt, Collection $erp, Collection $bank, array $bridge, array $er): void
+    {
+        foreach ($batches as $list) {
+            $unclaimed = array_values(array_filter($list, fn ($em) => ! isset($this->claimedErp[$em['id']])));
+            if (count($unclaimed) < 2 || count($unclaimed) > 15) {
+                continue;
+            }
+            $sumPaise = 0;
+            foreach ($unclaimed as $em) {
+                $sumPaise += $em['paise'];
+            }
+            if ($sumPaise <= 0) {
+                continue;
+            }
+            $erpDay = $unclaimed[0]['day'];
+            $cands = [];
+            foreach ($byBankDirAmt['CR|'.$sumPaise] ?? [] as $bm) {
+                if (isset($this->claimedBank[$bm['id']]) || isset($this->blockedBankReasons[$bm['id']])) {
+                    continue;
+                }
+                if (! self::isIciciToSbiRtgsCredit($bm['nar'])) {
+                    continue;
+                }
+                $lag = $bm['day'] - $erpDay;
+                if ($lag < 0 || $lag > 1) {
+                    continue;
+                }
+                if ($this->hasAnyErpTypedRefConflict($unclaimed, $bm)) {
+                    continue;
+                }
+                $cands[] = $bm;
+            }
+            if (count($cands) === 1) {
+                $this->propose(
+                    array_column($unclaimed, 'id'),
+                    [$cands[0]['id']],
+                    'sbi_invoice_batch_rtgs_cr',
+                    $erp,
+                    $bank,
+                    $bridge,
+                    $er
+                );
+            }
+        }
+    }
+
+    public static function isIciciToSbiRtgsCredit(string $narrationUpper): bool
+    {
+        return (bool) preg_match('/\bBY\s+TRANSFER-RTGS\s+UTR\s+NO:\s*ICICR[A-Z0-9]+/', strtoupper($narrationUpper));
     }
 
     /**

@@ -51,7 +51,7 @@ html.dark{color-scheme:dark}
 .dark .overview-tabs a[aria-current]{color:#63d7c3;border-bottom-color:#63d7c3}
 .dark .panel-tag{background:#1b423a;color:#9de2cf}
 .dark .reset-link,.dark .payment-overview details summary{color:#b6c6da}
-.dark .payment-overview form input:not([type=hidden]),.dark .payment-overview form select,.dark .payment-overview form textarea{background:#101b29;color:#e5edf7;border-color:#3a4e68}
+.dark .payment-overview form input:not([type=hidden]):not([type=checkbox]):not([type=radio]),.dark .payment-overview form select,.dark .payment-overview form textarea{background:#101b29;color:#e5edf7;border-color:#3a4e68}
 .dark .payment-overview form input::placeholder,.dark .payment-overview form textarea::placeholder{color:#8197b2}
 .dark .status-badge{filter:none;background:#263649;color:#dde8f6}
 .dark .status-paid,.dark .status-matched,.dark .statement-table .status-matched{background:#17453a;color:#96ebd6}
@@ -616,6 +616,16 @@ nav[aria-label="Pagination Navigation"] .sm\:hidden>span{background:#f1f5f9!impo
 html:not(.dark) .payment-overview{--muted:#475569}
 html:not(.dark) .workspace-topbar{background:linear-gradient(90deg,#0f4c43 0%,#166256 100%);border-bottom-color:#227466}
 html:not(.dark) .min-h-screen{background:#f4f6f7}
+.reconciliation-workspace tr.brs-mm-clickable-row{cursor:pointer}
+.reconciliation-workspace .brs-mm-day-strip{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:0 0 8px}
+.reconciliation-workspace .brs-mm-day-strip:empty{display:none;margin:0}
+.reconciliation-workspace .brs-mm-day-lbl{font-size:11px;font-weight:700;color:var(--muted);margin-right:2px}
+.reconciliation-workspace .brs-mm-day-chip{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;cursor:pointer;line-height:1.4}
+.reconciliation-workspace .brs-mm-day-chip:hover{background:#dcebfa;border-color:#1d5fa7;color:#114275}
+.reconciliation-workspace .brs-chip-bar{display:flex;flex-wrap:wrap;gap:7px;margin:-4px 0 14px;align-items:center}
+.reconciliation-workspace .brs-filter-chip{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:12.5px;font-weight:600;text-decoration:none;white-space:nowrap}
+.reconciliation-workspace .brs-filter-chip:hover{background:#dcebfa;border-color:#1d5fa7;color:#114275}
+.reconciliation-workspace .brs-filter-chip.is-active{background:#1d5fa7;border-color:#1d5fa7;color:#fff}
 
 /* Modern corporate split-screen login & authentication pages */
 body.auth-body{margin:0;background:#edf3f9;color:#14283e;font-family:Figtree,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -679,4 +689,72 @@ body.auth-body{margin:0;background:#edf3f9;color:#14283e;font-family:Figtree,sys
   .auth-mobile-brand{display:flex}
   .auth-panel{padding:28px 16px;min-height:100vh}
   .auth-card{padding:24px 20px}
+}
+.brs-lag-badge{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap;margin-bottom:4px;border:1px solid transparent}
+.brs-lag-later{background:#e8f2fd;color:#144d87;border-color:#b6d2f2}
+.brs-lag-earlier{background:#fff4e5;color:#8a4508;border-color:#f4cfa0}
+.brs-lag-mixed{background:#f1effc;color:#46328a;border-color:#cfc6f2}
+.brs-why-meta{display:block;margin-top:4px;color:#4a6178;font-size:12px}
+.brs-why-meta code{font-size:11.5px;padding:1px 5px;border-radius:4px;background:#edf3f9;color:#16385c}
+
+/* High-contrast, unmistakable checkboxes & radios across Royal Navy and Emerald Teal themes */
+input[type=checkbox],
+input[type=radio]{
+  -webkit-appearance:none;
+  appearance:none;
+  padding:0!important;
+  background-color:#ffffff!important;
+  border:2px solid #526b85!important;
+  color:#176456;
+  cursor:pointer;
+  transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease;
+  background-position:center;
+  background-repeat:no-repeat;
+  background-size:100% 100%;
+  flex-shrink:0;
+}
+input[type=checkbox]{border-radius:4px!important}
+input[type=radio]{border-radius:999px!important}
+input[type=checkbox]:hover,
+input[type=radio]:hover{border-color:#176456!important;background-color:#eef8f5!important}
+input[type=checkbox]:checked{
+  background-color:#176456!important;
+  border-color:#176456!important;
+  background-image:url("data:image/svg+xml,%3csvg viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' xmlns='http://www.w3.org/2000/svg'%3e%3cpath d='M3.2 8.4l3.1 3.1 6.5-6.9'/%3e%3c/svg%3e")!important;
+}
+input[type=radio]:checked{
+  background-color:#176456!important;
+  border-color:#176456!important;
+  background-image:url("data:image/svg+xml,%3csvg viewBox='0 0 16 16' fill='white' xmlns='http://www.w3.org/2000/svg'%3e%3ccircle cx='8' cy='8' r='3.5'/%3e%3c/svg%3e")!important;
+}
+input[type=checkbox]:focus-visible,
+input[type=radio]:focus-visible{
+  outline:none!important;
+  box-shadow:0 0 0 3px rgba(23,100,86,.28)!important;
+}
+.dark input[type=checkbox],
+.dark input[type=radio]{
+  background-color:#ffffff!important;
+  border-color:#4b6a8a!important;
+}
+.dark input[type=checkbox]:hover,
+.dark input[type=radio]:hover{border-color:#1d5fa7!important;background-color:#edf4fc!important}
+.dark input[type=checkbox]:checked,
+.dark input[type=radio]:checked{
+  background-color:#1d5fa7!important;
+  border-color:#1d5fa7!important;
+}
+.dark input[type=checkbox]:focus-visible,
+.dark input[type=radio]:focus-visible{
+  box-shadow:0 0 0 3px rgba(29,95,167,.28)!important;
+}
+.reconciliation-workspace .brs-variance-opt input[type=checkbox]:checked,
+.dark .reconciliation-workspace .brs-variance-opt input[type=checkbox]:checked{
+  background-color:#b45309!important;
+  border-color:#b45309!important;
+}
+input[type=checkbox]:disabled,
+input[type=radio]:disabled{
+  opacity:.55;
+  cursor:not-allowed;
 }

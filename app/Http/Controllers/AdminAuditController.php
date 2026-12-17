@@ -127,7 +127,7 @@ class AdminAuditController extends Controller
                     $rejectedErrorFiles[] = [
                         'name' => $file->getFilename(),
                         'dir' => basename(dirname($dir)).'/'.basename($dir),
-                        'modified' => date('Y-m-d H:i:s', $file->getMTime()),
+                        'modified' => \Carbon\Carbon::createFromTimestamp($file->getMTime(), 'UTC')->timezone('Asia/Kolkata')->format('d M Y, H:i').' IST',
                     ];
                 }
             }
@@ -137,9 +137,52 @@ class AdminAuditController extends Controller
         $indexedRefs = DB::table('bank_transactions')->whereNotNull('brs_references_indexed_at')->count();
         $withPid = DB::table('bank_transactions')->whereNotNull('payment_identity')->where('payment_identity', '!=', '')->count();
 
+        $diskFree = @disk_free_space(base_path());
+        $diskTotal = @disk_total_space(base_path());
+        $diskFreeGb = is_numeric($diskFree) ? round($diskFree / 1073741824, 1) : null;
+        $diskTotalGb = is_numeric($diskTotal) && $diskTotal > 0 ? round($diskTotal / 1073741824, 1) : null;
+        $diskFreePct = ($diskFreeGb !== null && $diskTotalGb) ? round(100 * $diskFree / $diskTotal, 1) : null;
+
+        $latestBackup = null;
+        foreach ([storage_path('app/backups'), storage_path('backups'), base_path('backups')] as $bDir) {
+            if (! is_dir($bDir)) {
+                continue;
+            }
+            foreach (File::files($bDir) as $bf) {
+                $name = $bf->getFilename();
+                if (! preg_match('/\.(sql|gz|zip|tar|bak)$/i', $name)) {
+                    continue;
+                }
+                if ($latestBackup === null || $bf->getMTime() > $latestBackup['mtime']) {
+                    $latestBackup = [
+                        'name' => $name,
+                        'mtime' => $bf->getMTime(),
+                        'modified_ist' => \Carbon\Carbon::createFromTimestamp($bf->getMTime(), 'UTC')->timezone('Asia/Kolkata')->format('d M Y, H:i').' IST',
+                        'size_mb' => round($bf->getSize() / 1048576, 2),
+                    ];
+                }
+            }
+        }
+
+        $failedBreakdown = [];
+        if (Schema::hasTable('failed_jobs')) {
+            foreach (DB::table('failed_jobs')->orderByDesc('id')->limit(500)->get(['exception', 'failed_at']) as $fj) {
+                $firstLine = \Illuminate\Support\Str::limit(trim((string) strtok((string) $fj->exception, "\n")), 120);
+                if (! isset($failedBreakdown[$firstLine])) {
+                    $failedBreakdown[$firstLine] = ['count' => 0, 'latest' => (string) $fj->failed_at];
+                }
+                $failedBreakdown[$firstLine]['count']++;
+            }
+        }
+
         $metrics = [
             'worker_running' => $workerRunning,
             'worker_pid' => $workerPid ?: null,
+            'disk_free_gb' => $diskFreeGb,
+            'disk_total_gb' => $diskTotalGb,
+            'disk_free_pct' => $diskFreePct,
+            'latest_backup' => $latestBackup,
+            'failed_breakdown' => $failedBreakdown,
             'pending_jobs' => Schema::hasTable('jobs') ? DB::table('jobs')->count() : 0,
             'failed_jobs' => Schema::hasTable('failed_jobs') ? DB::table('failed_jobs')->count() : 0,
             'total_transactions' => $totalTxns,

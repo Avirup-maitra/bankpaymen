@@ -61,7 +61,7 @@ class DirectBrsController extends Controller
         $filters = $request->validate([
             'q' => 'nullable|string|max:100',
             'bank_type' => 'nullable|in:ALL,ICICI,SBI',
-            'status' => 'nullable|in:ALL,warn,pending,ok,muted',
+            'status' => 'nullable|in:ALL,warn,pending,ok,muted,stale',
         ]);
 
         $q = trim((string) ($filters['q'] ?? ''));
@@ -75,7 +75,10 @@ class DirectBrsController extends Controller
             if ($bankType !== 'ALL' && $bank['bank_type'] !== $bankType) {
                 return false;
             }
-            if ($status !== 'ALL' && $bank['headline_tone'] !== $status) {
+            if ($status === 'stale' && ($bank['stale_90_count'] ?? 0) === 0) {
+                return false;
+            }
+            if ($status !== 'ALL' && $status !== 'stale' && $bank['headline_tone'] !== $status) {
                 return false;
             }
             if ($needle !== '') {
@@ -112,6 +115,84 @@ class DirectBrsController extends Controller
             'status' => $status,
             'autoExpand' => $paginator->count() <= 3 || $q !== '',
         ]);
+    }
+
+    public function preflight(Request $request, ErpWorkbook $reader, BankStatementParser $parser)
+    {
+        abort_unless(
+            $request->user()->hasAccess('reconciliation.import')
+            && $request->user()->hasAccess('reconciliation.statements')
+            && $request->user()->hasAccess('reconciliation.run'),
+            403
+        );
+
+        $data = $request->validate([
+            'bank_type' => 'required|in:ICICI,SBI',
+            'account_number' => ['nullable', 'string', 'regex:/^[\'_\s]*[0-9]{5,50}$/D'],
+            'erp_file' => 'required|file|extensions:csv,xlsx,xls,doc,rtf|mimes:csv,txt,xlsx,xls,html,doc,rtf|max:10240',
+            'statement_file' => 'required|file|extensions:csv,xlsx,xls|mimes:csv,txt,tsv,xlsx,xls,html|max:10240',
+        ]);
+
+        $owner = $request->user();
+        $issues = [];
+        $ok = true;
+        try {
+            $enteredAccount = ! empty($data['account_number']) ? ErpWorkbook::account($data['account_number']) : null;
+            $erpRows = $reader->rows($request->file('erp_file'));
+            $erpBankName = null;
+            $mapping = null;
+            foreach (array_slice($erpRows, 0, 50) as $peekRow) {
+                foreach ($peekRow as $j => $cell) {
+                    if (preg_match('/BANK\s+NAME\s*:\s*(.*)/i', trim((string) $cell), $bm)) {
+                        $erpBankName = ErpWorkbook::name(trim($bm[1]) ?: trim((string) ($peekRow[$j + 1] ?? '')));
+                        if ($erpBankName !== '') {
+                            $mapping = \App\Models\BankAccountMapping::where('user_id', $owner->id)
+                                ->where('erp_bank_name', $erpBankName)
+                                ->first();
+                            if (! $mapping) {
+                                $ok = false;
+                                $issues[] = "No bank account master mapping found for {$erpBankName}. Add it first above.";
+                            } elseif ($mapping->bank_type !== $data['bank_type']) {
+                                $ok = false;
+                                $issues[] = "Mapping says {$erpBankName} is {$mapping->bank_type}, not {$data['bank_type']}.";
+                            }
+                        }
+                        break 2;
+                    }
+                }
+            }
+
+            $parsed = $parser->parse($request->file('statement_file'), $enteredAccount);
+            $breaks = count($parsed['controls']['balance_break_rows'] ?? []);
+            $dupes = (int) ($parsed['controls']['exact_duplicate_rows'] ?? $parsed['controls']['duplicate_rows'] ?? 0);
+            if ($mapping && ! \App\Services\DirectBrsPaymentBridge::accountNumbersMatch($data['bank_type'], $mapping->account_number, $parsed['account_number'])) {
+                $ok = false;
+                $issues[] = "Statement account ({$parsed['account_number']}) does not match mapped account ({$mapping->account_number}).";
+            }
+            if ($breaks > 0) {
+                $issues[] = "Warning: {$breaks} running-balance break(s) detected in the statement file.";
+            }
+
+            return response()->json([
+                'ok' => $ok,
+                'erp_bank_name' => $erpBankName ?: 'Not detected in header',
+                'erp_raw_rows' => count($erpRows),
+                'bank_type' => $data['bank_type'],
+                'account_number' => $parsed['account_number'],
+                'mapped' => (bool) $mapping,
+                'period_from' => $parsed['date_from'],
+                'period_to' => $parsed['date_to'],
+                'statement_rows' => count($parsed['rows'] ?? []),
+                'duplicates' => $dupes,
+                'balance_breaks' => $breaks,
+                'issues' => $issues,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'issues' => [$e->getMessage()],
+            ], 422);
+        }
     }
 
     public function uploadAndRun(
@@ -347,6 +428,13 @@ class DirectBrsController extends Controller
         }
         $manualGroups = $tab === 'manual_matched' ? $this->buildManualAuditGroups($session, $q, true) : null;
         $manualStats = $tab === 'manual_matched' ? $this->manualAuditStats($manualGroups['all']) : null;
+        $dateDiffService = app(\App\Services\BrsDateDifferenceReportService::class);
+        $dateDiffReport = $tab === 'date_diff' ? $dateDiffService->build($session, $params, true, 40) : null;
+        $dateDiffCount = $tab === 'date_diff'
+            ? ($params['date_lag'] === 'all' && $params['match_source'] === 'all' && $q === ''
+                ? $dateDiffReport['stats']['group_count']
+                : $dateDiffService->countGroups($session))
+            : $dateDiffService->countGroups($session);
         $perPage = $tab === 'manual_match' ? 50 : 40;
         $erpPage = $erpQuery->paginate($perPage, ['*'], 'erp_page')->withQueryString();
         $groupBankIds = $erpPage->getCollection()->flatMap(fn ($e) => $e->match_evidence['group_statement_line_ids'] ?? [])->unique()->values();
@@ -358,6 +446,26 @@ class DirectBrsController extends Controller
         $newerSession = DirectBrsSession::visible($request->user())
             ->where('erp_cash_book_id', $session->erp_cash_book_id)->where('bank_statement_id', $session->bank_statement_id)
             ->where('id', '>', $session->id)->latest('id')->first();
+        $prevId = (int) ($session->summary['previous_session_id'] ?? 0);
+        $prevSession = $prevId > 0
+            ? DirectBrsSession::visible($request->user())->find($prevId)
+            : DirectBrsSession::visible($request->user())
+                ->where('erp_cash_book_id', $session->erp_cash_book_id)
+                ->where('id', '<', $session->id)
+                ->latest('id')->first();
+        $runDiff = null;
+        if ($prevSession) {
+            $curBreaks = count($session->summary['balance_breaks'] ?? []);
+            $prevBreaks = count($prevSession->summary['balance_breaks'] ?? []);
+            $runDiff = [
+                'prev_id' => $prevSession->id,
+                'prev_matched' => (int) $prevSession->matched_count,
+                'cur_matched' => (int) $session->matched_count,
+                'matched_delta' => (int) $session->matched_count - (int) $prevSession->matched_count,
+                'prev_breaks' => $prevBreaks,
+                'cur_breaks' => $curBreaks,
+            ];
+        }
 
         $suggestions = $tab === 'manual_match' ? $this->buildSuggestedCounterparts($session) : ['by_erp' => [], 'batch' => []];
         $ageing = app(BrsAgeingAndBounceService::class)->ageingForSession($session);
@@ -370,10 +478,19 @@ class DirectBrsController extends Controller
         $nextCloseStatuses = BrsCloseWorkflow::TRANSITIONS[$currentCloseStatus] ?? [];
         $session->load(['cashBook', 'statement']);
         $approvalSourceStale = false;
-        if ($tab === 'manual_match' && ! in_array($currentCloseStatus, ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true)) {
-            $storedSourceHash = (string) ($session->summary['approval_source_hash'] ?? '');
-            $approvalSourceStale = $storedSourceHash === ''
-                || ! hash_equals($storedSourceHash, app(\App\Services\BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, false));
+        $carryForwardPreview = null;
+        if (! in_array($currentCloseStatus, ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true)) {
+            if ($tab === 'manual_match') {
+                $storedSourceHash = (string) ($session->summary['approval_source_hash'] ?? '');
+                $approvalSourceStale = $storedSourceHash === ''
+                    || ! hash_equals($storedSourceHash, app(\App\Services\BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, false));
+            }
+            if ($request->user()->hasAccess('reconciliation.approve')) {
+                $carryForwardPreview = app(DirectBrsReconciliationService::class)->previewManualCarryForward($session);
+                if ($carryForwardPreview && $carryForwardPreview['eligible_groups'] === 0) {
+                    $carryForwardPreview = null;
+                }
+            }
         }
 
         return view('operations.direct-brs-detail', [
@@ -408,6 +525,12 @@ class DirectBrsController extends Controller
             'manualMatchedBankCount' => $manualMatchedBankCount,
             'manualGroups' => $manualGroups['paginator'] ?? null,
             'manualStats' => $manualStats,
+            'dateDiffCount' => $dateDiffCount,
+            'dateDiffGroups' => $dateDiffReport['paginator'] ?? null,
+            'dateDiffStats' => $dateDiffReport['stats'] ?? null,
+            'dateDiffLag' => $params['date_lag'],
+            'dateDiffSource' => $params['match_source'],
+            'carryForwardPreview' => $carryForwardPreview,
             'erpSuggestions' => $suggestions['by_erp'],
             'batchSuggestions' => $suggestions['batch'],
             'sisoSummary' => $sisoSummary,
@@ -416,6 +539,7 @@ class DirectBrsController extends Controller
             'nextCloseStatuses' => $nextCloseStatuses,
             'isAutomatic' => $automatic,
             'newerSession' => $newerSession,
+            'runDiff' => $runDiff,
             'erpStatuses' => $erpLabels,
             'stmtStatuses' => $bankLabels,
             'resolutions' => ErpCashBookEntry::RESOLUTIONS,
@@ -668,6 +792,33 @@ class DirectBrsController extends Controller
         return back()->with('brs_clear_manual_selection', true)->with('success', $count.' manually paired ERP entry/entries restored to remaining exceptions.');
     }
 
+    public function carryForwardManual(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
+    {
+        $this->authorizeSession($request, $session);
+        $data = $request->validate([
+            'source_session_id' => 'required|integer|exists:direct_brs_sessions,id',
+        ]);
+        $source = DirectBrsSession::visible($request->user())->findOrFail((int) $data['source_session_id']);
+
+        try {
+            $res = $brsService->carryForwardManualMatches($session, $source, $request->user());
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
+        $msg = sprintf(
+            'Carried forward %d manual group(s) (%d ERP ↔ %d Bank · ₹%s) from Run #%d%s.',
+            $res['carried_groups'],
+            $res['erp_count'],
+            $res['bank_count'],
+            \App\Support\Money::format($res['amount']),
+            $res['source_session_id'],
+            $res['skipped_groups'] > 0 ? " · {$res['skipped_groups']} already-matched or changed group(s) skipped" : ''
+        );
+
+        return back()->with('success', $msg);
+    }
+
     public function export(Request $request, DirectBrsSession $session)
     {
         $this->authorizeSession($request, $session);
@@ -728,6 +879,52 @@ class DirectBrsController extends Controller
             SafeCsv::write($out, ['Statement Running-Balance Breaks', $session->summary['statement_breaks_total'] ?? 'N/A', 'Source discrepancies; not operational adjustments']);
             SafeCsv::write($out, ['Adjusted Allocation Proof Difference', $session->summary['adjusted_proof_difference'] ?? 'N/A', 'Raw proof minus opening difference minus statement breaks. Zero does not mean reconciliation is complete.']);
             SafeCsv::write($out, []);
+
+            if ($sectionTab === 'date_diff') {
+                $report = app(\App\Services\BrsDateDifferenceReportService::class)->build($session, $params, false);
+                SafeCsv::write($out, ['Date-Difference Matched Groups', $report['stats']['group_count'], 'Auto: '.$report['stats']['auto_groups'].' | Manual: '.$report['stats']['manual_groups'].' | Bank later: '.$report['stats']['bank_later_groups'].' | Bank earlier: '.$report['stats']['bank_earlier_groups'].' | Mixed: '.$report['stats']['mixed_groups']]);
+                SafeCsv::write($out, []);
+                SafeCsv::write($out, [
+                    'Group ID', 'Match Type', 'Cardinality', 'Day Lag', 'Lag Direction',
+                    'ERP Date(s)', 'Bank Value Date(s)',
+                    'ERP Row(s)', 'ERP Invoice / Ref', 'ERP Party / Description', 'ERP Total (INR)',
+                    'Bank Row(s)', 'Bank Tx ID / Ref', 'Bank Narration', 'Bank Total (INR)',
+                    'Variance Bank-ERP (INR)', 'Match Rule', 'Why It Matched', 'Manual Matched By', 'Manual Matched At (IST)',
+                ]);
+                foreach ($report['all'] as $grp) {
+                    $erpRowNums = $grp['erp_rows']->pluck('source_row')->implode(', ');
+                    $erpRefs = $grp['erp_rows']->map(fn ($e) => trim(($e->invoice_num ? $e->invoice_num.' · ' : '').($e->reference ?? '')))->filter()->implode(' | ');
+                    $erpParty = $grp['erp_rows']->map(fn ($e) => trim(($e->vendor_name ?? '').($e->description ? ' — '.$e->description : '')))->filter()->implode(' | ');
+                    $bankRowNums = $grp['bank_states']->map(fn ($bs) => $bs->statementLine?->source_row)->filter()->implode(', ');
+                    $bankIds = $grp['bank_states']->map(fn ($bs) => $bs->statementLine?->statement_transaction_id)->filter()->implode(' | ');
+                    $bankNars = $grp['bank_states']->map(fn ($bs) => $bs->statementLine?->narration)->filter()->implode(' | ');
+                    SafeCsv::write($out, [
+                        $grp['group_id'],
+                        $grp['is_manual'] ? 'Manual' : 'Auto',
+                        $grp['cardinality'],
+                        $grp['short_lag'],
+                        $grp['lag_label'],
+                        $grp['erp_date_label'],
+                        $grp['bank_date_label'],
+                        $erpRowNums,
+                        $erpRefs !== '' ? $erpRefs : '—',
+                        $erpParty,
+                        $grp['erp_amount'],
+                        $bankRowNums,
+                        $bankIds !== '' ? $bankIds : '—',
+                        $bankNars,
+                        $grp['bank_amount'],
+                        \App\Services\BankStatementParser::decimal($grp['variance_paise']),
+                        $grp['match_rule'],
+                        $grp['why_matched'],
+                        $grp['matched_by'] ?: '',
+                        $grp['matched_at'] ?: '',
+                    ]);
+                }
+                fclose($out);
+
+                return;
+            }
 
             if ($hasTab) {
                 [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $sectionTab, $params['rule'], $params['q'], $params['erp_q'], $params['bank_q'], $params['dir'], $params);
@@ -797,6 +994,26 @@ class DirectBrsController extends Controller
         }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
+    public function exportSheet(Request $request, DirectBrsSession $session, \App\Services\BrsSheetExcelExporter $exporter)
+    {
+        $this->authorizeSession($request, $session);
+        abort_unless($request->user()->hasAccess('reconciliation.export'), 403);
+        $session->load(['cashBook', 'statement']);
+        $full = $request->boolean('full');
+        $sheet = app(BrsSessionSummaryService::class)->buildTraditionalSheet($session, $full);
+
+        \App\Models\AuditLog::create([
+            'user_id' => $request->user()->id,
+            'action' => 'direct_brs_exported',
+            'entity_type' => 'direct_brs_session',
+            'entity_id' => $session->id,
+            'metadata' => ['tab' => 'sheet_xlsx', 'section' => '1-Page BRS Excel', 'full' => $full],
+            'ip_address' => $request->ip(),
+        ]);
+
+        return $exporter->download($session, $sheet, $full);
+    }
+
     public function printSection(Request $request, DirectBrsSession $session)
     {
         $this->authorizeSession($request, $session);
@@ -829,6 +1046,8 @@ class DirectBrsController extends Controller
             $ageing = app(BrsAgeingAndBounceService::class)->ageingForSession($session);
             $manualGroups = collect();
             $manualStats = null;
+            $packDateDiffGroups = collect();
+            $packDateDiffStats = null;
             $erpRows = collect();
             $stmtRows = collect();
             $erpTotal = 0;
@@ -839,6 +1058,9 @@ class DirectBrsController extends Controller
                 $manualBundle = $this->buildManualAuditGroups($session, $q, false);
                 $manualGroups = $manualBundle['all'] ?? collect();
                 $manualStats = $this->manualAuditStats($manualGroups);
+                $packDateDiffBundle = app(\App\Services\BrsDateDifferenceReportService::class)->build($session, ['date_lag' => 'all', 'match_source' => 'all', 'q' => $q], false);
+                $packDateDiffGroups = $packDateDiffBundle['all'] ?? collect();
+                $packDateDiffStats = $packDateDiffBundle['stats'] ?? null;
 
                 $excTab = $automatic ? 'exceptions' : 'all';
                 [$erpQuery, $stmtQuery] = $this->buildSectionQueries($session, $excTab, 'all', $q, '', '', 'ALL', []);
@@ -886,6 +1108,8 @@ class DirectBrsController extends Controller
                 'makerUser' => User::find((int) ($session->summary['maker_id'] ?? $session->user_id), ['id', 'name', 'employee_no', 'role']),
                 'manualGroups' => $manualGroups,
                 'manualStats' => $manualStats,
+                'dateDiffGroups' => $packDateDiffGroups,
+                'dateDiffStats' => $packDateDiffStats,
                 'erpRows' => $erpRows,
                 'stmtRows' => $stmtRows,
                 'erpTotal' => $erpTotal,
@@ -933,6 +1157,7 @@ class DirectBrsController extends Controller
         $automatic = $this->isAutomaticSession($session);
         $manualBundle = $tab === 'manual_matched' ? $this->buildManualAuditGroups($session, $q, false) : null;
         $manualGroups = $manualBundle['all'] ?? collect();
+        $dateDiffBundle = $tab === 'date_diff' ? app(\App\Services\BrsDateDifferenceReportService::class)->build($session, $params, false) : null;
 
         return view('operations.direct-brs-print', [
             'session' => $session->load(['cashBook', 'statement']),
@@ -948,6 +1173,8 @@ class DirectBrsController extends Controller
             'makerUser' => User::find((int) ($session->summary['maker_id'] ?? $session->user_id), ['id', 'name', 'employee_no', 'role']),
             'manualGroups' => $manualGroups,
             'manualStats' => $tab === 'manual_matched' ? $this->manualAuditStats($manualGroups) : null,
+            'dateDiffGroups' => $dateDiffBundle['all'] ?? collect(),
+            'dateDiffStats' => $dateDiffBundle['stats'] ?? null,
             'erpRows' => $erpRows,
             'stmtRows' => $stmtRows,
             'erpTotal' => $erpTotal,
@@ -967,8 +1194,10 @@ class DirectBrsController extends Controller
     {
         $extra = \App\Services\DirectBrsFilters::validate($request);
         $request->validate([
-            'tab' => 'nullable|in:summary,pack,sheet,exceptions,manual_match,manual_matched,unpresented,unbooked,sweeps,ready,variances,matched,bounces,all',
+            'tab' => 'nullable|in:summary,pack,sheet,exceptions,manual_match,manual_matched,date_diff,unpresented,unbooked,sweeps,ready,variances,matched,bounces,all',
             'rule' => 'nullable|in:all,payment_response_review,amount_date_vendor_review,vendor_batch_sum_review,delayed_clearing_review,split_bank_tranche_review,equal_amount_party_review,mismatch',
+            'date_lag' => 'nullable|in:all,bank_later,bank_earlier,2plus,4plus',
+            'match_source' => 'nullable|in:all,auto,manual',
             'q' => 'nullable|string|max:100',
             'erp_q' => 'nullable|string|max:100',
             'bank_q' => 'nullable|string|max:100',
@@ -985,13 +1214,15 @@ class DirectBrsController extends Controller
 
         $automatic = $this->isAutomaticSession($session);
         $tab = $request->input('tab', $automatic ? 'exceptions' : 'unpresented');
-        if ($automatic && ! in_array($tab, ['summary', 'pack', 'sheet', 'exceptions', 'manual_match', 'manual_matched', 'matched', 'sweeps', 'all'], true)) {
+        if ($automatic && ! in_array($tab, ['summary', 'pack', 'sheet', 'exceptions', 'manual_match', 'manual_matched', 'date_diff', 'matched', 'sweeps', 'all'], true)) {
             $tab = 'exceptions';
         }
 
         return [
             'tab' => $tab,
             'rule' => (string) $request->input('rule', 'all'),
+            'date_lag' => (string) $request->input('date_lag', 'all'),
+            'match_source' => (string) $request->input('match_source', 'all'),
             'q' => trim((string) $request->input('q', '')),
             'erp_q' => trim((string) $request->input('erp_q', '')),
             'bank_q' => trim((string) $request->input('bank_q', '')),
@@ -1032,6 +1263,9 @@ class DirectBrsController extends Controller
                 ->where('result.match_rule', 'manual_side_by_side');
             $stmtQuery->whereIn('brs_status', ['matched', 'batch_matched'])
                 ->where('match_rule', 'manual_side_by_side');
+        } elseif ($tab === 'date_diff') {
+            $erpQuery->whereKey(0);
+            $stmtQuery->whereKey(0);
         } elseif ($tab === 'matched') {
             $erpQuery->whereIn('result.brs_status', ['matched', 'batch_matched']);
             $stmtQuery->whereIn('brs_status', ['matched', 'batch_matched']);
@@ -1135,6 +1369,7 @@ class DirectBrsController extends Controller
             'exceptions' => $automatic ? 'Non-Reconciled — Remaining Exceptions (Manual Action Required)' : 'Exceptions',
             'manual_match' => 'Side-by-Side Manual Match — Remaining Open Transactions',
             'manual_matched' => 'Manually Reconciled Transactions — Management Audit & Criteria Register',
+            'date_diff' => 'Date Difference Report — ERP Date vs Bank Value Date',
             'unpresented' => 'Unpresented ERP Entries',
             'unbooked' => 'Unbooked in ERP (Bank Operational Items)',
             'sweeps' => 'Sweep In / Out (SISO Facility)',

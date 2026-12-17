@@ -39,7 +39,7 @@
         <div class="metric">
             <span>Left to Reconcile</span>
             <strong>{{ number_format($summary['erp_open']) }} ERP</strong>
-            <small>{{ number_format($summary['bank_open']) }} operational bank line(s) open</small>
+            <small>{{ number_format($summary['bank_open']) }} operational bank line(s) open @if(($summary['stale_90_count'] ?? 0) > 0) · <strong>{{ number_format($summary['stale_90_count']) }} stale (90+d)</strong> @endif</small>
         </div>
     </div>
 
@@ -70,6 +70,7 @@
                     <option value="pending" @selected($status === 'pending')>Statement Ready</option>
                     <option value="ok" @selected($status === 'ok')>Up to Date</option>
                     <option value="muted" @selected($status === 'muted')>No BRS Yet</option>
+                    <option value="stale" @selected($status === 'stale')>Has Stale Items (90+d)</option>
                 </select>
             </label>
             <button type="submit" class="button primary">Filter</button>
@@ -77,6 +78,15 @@
                 <a class="text-link" href="{{ route('brs.banks') }}">Reset</a>
             @endif
         </form>
+
+        @php $sc = $summary['status_counts'] ?? ['warn'=>0,'pending'=>0,'ok'=>0,'muted'=>0,'stale'=>0]; @endphp
+        <div class="brs-chip-bar" role="group" aria-label="Quick status filters">
+            <a class="brs-filter-chip{{ $status === 'ALL' ? ' is-active' : '' }}" href="{{ route('brs.banks', array_filter(['q'=>$q,'bank_type'=>$bankType !== 'ALL' ? $bankType : null])) }}">All ({{ $summary['banks_total'] }})</a>
+            <a class="brs-filter-chip{{ $status === 'warn' ? ' is-active' : '' }}" href="{{ route('brs.banks', array_filter(['q'=>$q,'bank_type'=>$bankType !== 'ALL' ? $bankType : null,'status'=>'warn'])) }}">Action Pending ({{ $sc['warn'] ?? 0 }})</a>
+            <a class="brs-filter-chip{{ $status === 'pending' ? ' is-active' : '' }}" href="{{ route('brs.banks', array_filter(['q'=>$q,'bank_type'=>$bankType !== 'ALL' ? $bankType : null,'status'=>'pending'])) }}">Statement Ready ({{ $sc['pending'] ?? 0 }})</a>
+            <a class="brs-filter-chip{{ $status === 'ok' ? ' is-active' : '' }}" href="{{ route('brs.banks', array_filter(['q'=>$q,'bank_type'=>$bankType !== 'ALL' ? $bankType : null,'status'=>'ok'])) }}">Up to Date ({{ $sc['ok'] ?? 0 }})</a>
+            <a class="brs-filter-chip{{ $status === 'stale' ? ' is-active' : '' }}" href="{{ route('brs.banks', array_filter(['q'=>$q,'bank_type'=>$bankType !== 'ALL' ? $bankType : null,'status'=>'stale'])) }}">Stale 90+d ({{ $sc['stale'] ?? 0 }})</a>
+        </div>
 
         @if($banks->count() > 0)
         <div class="brs-bank-list">
@@ -98,6 +108,9 @@
                             <span class="account-number">{{ $bank['account_number'] ?: 'Unmapped' }}</span>
                         </div>
                         <span class="status-badge {{ $badgeClass }}">{{ $bank['headline_status'] }}</span>
+                        @if(($bank['stale_90_count'] ?? 0) > 0)
+                            <span class="status-badge brs-badge-critical" title="Unreconciled ERP items older than 90 days">{{ $bank['stale_90_count'] }} stale 90+d</span>
+                        @endif
                     </div>
                     <div class="brs-bank-sum-right">
                         <div class="brs-bank-sum-prog">

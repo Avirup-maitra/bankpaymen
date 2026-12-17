@@ -21,6 +21,7 @@ class BrsAuditTrailService
         'direct_brs_reconciled' => ['label' => 'BRS Run / Rechecked', 'tone' => 'ok'],
         'direct_brs_manual_matched' => ['label' => 'Manual Side-by-Side Match', 'tone' => 'ok'],
         'direct_brs_manual_batch_matched' => ['label' => 'Manual Batch Match', 'tone' => 'ok'],
+        'direct_brs_manual_carried_forward' => ['label' => 'Manual Matches Carried Forward', 'tone' => 'ok'],
         'direct_brs_manual_unmatched' => ['label' => 'Manual Match Undone', 'tone' => 'warn'],
         'direct_brs_review_approved' => ['label' => 'Review Pairs Approved', 'tone' => 'ok'],
         'direct_brs_review_bulk_approved' => ['label' => 'Bulk Review Approved', 'tone' => 'ok'],
@@ -118,6 +119,14 @@ class BrsAuditTrailService
                 (int) ($meta['bank_count'] ?? 0),
                 \App\Support\Money::format((string) ($meta['amount'] ?? '0.00')),
                 ! empty($meta['note']) ? ' — '.$meta['note'] : ''
+            )),
+            'direct_brs_manual_carried_forward' => trim(sprintf(
+                'From Run #%d: %d carried (%d ERP ↔ %d Bank), %d skipped',
+                (int) ($meta['source_session_id'] ?? 0),
+                (int) ($meta['carried_groups'] ?? 0),
+                (int) ($meta['erp_count'] ?? 0),
+                (int) ($meta['bank_count'] ?? 0),
+                (int) ($meta['skipped_groups'] ?? 0)
             )),
             'direct_brs_manual_unmatched' => trim(sprintf(
                 '%d ERP ↔ %d Bank undone%s',

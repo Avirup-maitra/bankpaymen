@@ -60,12 +60,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/reconciliation/import/{kind}', [\App\Http\Controllers\ErpReconciliationController::class, 'upload'])->name('reconciliation.import');
     Route::get('/reconciliation', [\App\Http\Controllers\OperationsController::class, 'reconciliation'])->name('reconciliation.index');
     Route::get('/reconciliation/brs', [\App\Http\Controllers\DirectBrsController::class, 'index'])->name('brs.index');
+    Route::post('/reconciliation/brs/preflight', [\App\Http\Controllers\DirectBrsController::class, 'preflight'])->name('brs.preflight');
     Route::post('/reconciliation/brs/upload-and-run', [\App\Http\Controllers\DirectBrsController::class, 'uploadAndRun'])->name('brs.upload-run');
     Route::post('/reconciliation/brs/run', [\App\Http\Controllers\DirectBrsController::class, 'runPair'])->name('brs.run');
     Route::get('/reconciliation/brs/{session}', [\App\Http\Controllers\DirectBrsController::class, 'show'])->name('brs.show');
     Route::post('/reconciliation/brs/{session}/resolve', [\App\Http\Controllers\DirectBrsController::class, 'resolve'])->name('brs.resolve');
     Route::post('/reconciliation/brs/{session}/manual-match', [\App\Http\Controllers\DirectBrsController::class, 'manualMatch'])->name('brs.manual-match');
     Route::post('/reconciliation/brs/{session}/manual-match-batch', [\App\Http\Controllers\DirectBrsController::class, 'manualMatchBatch'])->name('brs.manual-match-batch');
+    Route::post('/reconciliation/brs/{session}/carry-forward-manual', [\App\Http\Controllers\DirectBrsController::class, 'carryForwardManual'])->name('brs.carry-forward');
     Route::post('/reconciliation/brs/{session}/unmatch', [\App\Http\Controllers\DirectBrsController::class, 'unmatchManual'])->name('brs.unmatch');
     Route::post('/reconciliation/brs/{session}/approve-review', [\App\Http\Controllers\DirectBrsController::class, 'approveReview'])->name('brs.approve-review');
     Route::post('/reconciliation/brs/{session}/approve-all', [\App\Http\Controllers\DirectBrsController::class, 'approveAllReady'])->name('brs.approve-all');
@@ -73,6 +75,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/reconciliation/brs/{session}/raise-bounces', [\App\Http\Controllers\DirectBrsController::class, 'raiseBounces'])->name('brs.raise-bounces');
     Route::get('/reconciliation/banks', [\App\Http\Controllers\DirectBrsController::class, 'banks'])->name('brs.banks');
     Route::get('/reconciliation/brs/{session}/export', [\App\Http\Controllers\DirectBrsController::class, 'export'])->name('brs.export');
+    Route::get('/reconciliation/brs/{session}/export-sheet', [\App\Http\Controllers\DirectBrsController::class, 'exportSheet'])->name('brs.export-sheet');
     Route::get('/reconciliation/brs/{session}/print', [\App\Http\Controllers\DirectBrsController::class, 'printSection'])->name('brs.print');
     Route::get('/reconciliation/export-brs', [\App\Http\Controllers\OperationsController::class, 'exportBrsPack'])->name('reconciliation.export-brs');
     Route::get('/reconciliation/statements', [\App\Http\Controllers\BankStatementController::class, 'index'])->name('statements.index');

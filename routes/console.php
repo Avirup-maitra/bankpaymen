@@ -68,3 +68,12 @@ Schedule::command('exports:prune-outbox --days=14')
     ->name('prune-scheduled-export-outbox')
     ->description('Prune scheduled transactions_today_*.xlsx outbox exports older than 14 days')
     ->withoutOverlapping(10);
+
+Schedule::command('app:backup-data --retention=14')
+    ->dailyAt('02:30')
+    ->name('daily-application-backup')
+    ->description('Create compressed MySQL dump and private uploads archive in storage/app/backups')
+    ->withoutOverlapping(30)
+    ->onFailure(function () {
+        Log::channel('bank_processing')->error('app:backup-data command failed');
+    });

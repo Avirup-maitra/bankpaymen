@@ -169,7 +169,19 @@ class BrsBankDashboardService
         // Chunked grouped queries for all latest-session progress counts (SQLite-safe, zero N+1).
         $erpStats = [];
         $bankStats = [];
+        $staleStats = [];
+        $staleCutoff = Carbon::now('Asia/Kolkata')->subDays(90)->toDateString();
         foreach (array_chunk(array_values(array_unique($latestSessionIds)), 500) as $idChunk) {
+            foreach (DB::table('direct_brs_erp_states as s')
+                ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
+                ->whereIn('s.direct_brs_session_id', $idChunk)
+                ->whereNotIn('s.brs_status', ['matched', 'batch_matched', 'out_of_period'])
+                ->whereDate('e.entry_date', '<=', $staleCutoff)
+                ->selectRaw('s.direct_brs_session_id, COUNT(*) as stale_cnt')
+                ->groupBy('s.direct_brs_session_id')
+                ->get() as $sr) {
+                $staleStats[(int) $sr->direct_brs_session_id] = (int) $sr->stale_cnt;
+            }
             $erpRows = DB::table('direct_brs_erp_states')
                 ->whereIn('direct_brs_session_id', $idChunk)
                 ->where('brs_status', '<>', 'out_of_period')
@@ -245,8 +257,9 @@ class BrsBankDashboardService
             : collect();
 
         $totalPeriodsDone = $totalPeriodsAllMatched = $totalPeriodsPending = 0;
-        $totalErp = $totalErpMatched = $totalErpOpen = $totalBankOpen = 0;
+        $totalErp = $totalErpMatched = $totalErpOpen = $totalBankOpen = $totalStale90 = 0;
         $iciciCount = $sbiCount = 0;
+        $statusCounts = ['warn' => 0, 'pending' => 0, 'ok' => 0, 'muted' => 0, 'stale' => 0];
 
         $finalBanks = [];
         foreach ($banks as $bank) {
@@ -257,6 +270,7 @@ class BrsBankDashboardService
             }
 
             $periods = array_values($bank['periods_map']);
+            $bank['stale_90_count'] = 0;
             usort($periods, fn (array $a, array $b) => strcmp($b['period_to'], $a['period_to']) ?: strcmp($b['period_from'], $a['period_from']));
 
             foreach ($periods as &$p) {
@@ -272,8 +286,10 @@ class BrsBankDashboardService
 
                     $makerId = (int) ($sess->summary['maker_id'] ?? $sess->user_id);
                     $maker = $makerUsers->get($makerId);
+                    $staleCnt = $staleStats[$sess->id] ?? 0;
                     $p += [
                         'erp_total' => $es['total'],
+                        'stale_90_count' => $staleCnt,
                         'run_by_id' => $makerId ?: null,
                         'run_by_name' => $maker?->name ?? ($makerId ? 'User #'.$makerId : 'System'),
                         'run_by_emp' => $maker?->employee_no ?: null,
@@ -307,10 +323,12 @@ class BrsBankDashboardService
                     $bank['bank_ops_total'] += $bs['total'];
                     $bank['bank_matched'] += $bs['matched'];
                     $bank['bank_open'] += $bs['open'];
+                    $bank['stale_90_count'] += $staleCnt;
                 } else {
                     $uniqueRows = $pendingUniqueCounts[$p['statement']->id] ?? (int) $p['statement']->row_count;
                     $p += [
                         'erp_total' => 0,
+                        'stale_90_count' => 0,
                         'erp_matched' => 0,
                         'erp_auto' => 0,
                         'erp_manual' => 0,
@@ -362,6 +380,11 @@ class BrsBankDashboardService
             $totalErpMatched += $bank['erp_matched'];
             $totalErpOpen += $bank['erp_open'];
             $totalBankOpen += $bank['bank_open'];
+            $totalStale90 += $bank['stale_90_count'];
+            $statusCounts[$bank['headline_tone']] = ($statusCounts[$bank['headline_tone']] ?? 0) + 1;
+            if ($bank['stale_90_count'] > 0) {
+                $statusCounts['stale']++;
+            }
 
             $finalBanks[] = $bank;
         }
@@ -379,6 +402,8 @@ class BrsBankDashboardService
                 'erp_open' => $totalErpOpen,
                 'erp_pct' => $totalErp > 0 ? round(100 * $totalErpMatched / $totalErp, 2) : 0.0,
                 'bank_open' => $totalBankOpen,
+                'stale_90_count' => $totalStale90,
+                'status_counts' => $statusCounts,
             ],
             'banks' => $finalBanks,
         ];

@@ -166,6 +166,7 @@ class DirectBrsReconciliationService
                     $stmtResults[$sid] = $this->stmtPlan('ambiguous', null, null, '0.00', 'candidate_limit', 'Reference is shared by too many potential ERP/bank pairs.');
                     $claimedStmt[$sid] = true;
                 }
+                $erpById = $erpEntries->keyBy('id');
                 foreach ($proposals as $proposal) {
                     $sid = $proposal['sid'];
                     $unique = count($bankUse[$sid]) === 1 && ! isset($blockedBank[$sid]);
@@ -179,9 +180,19 @@ class DirectBrsReconciliationService
                     $h2hConflict = array_intersect($proposal['ids'], array_keys($bridge['unpaid_entries'] ?? []));
                     $safe = $proposal['exact'] && ! isset($period['review_rows'][$activeStmtLines[$sid]->source_row]);
                     $status = (! $unique || $h2hConflict) ? 'ambiguous' : ($safe ? ($batch ? 'batch_matched' : 'matched') : 'review');
+                    $safeNote = 'Exact reference, direction, amount and date match.';
+                    if (! $batch && count($proposal['ids']) === 1 && isset($erpById[$proposal['ids'][0]], $activeStmtLines[$sid])) {
+                        $eDate = $erpById[$proposal['ids'][0]]->entry_date;
+                        $bDate = $activeStmtLines[$sid]->value_date;
+                        $signedLag = (int) round(($bDate->copy()->startOfDay()->timestamp - $eDate->copy()->startOfDay()->timestamp) / 86400);
+                        if ($signedLag !== 0) {
+                            $lagWord = $signedLag > 0 ? "+{$signedLag}d Bank later" : "{$signedLag}d Bank earlier";
+                            $safeNote = "Exact reference, direction, and amount match within {$tolerance}d clearing window ({$lagWord}).";
+                        }
+                    }
                     $note = $h2hConflict ? 'Unpaid/rejected H2H evidence conflicts with the bank reference. Verify the response history.'
                         : (! $unique ? 'Competing ERP, bank or response candidates; no automatic allocation.'
-                        : ($safe ? ($batch ? 'Every invoice date and the full batch sum match the exact bank reference.' : 'Exact reference, direction, amount and date match.')
+                        : ($safe ? ($batch ? 'Every invoice date and the full batch sum match the exact bank reference.' : $safeNote)
                             : 'Reference normalization, untyped reference or adjacent bank balance gap requires review.'));
                     if ($proposal['payment']) {
                         $note .= ' Response #'.$proposal['payment']['payment_id'].' links ERP '.$proposal['payment']['link'].' to the bank reference.';
@@ -1100,6 +1111,222 @@ class DirectBrsReconciliationService
         } finally {
             $lock->release();
             $this->syncCashFlowLinks($actor->id, $session->user_id);
+        }
+    }
+
+    /**
+     * Inspect eligible manual side-by-side groups from an earlier run on the same ERP/statement pair
+     * without mutating any state (used for UI banner + carry-forward execution).
+     *
+     * @return array{source_session_id:int, eligible_groups:int, skipped_groups:int, total_source_groups:int, groups:array<int, array<string,mixed>>}|null
+     */
+    public function previewManualCarryForward(DirectBrsSession $target, ?DirectBrsSession $source = null): ?array
+    {
+        $source ??= DirectBrsSession::where('erp_cash_book_id', $target->erp_cash_book_id)
+            ->where('bank_statement_id', $target->bank_statement_id)
+            ->where('user_id', $target->user_id)
+            ->where('id', '<', $target->id)
+            ->whereIn('id', DB::table('direct_brs_erp_states')
+                ->whereIn('brs_status', ['matched', 'batch_matched'])
+                ->where('match_rule', 'manual_side_by_side')
+                ->select('direct_brs_session_id')
+                ->distinct())
+            ->latest('id')
+            ->first();
+
+        if (! $source || $source->id === $target->id
+            || $source->erp_cash_book_id !== $target->erp_cash_book_id
+            || $source->bank_statement_id !== $target->bank_statement_id
+            || $source->user_id !== $target->user_id) {
+            return null;
+        }
+
+        $srcErp = ErpCashBookEntry::forBrsSession($source)
+            ->whereIn('result.brs_status', ['matched', 'batch_matched'])
+            ->where('result.match_rule', 'manual_side_by_side')
+            ->orderBy('source_row')
+            ->get();
+
+        if ($srcErp->isEmpty()) {
+            return null;
+        }
+
+        $tgtErpStatus = DB::table('direct_brs_erp_states')
+            ->where('direct_brs_session_id', $target->id)
+            ->pluck('brs_status', 'erp_cash_book_entry_id')
+            ->all();
+
+        $tgtBankStatus = DB::table('direct_brs_line_states')
+            ->where('direct_brs_session_id', $target->id)
+            ->pluck('brs_status', 'bank_statement_line_id')
+            ->all();
+
+        $groups = [];
+        $eligible = 0;
+        $skipped = 0;
+        $blockedErp = ['matched', 'batch_matched', 'out_of_period'];
+        $blockedBank = ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'];
+
+        foreach ($srcErp->groupBy(fn ($e) => $e->match_group_id ?: ('erp-'.$e->id)) as $gid => $erps) {
+            $leader = $erps->first();
+            $ev = is_array($leader->match_evidence) ? $leader->match_evidence : [];
+            $eIds = $erps->pluck('id')->map(fn ($v) => (int) $v)->unique()->values()->all();
+            $bIds = [];
+            foreach ($erps as $e) {
+                if ($e->matched_statement_line_id) {
+                    $bIds[] = (int) $e->matched_statement_line_id;
+                }
+                $eEv = is_array($e->match_evidence) ? $e->match_evidence : [];
+                foreach ($eEv['group_statement_line_ids'] ?? [] as $bid) {
+                    if ($bid) {
+                        $bIds[] = (int) $bid;
+                    }
+                }
+            }
+            $bIds = array_values(array_unique($bIds));
+
+            $ok = ! empty($eIds) && ! empty($bIds);
+            foreach ($eIds as $eid) {
+                if (! isset($tgtErpStatus[$eid]) || in_array($tgtErpStatus[$eid], $blockedErp, true)) {
+                    $ok = false;
+                    break;
+                }
+            }
+            if ($ok) {
+                foreach ($bIds as $bid) {
+                    if (! isset($tgtBankStatus[$bid]) || in_array($tgtBankStatus[$bid], $blockedBank, true)) {
+                        $ok = false;
+                        break;
+                    }
+                }
+            }
+
+            if ($ok) {
+                $eligible++;
+                $origNote = trim((string) ($ev['manual_note'] ?? $leader->review_note ?? 'Manual match'));
+                $hasVariance = ((int) ($ev['manual_variance_paise'] ?? $ev['variance_paise'] ?? 0)) !== 0;
+                $groups[] = [
+                    'source_group_id' => (string) $gid,
+                    'erp_ids' => $eIds,
+                    'bank_ids' => $bIds,
+                    'note' => mb_substr("Carried forward from Run #{$source->id} — {$origNote}", 0, 2000),
+                    'allow_variance' => $hasVariance,
+                ];
+            } else {
+                $skipped++;
+            }
+        }
+
+        return [
+            'source_session_id' => (int) $source->id,
+            'eligible_groups' => $eligible,
+            'skipped_groups' => $skipped,
+            'total_source_groups' => $eligible + $skipped,
+            'groups' => $groups,
+        ];
+    }
+
+    /**
+     * Re-verify and carry forward non-conflicting manual side-by-side groups from an earlier run
+     * on the exact same ERP cash book and bank statement.
+     *
+     * @return array{source_session_id:int, carried_groups:int, skipped_groups:int, erp_count:int, bank_count:int, amount:string, group_ids:array<int,string>}
+     */
+    public function carryForwardManualMatches(DirectBrsSession $target, DirectBrsSession $source, User $actor): array
+    {
+        abort_unless($actor->is_active && $actor->hasAccess('reconciliation.approve')
+            && ($actor->canViewAllData() || $actor->id === $target->user_id), 403);
+
+        if ($target->id === $source->id
+            || $target->erp_cash_book_id !== $source->erp_cash_book_id
+            || $target->bank_statement_id !== $source->bank_statement_id
+            || $target->user_id !== $source->user_id) {
+            throw ValidationException::withMessages(['manual_match' => 'Source and target sessions must belong to the exact same owner, ERP book, and bank statement.']);
+        }
+
+        $lock = Cache::lock('direct-brs-'.$target->user_id, 600);
+        if (! $lock->get()) {
+            throw ValidationException::withMessages(['manual_match' => 'Another BRS operation is active for this owner. Please wait.']);
+        }
+
+        try {
+            return DB::transaction(function () use ($target, $source, $actor) {
+                $target = DirectBrsSession::whereKey($target->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($target, 'manual_match');
+                $fingerprint = $target->summary['approval_source_hash'] ?? '';
+                if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($target->cashBook, $target->statement, true))) {
+                    throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before carrying forward manual matches.']);
+                }
+
+                $preview = $this->previewManualCarryForward($target, $source);
+                if (! $preview || $preview['eligible_groups'] === 0) {
+                    throw ValidationException::withMessages(['manual_match' => 'No eligible open manual matches remain to carry forward from Run #'.$source->id.'.']);
+                }
+
+                $isLatestSession = (int) DirectBrsSession::where('erp_cash_book_id', $target->erp_cash_book_id)
+                    ->where('bank_statement_id', $target->bank_statement_id)
+                    ->max('id') === (int) $target->id;
+
+                $erpTotal = 0;
+                $bankTotal = 0;
+                $absPaise = 0;
+                $groupIds = [];
+                $carried = 0;
+                $skipped = (int) $preview['skipped_groups'];
+
+                foreach ($preview['groups'] as $grp) {
+                    try {
+                        $res = $this->applyManualPairInTransaction(
+                            $target,
+                            $isLatestSession,
+                            $grp['erp_ids'],
+                            $grp['bank_ids'],
+                            $grp['note'],
+                            $actor,
+                            (bool) $grp['allow_variance']
+                        );
+                        $erpTotal += $res['matched_count'];
+                        $bankTotal += $res['bank_count'];
+                        $absPaise += $res['erp_abs'];
+                        $groupIds[] = $res['group_id'];
+                        $carried++;
+                    } catch (ValidationException) {
+                        $skipped++;
+                    }
+                }
+
+                $this->recalculateSessionTotals($target);
+
+                AuditLog::create([
+                    'user_id' => $actor->id,
+                    'action' => 'direct_brs_manual_carried_forward',
+                    'entity_type' => 'direct_brs_session',
+                    'entity_id' => $target->id,
+                    'metadata' => [
+                        'source_session_id' => $source->id,
+                        'carried_groups' => $carried,
+                        'skipped_groups' => $skipped,
+                        'group_ids' => $groupIds,
+                        'erp_count' => $erpTotal,
+                        'bank_count' => $bankTotal,
+                        'amount' => BankStatementParser::decimal($absPaise),
+                    ],
+                    'ip_address' => request()?->ip(),
+                ]);
+
+                return [
+                    'source_session_id' => (int) $source->id,
+                    'carried_groups' => $carried,
+                    'skipped_groups' => $skipped,
+                    'erp_count' => $erpTotal,
+                    'bank_count' => $bankTotal,
+                    'amount' => BankStatementParser::decimal($absPaise),
+                    'group_ids' => $groupIds,
+                ];
+            });
+        } finally {
+            $lock->release();
+            $this->syncCashFlowLinks($actor->id, $target->user_id);
         }
     }
 
