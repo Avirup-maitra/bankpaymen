@@ -38,7 +38,7 @@
                 <thead>
                     <tr>
                         <th>ID</th>
-                        <th>Timestamp</th>
+                        <th>Timestamp (IST)</th>
                         <th>User</th>
                         <th>Action</th>
                         <th>Entity</th>
@@ -50,7 +50,7 @@
                     @forelse($logs as $log)
                         <tr>
                             <td>{{ $log->id }}</td>
-                            <td class="no-wrap">{{ $log->created_at?->format('d M Y H:i:s') }}</td>
+                            <td class="no-wrap">{{ $log->created_at?->timezone('Asia/Kolkata')->format('d M Y, H:i:s') }}</td>
                             <td>
                                 @if($log->user)
                                     <strong>{{ $log->user->name }}</strong>

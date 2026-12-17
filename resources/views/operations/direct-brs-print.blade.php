@@ -4,47 +4,53 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>BRS #{{ $session->id }} — {{ $sectionTitle }}</title>
+    <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}?v={{ file_exists(public_path('images/logo.png')) ? filemtime(public_path('images/logo.png')) : 1 }}">
     <style>
         *{box-sizing:border-box}
-        body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#111827;margin:0;padding:24px;background:#fff;font-size:12px;line-height:1.4}
-        .print-toolbar{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:18px}
-        .btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:600;cursor:pointer;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:13px}
-        .btn.primary{background:#0f766e;border-color:#0f766e;color:#fff}
-        .report-header{border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;gap:16px}
-        .report-header h1{margin:0 0 4px;font-size:18px;letter-spacing:-0.01em}
-        .eyebrow{margin:0 0 4px;font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#475569}
-        .meta{color:#475569;font-size:11px;margin:2px 0}
-        .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}
-        .kpi-box{border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;background:#f8fafc}
-        .kpi-box span{display:block;font-size:10px;text-transform:uppercase;color:#64748b;font-weight:600}
-        .kpi-box strong{display:block;font-size:14px;margin-top:2px;color:#0f172a}
-        h2{font-size:14px;margin:18px 0 8px;padding-bottom:4px;border-bottom:1px solid #cbd5e1}
-        table{width:100%;border-collapse:collapse;margin-bottom:16px;font-size:11px}
-        th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top}
-        th{background:#f1f5f9;font-weight:700;color:#1e293b}
-        td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-        .badge{display:inline-block;padding:2px 6px;border-radius:4px;background:#e2e8f0;font-size:10px;font-weight:600}
-        .sub{display:block;color:#475569;font-size:10px;margin-top:2px}
-        .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:32px;padding-top:16px;border-top:1px solid #cbd5e1}
-        .sign-box{padding-top:28px;border-top:1px dashed #94a3b8;font-size:11px;color:#475569}
-        .pack-toc{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:14px;font-size:11px;color:#334155}
-        .pack-toc strong{color:#0f172a}
-        .pack-section-banner{margin:0 0 12px;padding:8px 12px;background:#0f172a;color:#fff;border-radius:6px;display:flex;justify-content:space-between;align-items:center;gap:12px}
-        .pack-section-banner h2{margin:0;padding:0;border:0;color:#fff;font-size:14px}
-        .pack-section-banner span{font-size:11px;opacity:.88}
-        .pack-stats-bar{display:flex;flex-wrap:wrap;gap:8px 18px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-size:11px;margin-bottom:12px}
-        .pack-gov-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 8px}
-        .pack-gov-box{border:1px solid #cbd5e1;border-radius:6px;padding:7px 10px;background:#f8fafc;font-size:11px}
-        .pack-gov-box span{display:block;font-size:9.5px;text-transform:uppercase;color:#64748b;font-weight:700}
-        .pack-gov-box strong{display:block;margin-top:2px;color:#0f172a}
-        .pack-break{margin-top:24px}
+        @page{size:A4 landscape;margin:10mm}
+        body{font-family:Inter,'Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;color:#182638;margin:0;padding:24px 16px;background:#eaf0f6;font-size:12.5px;line-height:1.45;-webkit-font-smoothing:antialiased}
+        .print-toolbar{max-width:1160px;margin:0 auto 14px;display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:12px 16px;background:#fff;border:1px solid #c9d6e4;border-radius:10px;box-shadow:0 2px 8px rgba(15,43,72,.05)}
+        .report-sheet{max-width:1160px;margin:0 auto;background:#fff;border:1px solid #c2d1e0;border-top:5px solid #16385c;border-radius:10px;padding:26px 28px 28px;box-shadow:0 10px 30px rgba(15,43,72,.08)}
+        .btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:7px;text-decoration:none;font-weight:600;cursor:pointer;border:1px solid #b8cbe0;background:#fff;color:#16385c;font-size:12.5px}
+        .btn:hover{background:#eef4fb}
+        .btn.primary{background:#1d5fa7;border-color:#1d5fa7;color:#fff}
+        .btn.primary:hover{background:#164b85}
+        .report-header{border-bottom:2px solid #16385c;padding-bottom:14px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-end;gap:18px}
+        .report-header h1{margin:0 0 5px;font-size:21px;font-weight:800;letter-spacing:-.015em;color:#102a46}
+        .eyebrow{margin:0 0 4px;font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#1d5fa7}
+        .meta{color:#334e68;font-size:12px;margin:3px 0}
+        .kpi-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+        .kpi-box{border:1px solid #cbd7e3;border-top:3px solid #1d5fa7;border-radius:8px;padding:11px 13px;background:#f4f7fb}
+        .kpi-box span{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#486581;font-weight:700}
+        .kpi-box strong{display:block;font-size:15.5px;margin-top:4px;color:#102a46;font-variant-numeric:tabular-nums}
+        h2{font-size:15px;font-weight:800;margin:22px 0 9px;padding-bottom:5px;border-bottom:1.5px solid #cbd7e3;color:#102a46}
+        table{width:100%;border-collapse:collapse;margin-bottom:18px;font-size:11.8px;border:1px solid #c2d1e0}
+        th,td{border:1px solid #cbd7e3;padding:7px 10px;text-align:left;vertical-align:top}
+        th{background:#edf3f9;font-weight:700;font-size:11px;letter-spacing:.025em;text-transform:uppercase;color:#16385c;border-bottom:2px solid #9eb5cc}
+        tbody tr:nth-child(even) td{background:#fafcfe}
+        td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;min-width:118px}
+        .badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#e6eef6;color:#16385c;font-size:10.5px;font-weight:700}
+        .sub{display:block;color:#486581;font-size:10.5px;margin-top:2px;line-height:1.4}
+        .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:36px;padding-top:18px;border-top:1px solid #cbd7e3}
+        .sign-box{padding-top:30px;border-top:1px dashed #627d98;font-size:11.5px;font-weight:600;color:#334e68;text-align:center}
+        .pack-toc{display:flex;flex-wrap:wrap;gap:6px 14px;padding:10px 14px;background:#f4f7fb;border:1px solid #cbd7e3;border-radius:8px;margin-bottom:16px;font-size:11.8px;color:#243b53}
+        .pack-toc strong{color:#102a46}
+        .pack-section-banner{margin:0 0 14px;padding:10px 14px;background:linear-gradient(90deg,#16385c 0%,#1f4f80 100%);color:#fff;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+        .pack-section-banner h2{margin:0;padding:0;border:0;color:#fff;font-size:14.5px}
+        .pack-section-banner span{font-size:11.5px;opacity:.92}
+        .pack-stats-bar{display:flex;flex-wrap:wrap;gap:8px 20px;padding:9px 14px;border:1px solid #cbd7e3;border-radius:7px;background:#f4f7fb;font-size:12px;margin-bottom:14px}
+        .pack-gov-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 10px}
+        .pack-gov-box{border:1px solid #cbd7e3;border-top:3px solid #16385c;border-radius:7px;padding:9px 12px;background:#f4f7fb;font-size:12px}
+        .pack-gov-box span{display:block;font-size:10px;text-transform:uppercase;color:#486581;font-weight:700}
+        .pack-gov-box strong{display:block;margin-top:3px;color:#102a46}
+        .pack-break{margin-top:28px}
         @media print{
-            body{padding:8px}
+            body{background:#fff;padding:0;font-size:11px}
             .no-print{display:none!important}
+            .report-sheet{border:0;border-top:4px solid #16385c;border-radius:0;box-shadow:none;padding:6px 0 0;max-width:none;margin:0}
             .pack-break{page-break-before:always;break-before:page;margin-top:0}
-            .pack-section-banner{background:#f1f5f9!important;color:#0f172a!important;border:1px solid #0f172a;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-            .pack-section-banner h2{color:#0f172a!important}
-            table{page-break-inside:auto}
+            .pack-section-banner,th,.kpi-box,.pack-gov-box,.pack-toc,.badge,tbody tr:nth-child(even) td{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+            table{page-break-inside:auto;font-size:10.5px}
             tr{page-break-inside:avoid;page-break-after:auto}
             thead{display:table-header-group}
         }
@@ -66,6 +72,7 @@
         </div>
     </div>
 
+    <main class="report-sheet">
     <header class="report-header">
         <div>
             <p class="eyebrow">TWO-BOOK BANK RECONCILIATION REPORT · SESSION #{{ $session->id }}</p>
@@ -80,9 +87,9 @@
             @php
                 $makerLabel = $makerUser->name.' (ID #'.$makerUser->id.($makerUser->employee_no ? ' · Emp '.$makerUser->employee_no : '').')';
             @endphp
-            <p class="meta"><strong>Run By:</strong> {{ $makerLabel }}@if($session->completed_at) · {{ $session->completed_at->timezone(config('app.timezone') ?: 'UTC')->format('d M Y, H:i:s') }}@endif</p>
+            <p class="meta"><strong>Run By:</strong> {{ $makerLabel }}@if($session->completed_at) · {{ $session->completed_at->timezone('Asia/Kolkata')->format('d M Y, H:i:s') }} IST @endif</p>
             @endif
-            <p class="meta"><strong>Printed By:</strong> {{ $printedBy }} · {{ now()->format('d M Y, H:i') }}</p>
+            <p class="meta"><strong>Printed By:</strong> {{ $printedBy }} · {{ now()->timezone('Asia/Kolkata')->format('d M Y, H:i') }} IST</p>
         </div>
     </header>
 
@@ -441,7 +448,7 @@
     <table>
         <thead>
             <tr>
-                <th>Timestamp</th>
+                <th>Timestamp (IST)</th>
                 <th>User &amp; ID / Emp #</th>
                 <th>Action</th>
                 <th>Details</th>
@@ -489,5 +496,6 @@
         <div class="sign-box">Verified By (Finance Reviewer)</div>
         <div class="sign-box">Approved By (Authorized Signatory)</div>
     </footer>
+    </main>
 </body>
 </html>

@@ -14,7 +14,7 @@
                 @php
                     $makerLabel = $makerUser->name.' (ID #'.$makerUser->id.($makerUser->employee_no ? ' · Emp '.$makerUser->employee_no : '').')';
                 @endphp
-                <p class="muted" style="margin-top:4px;font-size:12px">Run by: <strong>{{ $makerLabel }}</strong>@if($session->completed_at) on <strong>{{ $session->completed_at->timezone(config('app.timezone') ?: 'UTC')->format('d M Y, H:i:s') }}</strong>@endif @if(auth()->user()?->isAdmin()) · <a class="text-link" style="display:inline;margin:0" href="#brs-audit-trail" data-open-panel="brs-audit-trail">View Audit Trail ({{ number_format($auditTrail['total'] ?? 0) }}) ↓</a>@endif</p>
+                <p class="muted" style="margin-top:4px;font-size:12px">Run by: <strong>{{ $makerLabel }}</strong>@if($session->completed_at) on <strong>{{ $session->completed_at->timezone('Asia/Kolkata')->format('d M Y, H:i:s') }} IST</strong>@endif @if(auth()->user()?->isAdmin()) · <a class="text-link" style="display:inline;margin:0" href="#brs-audit-trail" data-open-panel="brs-audit-trail">View Audit Trail ({{ number_format($auditTrail['total'] ?? 0) }}) ↓</a>@endif</p>
             @endif
         </div>
         <div class="template-links">
@@ -1382,7 +1382,7 @@
                     <table class="enterprise-table">
                         <thead>
                             <tr>
-                                <th>Timestamp</th>
+                                <th>Timestamp (IST)</th>
                                 <th>User (ID / Emp # / Role)</th>
                                 <th>Action</th>
                                 <th>Details</th>

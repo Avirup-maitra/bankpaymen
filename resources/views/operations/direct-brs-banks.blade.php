@@ -173,7 +173,7 @@
                                                 $perActor = !empty($per['run_by_name'])
                                                     ? $per['run_by_name'].(!empty($per['run_by_id']) ? ' (#'.$per['run_by_id'].(!empty($per['run_by_emp']) ? ' · '.$per['run_by_emp'] : '').')' : '')
                                                     : null;
-                                                $perTime = ($per['session']->completed_at ?? $per['session']->created_at)->timezone(config('app.timezone') ?: 'UTC')->format('d M Y, H:i');
+                                                $perTime = ($per['session']->completed_at ?? $per['session']->created_at)->timezone('Asia/Kolkata')->format('d M Y, H:i').' IST';
                                             @endphp
                                             <small>Run #{{ $per['session']->id }} ({{ $per['runs_count'] }} run{{ $per['runs_count'] === 1 ? '' : 's' }}) · {{ $per['close_status'] }}@if($perActor) · By {{ $perActor }}@endif · {{ $perTime }}</small>
                                         @else

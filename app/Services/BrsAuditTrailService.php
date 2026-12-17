@@ -66,8 +66,7 @@ class BrsAuditTrailService
                 'label' => ucwords(str_replace('_', ' ', (string) $log->action)),
                 'tone' => 'info',
             ];
-            $tz = config('app.timezone') ?: 'UTC';
-            $ts = $log->created_at ? Carbon::parse($log->created_at)->timezone($tz)->format('d M Y, H:i:s') : '—';
+            $ts = $log->created_at ? Carbon::parse($log->created_at)->timezone('Asia/Kolkata')->format('d M Y, H:i:s').' IST' : '—';
 
             $events[] = [
                 'id' => (int) $log->id,

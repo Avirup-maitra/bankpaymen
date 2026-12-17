@@ -1,18 +1,14 @@
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}"
-      x-data="{ 
-          darkMode: localStorage.getItem('darkMode') === 'true' || (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches),
+      x-data="{
+          darkMode: localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : true,
           toggleTheme() {
               this.darkMode = !this.darkMode;
               localStorage.setItem('darkMode', this.darkMode);
-              if (this.darkMode) {
-                  document.documentElement.classList.add('dark');
-              } else {
-                  document.documentElement.classList.remove('dark');
-              }
+              document.documentElement.classList.toggle('dark', this.darkMode);
           }
       }"
-      x-init="$watch('darkMode', val => val ? document.documentElement.classList.add('dark') : document.documentElement.classList.remove('dark')); if(darkMode) document.documentElement.classList.add('dark');"
+      x-init="if (darkMode) document.documentElement.classList.add('dark');"
 >
     <head>
         <meta charset="utf-8">
@@ -20,30 +16,50 @@
         <meta name="csrf-token" content="{{ csrf_token() }}">
 
         <title>Bridge &amp; Roof — Bank Payment &amp; BRS</title>
-        <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}">
+        <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}?v={{ file_exists(public_path('images/logo.png')) ? filemtime(public_path('images/logo.png')) : 1 }}">
 
         <script>
-            if (localStorage.getItem('darkMode') === 'true' || (!('darkMode' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            if (localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : true) {
                 document.documentElement.classList.add('dark');
             }
         </script>
         @vite(['resources/css/app.css', 'resources/js/app.js'])
         <link rel="stylesheet" href="{{ asset('css/payment-dashboard.css') }}?v={{ filemtime(public_path('css/payment-dashboard.css')) }}">
     </head>
-    <body class="font-sans text-gray-900 dark:text-gray-100 antialiased">
-        <div class="min-h-screen flex flex-col sm:justify-center items-center pt-6 sm:pt-0 bg-gray-100 dark:bg-gray-900">
-            <div>
-                <a href="/" class="flex flex-col items-center gap-4">
-                    <img src="{{ asset('images/logo.png') }}" alt="Bridge & Roof Logo" class="h-auto w-full max-w-sm bg-white rounded-xl shadow-md p-3">
-                    <div class="flex flex-col items-center text-center mt-2">
-                        <span class="text-blue-700 dark:text-blue-400 font-bold text-lg tracking-widest uppercase">Bank Payment Reconciliation System</span>
-                    </div>
-                </a>
-            </div>
+    <body class="font-sans antialiased auth-body">
+        <div class="auth-shell">
+            <aside class="auth-hero" aria-label="Bridge & Roof Portal">
+                <div class="auth-hero-orb auth-hero-orb-1" aria-hidden="true"></div>
+                <div class="auth-hero-orb auth-hero-orb-2" aria-hidden="true"></div>
+                <div class="auth-hero-inner auth-hero-minimal">
+                    <a href="{{ url('/') }}" class="auth-logo-card" aria-label="Bridge & Roof Home">
+                        <img src="{{ asset('images/logo.png') }}?v={{ file_exists(public_path('images/logo.png')) ? filemtime(public_path('images/logo.png')) : 1 }}" alt="Bridge & Roof Co. (India) Ltd.">
+                    </a>
 
-            <div class="w-full sm:max-w-md mt-6 px-6 py-4 bg-white dark:bg-gray-800 shadow-md overflow-hidden sm:rounded-lg">
-                {{ $slot }}
-            </div>
+                    <div class="auth-hero-copy">
+                        <h1>Bank Payment &amp;<br>Reconciliation Portal</h1>
+                        <span class="auth-hero-rule" aria-hidden="true"></span>
+                        <p class="auth-hero-sub">Bridge &amp; Roof Co. (India) Ltd.</p>
+                    </div>
+
+                    <div class="auth-hero-foot">
+                        <span>A Government of India Enterprise</span>
+                    </div>
+                </div>
+            </aside>
+
+            <main class="auth-panel">
+                <div class="auth-mobile-brand">
+                    <img src="{{ asset('images/logo.png') }}?v={{ file_exists(public_path('images/logo.png')) ? filemtime(public_path('images/logo.png')) : 1 }}" alt="Bridge & Roof Co. (India) Ltd.">
+                    <span>Bank Payment &amp; Reconciliation Portal</span>
+                </div>
+
+                <div class="auth-card">
+                    {{ $slot }}
+                </div>
+
+                <p class="auth-legal">Authorized Personnel Only</p>
+            </main>
         </div>
     </body>
 </html>

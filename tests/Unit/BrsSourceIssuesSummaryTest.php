@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Services\BrsSessionSummaryService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class BrsSourceIssuesSummaryTest extends TestCase
@@ -81,9 +82,7 @@ class BrsSourceIssuesSummaryTest extends TestCase
         $this->assertSame('2 bank · 1 ERP', $issues['items'][1]['metric']);
     }
 
-    /**
-     * @dataProvider periodMessageProvider
-     */
+    #[DataProvider('periodMessageProvider')]
     public function test_all_direct_brs_period_messages_map_to_short_chips(string $message, string $expectedChip): void
     {
         $meta = BrsSessionSummaryService::sourceCheckMeta($message, 1, '250.00');

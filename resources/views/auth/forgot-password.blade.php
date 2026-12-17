@@ -1,29 +1,32 @@
 <x-guest-layout>
-    <div class="mb-4 text-sm text-gray-600 dark:text-gray-400">
-        {{ __('Forgot your password? No problem. Just let us know your email address and we will email you a password reset link that will allow you to choose a new one.') }}
+    <div class="auth-card-head">
+        <h2>Reset your password</h2>
+        <p>Enter your registered official email and we will send you a password reset link valid for 60 minutes.</p>
     </div>
 
-    <div class="mb-4 p-3 rounded-md border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-900/50 text-xs text-gray-600 dark:text-gray-300 guest-info-box">
-        {{ __('Employee-number-only accounts (without an email address) cannot receive reset emails. Please contact your administrator to reset your password.') }}
+    <div class="auth-info-box">
+        Employee-number-only accounts (without an email address) cannot receive reset emails. Please contact your administrator to reset your password.
     </div>
 
     <!-- Session Status -->
-    <x-auth-session-status class="mb-4" :status="session('status')" />
+    <x-auth-session-status class="mb-4 auth-status" :status="session('status')" />
 
-    <form method="POST" action="{{ route('password.email') }}">
+    <form method="POST" action="{{ route('password.email') }}" class="auth-form">
         @csrf
 
-        <!-- Email Address -->
-        <div>
-            <x-input-label for="email" :value="__('Email')" />
-            <x-text-input id="email" class="block mt-1 w-full" type="email" name="email" :value="old('email')" required autofocus />
-            <x-input-error :messages="$errors->get('email')" class="mt-2" />
+        <div class="auth-field">
+            <label for="email" class="auth-label">Official Email Address</label>
+            <input id="email" class="auth-input" type="email" name="email" value="{{ old('email') }}" required autofocus placeholder="name@bridgeroof.co.in">
+            <x-input-error :messages="$errors->get('email')" class="auth-error" />
         </div>
 
-        <div class="flex items-center justify-end mt-4">
-            <x-primary-button>
-                {{ __('Email Password Reset Link') }}
-            </x-primary-button>
-        </div>
+        <button type="submit" class="auth-submit-btn">
+            <span>Email Password Reset Link</span>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
+        </button>
     </form>
+
+    <div class="auth-card-foot">
+        <a class="auth-link" href="{{ route('login') }}">← Back to sign in</a>
+    </div>
 </x-guest-layout>

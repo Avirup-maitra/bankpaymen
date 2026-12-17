@@ -169,7 +169,7 @@
                     <tr>
                         <td>
                             <a class="text-link" style="margin:0;font-size:14px;" href="{{ route('brs.show', $sess) }}"><strong>{{ $monthLabel }}</strong> · {{ $sess->cashBook->erp_bank_name }}</a>
-                            <small>A/c <span class="account-number">{{ $sess->statement->account_number }}</span> · Run #{{ $sess->id }} ({{ $sess->created_at->format('d M Y, H:i') }})@if($makerText) · By <strong>{{ $makerText }}</strong>@endif</small>
+                            <small>A/c <span class="account-number">{{ $sess->statement->account_number }}</span> · Run #{{ $sess->id }} ({{ $sess->created_at->timezone('Asia/Kolkata')->format('d M Y, H:i') }} IST)@if($makerText) · By <strong>{{ $makerText }}</strong>@endif</small>
                             <small title="{{ $sess->cashBook->original_filename }} ↔ {{ $sess->statement->original_filename }}">{{ \Illuminate\Support\Str::limit($sess->cashBook->original_filename, 28) }} ↔ {{ \Illuminate\Support\Str::limit($sess->statement->original_filename, 28) }}</small>
                         </td>
                         <td class="no-wrap" style="min-width:155px;">

@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}"
       x-data="{ 
-          darkMode: localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : ({{ $defaultTheme === null ? 'window.matchMedia(\'(prefers-color-scheme: dark)\').matches' : ($defaultTheme === 'dark' ? 'true' : 'false') }}),
+          darkMode: localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : ({{ $defaultTheme === null ? 'true' : ($defaultTheme === 'dark' ? 'true' : 'false') }}),
           toggleTheme() {
               this.darkMode = !this.darkMode;
               localStorage.setItem('darkMode', this.darkMode);
@@ -25,10 +25,10 @@
         <meta name="csrf-token" content="{{ csrf_token() }}">
 
         <title>Bridge &amp; Roof — Bank Payment &amp; BRS</title>
-        <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}">
+        <link rel="icon" type="image/png" href="{{ asset('images/logo.png') }}?v={{ file_exists(public_path('images/logo.png')) ? filemtime(public_path('images/logo.png')) : 1 }}">
 
         <script>
-            if (localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : ({{ $defaultTheme === null ? 'window.matchMedia(\'(prefers-color-scheme: dark)\').matches' : ($defaultTheme === 'dark' ? 'true' : 'false') }})) {
+            if (localStorage.getItem('darkMode') !== null ? localStorage.getItem('darkMode') === 'true' : ({{ $defaultTheme === null ? 'true' : ($defaultTheme === 'dark' ? 'true' : 'false') }})) {
                 document.documentElement.classList.add('dark');
             }
         </script>
