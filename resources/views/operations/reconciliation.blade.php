@@ -40,7 +40,7 @@
             <div>
                 <p class="eyebrow">ACCOUNT MASTER</p>
                 <h2>Mapped ERP bank accounts ({{ $mappings->total() }})</h2>
-                <p class="muted">Exact mapping between your ERP Cash Book ledger name and full bank account number (leading zeros preserved).</p>
+                <p class="muted">Shared bank master linking each ERP Cash Book ledger name to its full bank account number (leading zeros preserved). Spaces around hyphens/commas are matched automatically.</p>
             </div>
         </div>
 
@@ -93,6 +93,7 @@
                         <th>ERP bank name</th>
                         <th>Bank</th>
                         <th>Bank account number</th>
+                        <th>Added by</th>
                         @if(auth()->user()->canManageBankMappings())
                             <th>Action</th>
                         @endif
@@ -104,6 +105,7 @@
                             <td><strong>{{ $mapping->erp_bank_name }}</strong></td>
                             <td>{{ $mapping->bank_type }}</td>
                             <td class="account-number">{{ $mapping->account_number }}</td>
+                            <td class="muted">{{ $mapping->user?->name ?? 'User #'.$mapping->user_id }}</td>
                             @if(auth()->user()->canManageBankMappings())
                                 <td class="no-wrap">
                                     <form method="POST" action="{{ route('reconciliation.mappings.destroy', $mapping) }}" style="margin:0;display:inline;" onsubmit="return confirm('Delete this bank mapping? Allowed only if unused by any Cash Book or Expected Payment.');">
@@ -116,7 +118,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="{{ auth()->user()->canManageBankMappings() ? 4 : 3 }}" class="muted">No bank account mappings yet.</td>
+                            <td colspan="{{ auth()->user()->canManageBankMappings() ? 5 : 4 }}" class="muted">No bank account mappings yet.</td>
                         </tr>
                     @endforelse
                 </tbody>

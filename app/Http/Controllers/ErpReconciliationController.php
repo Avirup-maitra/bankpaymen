@@ -116,13 +116,13 @@ class ErpReconciliationController extends Controller
         }
 
         $bank = strtoupper(trim($data['bank_type']));
-        $existing = BankAccountMapping::where('user_id', $owner->id)->where('erp_bank_name', $name)->first();
+        $existing = BankAccountMapping::findForUser($owner, $name);
         if ($existing) {
             if ($existing->bank_type === $bank && $existing->account_number === $account) {
-                return back()->with('status', "Mapping for '{$name}' ({$bank} · {$account}) already exists.");
+                return back()->with('status', "Mapping for '{$existing->erp_bank_name}' ({$bank} · {$account}) already exists in the shared bank master.");
             }
             throw ValidationException::withMessages([
-                'erp_bank_name' => "Mapping already exists for '{$name}' ({$existing->bank_type} · {$existing->account_number}). Existing mappings cannot be overwritten silently — delete it first only if unused.",
+                'erp_bank_name' => "Mapping already exists for '{$existing->erp_bank_name}' ({$existing->bank_type} · {$existing->account_number}). Existing mappings cannot be overwritten silently — delete it first only if unused.",
             ]);
         }
 
@@ -133,7 +133,7 @@ class ErpReconciliationController extends Controller
                 'bank_type' => $bank,
                 'account_number' => $account,
             ]);
-            $importer->backfillMappingToExistingRecords($owner->id, $name, $bank, $account);
+            $importer->backfillMappingToExistingRecords($owner->id, $name, $bank, $account, $owner->canViewAllData());
             AuditLog::create([
                 'user_id' => $owner->id,
                 'action' => 'erp_mapping_created',
@@ -153,8 +153,15 @@ class ErpReconciliationController extends Controller
         $this->ensureCanManageBankMappings($owner);
         abort_unless($owner->canViewAllData() || $mapping->user_id === $owner->id, 403);
 
-        $cashBooksCount = ErpCashBook::where('user_id', $mapping->user_id)->where('erp_bank_name', $mapping->erp_bank_name)->count();
-        $expectedCount = ExpectedPayment::where('user_id', $mapping->user_id)->where('erp_bank_name', $mapping->erp_bank_name)->count();
+        $targetKey = BankAccountMapping::normalizeLedgerKey($mapping->erp_bank_name);
+        $cashBooksCount = ErpCashBook::when(! $owner->canViewAllData(), fn ($q) => $q->where('user_id', $mapping->user_id))
+            ->pluck('erp_bank_name')
+            ->filter(fn ($n) => BankAccountMapping::normalizeLedgerKey($n) === $targetKey)
+            ->count();
+        $expectedCount = ExpectedPayment::when(! $owner->canViewAllData(), fn ($q) => $q->where('user_id', $mapping->user_id))
+            ->pluck('erp_bank_name')
+            ->filter(fn ($n) => BankAccountMapping::normalizeLedgerKey($n) === $targetKey)
+            ->count();
 
         if ($cashBooksCount > 0 || $expectedCount > 0) {
             throw ValidationException::withMessages([

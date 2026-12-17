@@ -38,23 +38,27 @@ class ErpCashBookImportService
             if (! $name || mb_strlen($name) > 190 || ! in_array($bank, ['ICICI', 'SBI'], true)) {
                 throw new \RuntimeException('Master row '.($i + 2).': invalid bank name or bank type.');
             }
-            $existing = BankAccountMapping::where('user_id', $owner->id)->where('erp_bank_name', $name)->first();
+            $existing = BankAccountMapping::findForUser($owner, $name);
             if ($existing && ($existing->account_number !== $account || $existing->bank_type !== $bank)) {
                 throw new \RuntimeException('Conflicting mapping for '.$name.'. Existing account mapping was not replaced.');
             }
-            BankAccountMapping::firstOrCreate(['user_id' => $owner->id, 'erp_bank_name' => $name], ['bank_type' => $bank, 'account_number' => $account]);
-            $this->backfillMappingToExistingRecords($owner->id, $name, $bank, $account);
+            if (! $existing) {
+                BankAccountMapping::firstOrCreate(['user_id' => $owner->id, 'erp_bank_name' => $name], ['bank_type' => $bank, 'account_number' => $account]);
+            }
+            $this->backfillMappingToExistingRecords($owner->id, $existing?->erp_bank_name ?? $name, $bank, $account, $owner->canViewAllData());
             $count++;
         }
 
         return $count;
     }
 
-    public function backfillMappingToExistingRecords(int $ownerId, string $erpBankName, string $bankType, string $accountNumber): void
+    public function backfillMappingToExistingRecords(int $ownerId, string $erpBankName, string $bankType, string $accountNumber, bool $shareOrg = false): void
     {
-        ErpCashBook::where('user_id', $ownerId)
-            ->where('erp_bank_name', $erpBankName)
+        $targetKey = BankAccountMapping::normalizeLedgerKey($erpBankName);
+        ErpCashBook::when(! $shareOrg, fn ($q) => $q->where('user_id', $ownerId))
             ->where(fn ($q) => $q->whereIn('bank_type', ['', 'UNMAPPED'])->orWhere('account_number', ''))
+            ->get()
+            ->filter(fn (ErpCashBook $cb) => BankAccountMapping::normalizeLedgerKey($cb->erp_bank_name) === $targetKey)
             ->each(function (ErpCashBook $cb) use ($bankType, $accountNumber) {
                 $cb->update([
                     'bank_type' => $bankType,
@@ -63,15 +67,18 @@ class ErpCashBookImportService
                 ]);
             });
 
-        ExpectedPayment::where('user_id', $ownerId)
-            ->where('erp_bank_name', $erpBankName)
+        ExpectedPayment::when(! $shareOrg, fn ($q) => $q->where('user_id', $ownerId))
             ->where(fn ($q) => $q->where('status', 'missing_mapping')->orWhereIn('bank_type', ['', 'UNMAPPED'])->orWhere('debit_account_no', ''))
-            ->update([
-                'bank_type' => $bankType,
-                'debit_account_no' => $accountNumber,
-                'status' => DB::raw("CASE WHEN status = 'missing_mapping' THEN 'unmatched' ELSE status END"),
-                'match_explanation' => DB::raw("CASE WHEN status = 'missing_mapping' THEN 'Account master mapping applied. Run reconciliation to match.' ELSE match_explanation END"),
-            ]);
+            ->get()
+            ->filter(fn (ExpectedPayment $ep) => BankAccountMapping::normalizeLedgerKey($ep->erp_bank_name) === $targetKey)
+            ->each(function (ExpectedPayment $ep) use ($bankType, $accountNumber) {
+                $ep->update([
+                    'bank_type' => $bankType,
+                    'debit_account_no' => $accountNumber,
+                    'status' => $ep->status === 'missing_mapping' ? 'unmatched' : $ep->status,
+                    'match_explanation' => $ep->status === 'missing_mapping' ? 'Account master mapping applied. Run reconciliation to match.' : $ep->match_explanation,
+                ]);
+            });
     }
 
     public function importCashBook(
@@ -136,9 +143,11 @@ class ErpCashBookImportService
         $declaredFrom = null;
         $declaredTo = null;
 
+        $reportBank = ErpWorkbook::extractBankName($rows);
         foreach (array_slice($rows, 0, 50, true) as $i => $row) {
-            foreach ($row as $j => $cell) {
-                $cellText = trim((string) $cell);
+            $cells = array_values($row);
+            foreach ($cells as $j => $cell) {
+                $cellText = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) $cell));
                 if (preg_match('/CASH\s*BOOK\s+FOR\s+PERIOD\s+FROM\s+(.+?)\s+TO\s+(.+)$/i', $cellText, $period)) {
                     $declaredFrom = ErpWorkbook::date(trim($period[1]));
                     $declaredTo = ErpWorkbook::date(trim($period[2]));
@@ -146,15 +155,12 @@ class ErpCashBookImportService
                         throw new \RuntimeException('ERP report period is reversed.');
                     }
                 }
-                if (preg_match('/BANK\s+NAME\s*:\s*(.*)/i', $cellText, $m)) {
-                    $reportBank = trim($m[1]) ?: trim((string) ($row[$j + 1] ?? ''));
-                }
                 if ($openingBalance === null && preg_match('/^OPENING\s+BALANCE\s*:?(.*)$/i', $cellText, $m)) {
-                    $candidate = trim($m[1]) !== '' ? trim($m[1]) : ($row[$j + 1] ?? null);
+                    $candidate = trim($m[1]) !== '' ? trim($m[1]) : ErpWorkbook::nextNonEmptyCell($cells, $j);
                     $openingBalance = $this->parseSignedMoney($candidate);
                 }
             }
-            $names = array_map(fn ($v) => strtolower(trim((string) $v)), $row);
+            $names = array_map(fn ($v) => strtolower(trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) $v))), $row);
             if (in_array('erp_bank_name', $names, true) && in_array('reference', $names, true)) {
                 $headers = $names;
                 $headerIndex = $i;
@@ -183,9 +189,9 @@ class ErpCashBookImportService
             throw new \RuntimeException('Missing cash-book column: '.$side);
         }
 
-        $mappings = BankAccountMapping::where('user_id', $owner->id)->get()->keyBy('erp_bank_name');
+        $mappingMaps = BankAccountMapping::lookupMapsForUser($owner);
         $hash = $fileHash ?: hash('sha256', json_encode($rows));
-        $existingBook = ErpCashBook::where('user_id', $owner->id)->where('file_hash', $hash)->first();
+        $existingBook = ErpCashBook::visible($owner)->where('file_hash', $hash)->first();
         if ($existingBook && $existingBook->payment_side !== $side) {
             throw new \RuntimeException('This file was imported with a different outgoing-payment column. Reuse its original column; do not silently reverse an existing book.');
         }
@@ -231,8 +237,13 @@ class ErpCashBookImportService
                 if (preg_match('/^(?:CLOSING BALANCE|OPENING BALANCE|GRAND TOTAL|TOTAL)\b/i', $c0)
                     || (trim((string) ($data['invoice num'] ?? '')) === '' && preg_match('/^(?:CLOSING BALANCE|OPENING BALANCE|GRAND TOTAL|TOTAL)\b/i', $c1))) {
                     if ($closingBalance === null && preg_match('/CLOSING\s+BALANCE/i', $c0.' '.$c1)) {
-                        $closingBalance = $this->parseSignedMoney($row[1] ?? null)
-                            ?? $this->parseSignedMoney($row[2] ?? null);
+                        for ($ck = 1; $ck <= 5; $ck++) {
+                            $parsedClose = $this->parseSignedMoney($row[$ck] ?? null);
+                            if ($parsedClose !== null) {
+                                $closingBalance = $parsedClose;
+                                break;
+                            }
+                        }
                     }
 
                     continue;
@@ -303,7 +314,10 @@ class ErpCashBookImportService
 
             $parsedDate = ErpWorkbook::date($dateRaw);
             $dates[] = $parsedDate;
-            $mapping = $mappings[$name] ?? null;
+            $normName = BankAccountMapping::normalizeLedgerKey($name);
+            $mapping = empty($mappingMaps['conflicts'][$normName])
+                ? ($mappingMaps['exact'][$name] ?? $mappingMaps['norm'][$normName] ?? null)
+                : null;
             if ($primaryBankName === '') {
                 $primaryBankName = $name;
                 $primaryMapping = $mapping;

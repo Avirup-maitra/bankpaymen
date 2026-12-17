@@ -101,9 +101,11 @@ class StatementReconciliationService
                 $candidateLookups = [];
                 $start = $statement->date_from->copy()->subDays($tolerance)->startOfDay();
                 $end = $statement->date_to->copy()->addDays($tolerance + 1)->startOfDay();
-                // Owner, bank and exact debit account constrain SQL before references are considered.
+                $stmtOwner = \App\Models\User::find($statement->user_id);
+                $shareH2hFiles = (bool) $stmtOwner?->canViewAllData();
+                // Bank and exact debit account constrain SQL before references are considered; data.all users share org H2H files.
                 BankTransaction::where('debit_account_no', $statement->account_number)
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
+                    ->whereHas('file', fn ($q) => $q->when(! $shareH2hFiles, fn ($fq) => $fq->where('created_by', $statement->user_id))->where('bank_type', $statement->bank_type)
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->whereRaw('COALESCE(liquidation_date, transaction_date) >= ?', [$start->toDateString()])
                     ->whereRaw('COALESCE(liquidation_date, transaction_date) < ?', [$end->toDateString()])

@@ -23,23 +23,27 @@ class BrsApprovalEvidence
             hash_update($hash, hash_file('sha256', (new \ReflectionClass($class))->getFileName()));
         }
         hash_update($hash, json_encode(['rounding_limit_paise' => BrsAmountTolerance::limit()], JSON_THROW_ON_ERROR));
-        $mapping = BankAccountMapping::where('user_id', $book->user_id)->where('erp_bank_name', $book->erp_bank_name)->first();
+        $mapping = BankAccountMapping::findForBook($book);
         foreach ([$book->only(['id', 'user_id', 'erp_bank_name', 'bank_type', 'account_number', 'file_hash', 'opening_balance', 'closing_balance', 'controls']),
             $statement->only(['id', 'user_id', 'bank_type', 'account_number', 'file_hash', 'status', 'controls']),
             $mapping?->only(['id', 'user_id', 'bank_type', 'account_number'])] as $data) {
             hash_update($hash, json_encode($data, JSON_THROW_ON_ERROR));
         }
+        $stmtOwner = \App\Models\User::find($statement->user_id);
+        $shareH2hFiles = (bool) $stmtOwner?->canViewAllData();
+        $h2hQuery = DB::table('bank_transactions as p')->join('bank_files as f', 'f.id', '=', 'p.bank_file_id')
+            ->whereIn('p.debit_account_no', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
+            ->when(! $shareH2hFiles, fn ($q) => $q->where('f.created_by', $statement->user_id))
+            ->where('f.bank_type', $statement->bank_type)
+            ->select(['p.id', 'p.bank_file_id', 'p.debit_account_no', 'p.invoice_id', 'p.transaction_id', 'p.payment_ref_no', 'p.customer_ref_no',
+                'p.instrument_no', 'p.utr_bank_remarks', 'p.beneficiary_name', 'p.amount', 'p.transaction_date', 'p.liquidation_date',
+                'p.bank_status', 'p.import_status', 'p.payment_identity', 'p.deleted_at', 'f.source_type', 'f.file_hash', 'f.status']);
         $queries = [
             DB::table('erp_cash_book_entries')->where('erp_cash_book_id', $book->id)
                 ->select(['id', 'source_row', 'entry_date', 'invoice_num', 'vendor_name', 'reference', 'references', 'description', 'bank_direction', 'amount']),
             DB::table('bank_statement_lines')->where('bank_statement_id', $statement->id)
                 ->select(['id', 'source_row', 'statement_transaction_id', 'value_date', 'narration', 'direction', 'amount', 'balance', 'references', 'identity_hash']),
-            DB::table('bank_transactions as p')->join('bank_files as f', 'f.id', '=', 'p.bank_file_id')
-                ->whereIn('p.debit_account_no', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
-                ->where('f.created_by', $statement->user_id)->where('f.bank_type', $statement->bank_type)
-                ->select(['p.id', 'p.bank_file_id', 'p.debit_account_no', 'p.invoice_id', 'p.transaction_id', 'p.payment_ref_no', 'p.customer_ref_no',
-                    'p.instrument_no', 'p.utr_bank_remarks', 'p.beneficiary_name', 'p.amount', 'p.transaction_date', 'p.liquidation_date',
-                    'p.bank_status', 'p.import_status', 'p.payment_identity', 'p.deleted_at', 'f.source_type', 'f.file_hash', 'f.status']),
+            $h2hQuery,
         ];
         foreach ($queries as $i => $query) {
             if ($lock) {

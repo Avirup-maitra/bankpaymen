@@ -31,7 +31,7 @@ class DirectBrsReconciliationService
     {
         $this->vendorHintCache = [];
         abort_unless($actor->hasAccess('reconciliation.run') && ($actor->canViewAllData() || ($actor->id === $cashBook->user_id && $actor->id === $statement->user_id)), 403);
-        if ($cashBook->user_id !== $statement->user_id) {
+        if (! $actor->canViewAllData() && $cashBook->user_id !== $statement->user_id) {
             throw ValidationException::withMessages(['statement' => 'ERP Cash Book and Bank Statement must belong to the same owner.']);
         }
         if ($tolerance < 0 || $tolerance > 15) {
@@ -48,7 +48,7 @@ class DirectBrsReconciliationService
                 if ($statement->status === 'superseded') {
                     throw ValidationException::withMessages(['statement' => 'Select the corrected, active bank statement.']);
                 }
-                $mapping = BankAccountMapping::where('user_id', $cashBook->user_id)->where('erp_bank_name', $cashBook->erp_bank_name)->first();
+                $mapping = BankAccountMapping::findForBook($cashBook);
                 if (! $mapping) {
                     throw ValidationException::withMessages(['erp_file' => 'Upload an ERP bank account master mapping for '.$cashBook->erp_bank_name.' before reconciliation.']);
                 }
@@ -1120,11 +1120,11 @@ class DirectBrsReconciliationService
      *
      * @return array{source_session_id:int, eligible_groups:int, skipped_groups:int, total_source_groups:int, groups:array<int, array<string,mixed>>}|null
      */
-    public function previewManualCarryForward(DirectBrsSession $target, ?DirectBrsSession $source = null): ?array
+    public function previewManualCarryForward(DirectBrsSession $target, ?DirectBrsSession $source = null, bool $shareOrg = false): ?array
     {
         $source ??= DirectBrsSession::where('erp_cash_book_id', $target->erp_cash_book_id)
             ->where('bank_statement_id', $target->bank_statement_id)
-            ->where('user_id', $target->user_id)
+            ->when(! $shareOrg, fn ($q) => $q->where('user_id', $target->user_id))
             ->where('id', '<', $target->id)
             ->whereIn('id', DB::table('direct_brs_erp_states')
                 ->whereIn('brs_status', ['matched', 'batch_matched'])
@@ -1137,7 +1137,7 @@ class DirectBrsReconciliationService
         if (! $source || $source->id === $target->id
             || $source->erp_cash_book_id !== $target->erp_cash_book_id
             || $source->bank_statement_id !== $target->bank_statement_id
-            || $source->user_id !== $target->user_id) {
+            || (! $shareOrg && $source->user_id !== $target->user_id)) {
             return null;
         }
 
@@ -1240,8 +1240,8 @@ class DirectBrsReconciliationService
         if ($target->id === $source->id
             || $target->erp_cash_book_id !== $source->erp_cash_book_id
             || $target->bank_statement_id !== $source->bank_statement_id
-            || $target->user_id !== $source->user_id) {
-            throw ValidationException::withMessages(['manual_match' => 'Source and target sessions must belong to the exact same owner, ERP book, and bank statement.']);
+            || (! $actor->canViewAllData() && $target->user_id !== $source->user_id)) {
+            throw ValidationException::withMessages(['manual_match' => 'Source and target sessions must belong to the exact same ERP book and bank statement.']);
         }
 
         $lock = Cache::lock('direct-brs-'.$target->user_id, 600);
@@ -1258,7 +1258,7 @@ class DirectBrsReconciliationService
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before carrying forward manual matches.']);
                 }
 
-                $preview = $this->previewManualCarryForward($target, $source);
+                $preview = $this->previewManualCarryForward($target, $source, $actor->canViewAllData());
                 if (! $preview || $preview['eligible_groups'] === 0) {
                     throw ValidationException::withMessages(['manual_match' => 'No eligible open manual matches remain to carry forward from Run #'.$source->id.'.']);
                 }

@@ -178,7 +178,53 @@ class ErpWorkbook
 
     public static function name($value): string
     {
-        return mb_strtoupper(preg_replace('/\s+/u', ' ', trim((string) $value)));
+        return mb_strtoupper(preg_replace('/[\s\x{00A0}]+/u', ' ', trim((string) $value)));
+    }
+
+    /**
+     * Find the next non-empty cell value on the same row (handles merged Excel header cells).
+     *
+     * @param  array<int, mixed>  $row
+     */
+    public static function nextNonEmptyCell(array $row, int $afterIndex, int $maxOffset = 4): string
+    {
+        for ($k = $afterIndex + 1; $k <= $afterIndex + $maxOffset; $k++) {
+            $val = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) ($row[$k] ?? '')));
+            if ($val !== '' && $val !== ':') {
+                return ltrim($val, ': ');
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Single shared ERP Cash Book header BANK NAME extractor used by preflight, upload, and importer.
+     *
+     * @param  array<int, array<int, mixed>>  $rows
+     */
+    public static function extractBankName(array $rows, int $maxRows = 50): string
+    {
+        foreach (array_slice($rows, 0, $maxRows, true) as $row) {
+            $names = array_map(fn ($v) => strtolower(trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) $v))), $row);
+            if ((in_array('erp_bank_name', $names, true) && in_array('reference', $names, true))
+                || (in_array('invoice num', $names, true) && in_array('check number', $names, true))) {
+                break;
+            }
+            $cells = array_values($row);
+            foreach ($cells as $j => $cell) {
+                $text = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) $cell));
+                if (preg_match('/^BANK\s+NAME\s*:?\s*(.*)$/i', $text, $m)) {
+                    $val = trim($m[1]) !== '' ? trim($m[1]) : self::nextNonEmptyCell($cells, $j);
+                    $clean = self::name($val);
+                    if ($clean !== '') {
+                        return $clean;
+                    }
+                }
+            }
+        }
+
+        return '';
     }
 
     public static function cleanAccountPrefix(?string $value): ?string
@@ -207,9 +253,9 @@ class ErpWorkbook
         if (is_numeric($value) && (float) $value > 20000 && (float) $value < 100000) {
             return Date::excelToDateTimeObject((float) $value)->format('Y-m-d');
         }
-        $raw = trim((string) $value);
+        $raw = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) $value));
         $raw = preg_replace('/\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i', '', $raw);
-        foreach (['Y-m-d', 'j-M-y', 'j-M-Y', 'd/m/Y', 'd-m-Y', 'd/m/y', 'd-m-y', 'Y/m/d'] as $format) {
+        foreach (['Y-m-d', 'j-M-y', 'j-M-Y', 'd/m/Y', 'd-m-Y', 'd/m/y', 'd-m-y', 'Y/m/d', 'd.m.Y', 'j.n.Y', 'd.m.y', 'j M Y', 'j M y', 'j F Y', 'j M, Y'] as $format) {
             $date = \DateTimeImmutable::createFromFormat('!'.$format, $raw);
             $errors = \DateTimeImmutable::getLastErrors();
             if ($date && (! $errors || (! $errors['warning_count'] && ! $errors['error_count']))) {

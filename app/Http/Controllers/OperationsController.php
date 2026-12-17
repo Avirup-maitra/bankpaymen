@@ -87,7 +87,7 @@ class OperationsController extends Controller {
         $summary=collect($grouped)->map(fn($v,$status)=>(object)['status'=>$status,'count'=>$v['count'],'amount'=>\App\Services\BankStatementParser::decimal($v['paise'])])->values();
         $request->validate(['status'=>'nullable|in:unmatched,matched,pending,rejected,ambiguous,amount_mismatch,review,missing_mapping,account_mismatch']);
         $payments=$query->when($request->filled('status'),fn($q)=>$q->where('status',$request->status))->with('transaction')->orderBy('expected_date')->paginate(30)->withQueryString();
-        $mappings=\App\Models\BankAccountMapping::where('user_id',auth()->id())->orderBy('erp_bank_name')->paginate(10,['*'],'mapping_page');
+        $mappings=\App\Models\BankAccountMapping::visible(auth()->user())->with('user:id,name')->orderBy('erp_bank_name')->paginate(10,['*'],'mapping_page');
         $lastRun=AuditLog::where('user_id',auth()->id())->whereIn('action',['reconciliation_run','reconciliation_queued','reconciliation_failed'])->latest('id')->first();
         $brsAnalytics=$brs->erpCashBookAnalytics(auth()->user(), 3);
         return view('operations.reconciliation',compact('payments','summary','mappings','lastRun','brsAnalytics'));

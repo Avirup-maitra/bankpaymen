@@ -139,26 +139,16 @@ class DirectBrsController extends Controller
         try {
             $enteredAccount = ! empty($data['account_number']) ? ErpWorkbook::account($data['account_number']) : null;
             $erpRows = $reader->rows($request->file('erp_file'));
-            $erpBankName = null;
+            $erpBankName = ErpWorkbook::extractBankName($erpRows);
             $mapping = null;
-            foreach (array_slice($erpRows, 0, 50) as $peekRow) {
-                foreach ($peekRow as $j => $cell) {
-                    if (preg_match('/BANK\s+NAME\s*:\s*(.*)/i', trim((string) $cell), $bm)) {
-                        $erpBankName = ErpWorkbook::name(trim($bm[1]) ?: trim((string) ($peekRow[$j + 1] ?? '')));
-                        if ($erpBankName !== '') {
-                            $mapping = \App\Models\BankAccountMapping::where('user_id', $owner->id)
-                                ->where('erp_bank_name', $erpBankName)
-                                ->first();
-                            if (! $mapping) {
-                                $ok = false;
-                                $issues[] = "No bank account master mapping found for {$erpBankName}. Add it first above.";
-                            } elseif ($mapping->bank_type !== $data['bank_type']) {
-                                $ok = false;
-                                $issues[] = "Mapping says {$erpBankName} is {$mapping->bank_type}, not {$data['bank_type']}.";
-                            }
-                        }
-                        break 2;
-                    }
+            if ($erpBankName !== '') {
+                $mapping = \App\Models\BankAccountMapping::findForUser($owner, $erpBankName);
+                if (! $mapping) {
+                    $ok = false;
+                    $issues[] = "No bank account master mapping found for '{$erpBankName}'. Add it first in Bank Account Master & H2H.";
+                } elseif ($mapping->bank_type !== $data['bank_type']) {
+                    $ok = false;
+                    $issues[] = "Mapping says '{$erpBankName}' is {$mapping->bank_type}, not {$data['bank_type']}.";
                 }
             }
 
@@ -234,32 +224,25 @@ class DirectBrsController extends Controller
             $rows = $reader->rows($erpFile);
 
             // Fail cleanly BEFORE importing statement/cashbook if header BANK NAME is unmapped or mismatched
-            foreach (array_slice($rows, 0, 50) as $peekRow) {
-                foreach ($peekRow as $j => $cell) {
-                    if (preg_match('/BANK\s+NAME\s*:\s*(.*)/i', trim((string) $cell), $bm)) {
-                        $peekBank = ErpWorkbook::name(trim($bm[1]) ?: trim((string) ($peekRow[$j + 1] ?? '')));
-                        if ($peekBank !== '') {
-                            $peekMap = \App\Models\BankAccountMapping::where('user_id', $owner->id)->where('erp_bank_name', $peekBank)->first();
-                            if (! $peekMap) {
-                                throw new \RuntimeException('Upload an ERP bank account master mapping for '.$peekBank.' before reconciliation.');
-                            }
-                            if ($peekMap->bank_type !== $data['bank_type']) {
-                                throw new \RuntimeException('Account master maps '.$peekBank.' to '.$peekMap->bank_type.', not '.$data['bank_type'].'. Change Bank to '.$peekMap->bank_type.' and retry.');
-                            }
-                        }
-                        break 2;
-                    }
+            $peekBank = ErpWorkbook::extractBankName($rows);
+            if ($peekBank !== '') {
+                $peekMap = \App\Models\BankAccountMapping::findForUser($owner, $peekBank);
+                if (! $peekMap) {
+                    throw new \RuntimeException("Upload an ERP bank account master mapping for '{$peekBank}' before reconciliation.");
+                }
+                if ($peekMap->bank_type !== $data['bank_type']) {
+                    throw new \RuntimeException("Account master maps '{$peekBank}' to {$peekMap->bank_type}, not {$data['bank_type']}. Change Bank to {$peekMap->bank_type} and retry.");
                 }
             }
 
             $stmtFile = $request->file('statement_file');
             $stmtHash = hash_file('sha256', $stmtFile->getRealPath());
-            $existingStmt = BankStatement::where('user_id', $owner->id)
+            $existingStmt = BankStatement::visible($owner)
                 ->where('bank_type', $data['bank_type'])
                 ->where('file_hash', $stmtHash)
                 ->where('status', '<>', 'superseded')
                 ->first();
-            $existingBook = ErpCashBook::where('user_id', $owner->id)
+            $existingBook = ErpCashBook::visible($owner)
                 ->where('file_hash', $erpHash)
                 ->first();
 
@@ -269,7 +252,7 @@ class DirectBrsController extends Controller
                 $preParsedStmt = app(BankStatementParser::class)->parse($stmtFile, $enteredAccount);
                 if ($request->boolean('replace_existing_statement')) {
                     $accountVariants = \App\Services\DirectBrsPaymentBridge::accountNumbersForBank($data['bank_type'], $preParsedStmt['account_number']);
-                    $prevStmt = BankStatement::where('user_id', $owner->id)
+                    $prevStmt = BankStatement::visible($owner)
                         ->where('bank_type', $data['bank_type'])
                         ->whereIn('account_number', $accountVariants)
                         ->whereDate('date_from', $preParsedStmt['date_from'])
@@ -486,7 +469,7 @@ class DirectBrsController extends Controller
                     || ! hash_equals($storedSourceHash, app(\App\Services\BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, false));
             }
             if ($request->user()->hasAccess('reconciliation.approve')) {
-                $carryForwardPreview = app(DirectBrsReconciliationService::class)->previewManualCarryForward($session);
+                $carryForwardPreview = app(DirectBrsReconciliationService::class)->previewManualCarryForward($session, null, $request->user()->canViewAllData());
                 if ($carryForwardPreview && $carryForwardPreview['eligible_groups'] === 0) {
                     $carryForwardPreview = null;
                 }
