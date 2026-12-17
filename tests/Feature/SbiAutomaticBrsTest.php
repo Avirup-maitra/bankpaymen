@@ -135,10 +135,12 @@ class SbiAutomaticBrsTest extends TestCase
             'epfo statutory' => [['party' => 'EMPLOYEES PROVIDENT FUND ORGANISATION', 'invoice' => 'EPFO/OCT26'], ['narration' => 'TO TRANSFER-INB EPFO CHALLAN'], 1],
             'liquidity charges' => [['party' => 'STATE BANK OF INDIA (KOLKATA)', 'description' => 'BANK LIQUIDITY CHARGES'], ['narration' => 'TO TRANSFER-INB Liquidity Charges including GST for Sep 2026--'], 1],
             'cmp service charges' => [['party' => 'STATE BANK OF INDIA (KOLKATA)', 'description' => 'CMP CHARGES FOR SEP 26'], ['narration' => 'TO TRANSFER-INB SBICMPNEW CHARGES FOR_09-2026_AODT736676--'], 1],
-            'wcdl interest transfer' => [['party' => 'STATE BANK OF INDIA (KOLKATA)', 'description' => 'WCDL INT'], ['narration' => 'WITHDRAWAL TRANSFER-INT TRF FRM 10945133624 TO 43014169087--'], 1],
+            'wcdl interest transfer' => [['party' => 'STATE BANK OF INDIA (KOLKATA)', 'description' => 'WCDL INT'], ['narration' => 'WITHDRAWAL TRANSFER-WCDL INT TRF FRM 10945133624 TO 43014169087--'], 1],
+            'loan account alone is not wcdl proof' => [['party' => 'STATE BANK OF INDIA (KOLKATA)', 'description' => 'WCDL INT'], ['narration' => 'WITHDRAWAL TRANSFER-INT TRF FRM 10945133624 TO 43014169087--'], 0],
             'bg margin matching id' => [['dir' => 'CR', 'party' => 'STATE BANK OF INDIA (KOLKATA)', 'invoice' => 'MRG/0750226BG0B00068'], ['dir' => 'CR', 'narration' => 'BY TRANSFER- MARGIN AGAINST BG 0750226BG0B00068 RELEASED--'], 1],
             'bg margin conflicting id blocked' => [['dir' => 'CR', 'party' => 'STATE BANK OF INDIA (KOLKATA)', 'invoice' => 'MRG/0750226BG0B00999'], ['dir' => 'CR', 'narration' => 'BY TRANSFER- MARGIN AGAINST BG 0750226BG0B00068 RELEASED--'], 0],
-            'nrl pooling account 40660771133' => [['dir' => 'CR', 'party' => 'NUMALIGARH REFINERY LIMITED'], ['dir' => 'CR', 'narration' => 'BY TRANSFER-BANK TRANSFER--', 'ref_col' => 'TRANSFER FROM 40660771133'], 1],
+            'nrl named pooling receipt' => [['dir' => 'CR', 'party' => 'NUMALIGARH REFINERY LIMITED'], ['dir' => 'CR', 'narration' => 'BY TRANSFER-BANK TRANSFER--', 'ref_col' => 'TRANSFER FROM 40660771133 NUMALIGARH REFINERY LI'], 1],
+            'nrl account alone is not beneficiary proof' => [['dir' => 'CR', 'party' => 'NUMALIGARH REFINERY LIMITED'], ['dir' => 'CR', 'narration' => 'BY TRANSFER-BANK TRANSFER--', 'ref_col' => 'TRANSFER FROM 40660771133'], 0],
             'mstc scrap credit' => [['dir' => 'CR', 'party' => 'BRIDGE & ROOF CO ( INDIA ) LTD.', 'description' => 'MSTC SCRAP DISPOSAL'], ['dir' => 'CR', 'narration' => 'BY TRANSFER-NEFT*SBIN0001*MSTC123*MSTC LIMITED--'], 1],
             'cmp bridge and roof company india ltd' => [['party' => 'BRIDGE & ROOF CO ( INDIA ) LTD.'], ['narration' => 'TO TRANSFER-CMP BRIDGE AND ROOF COMPANY  INDIA  LTD--'], 1],
             'cmp bharat pet nhq alias' => [['dir' => 'CR', 'party' => 'BHARAT PETROLEUM CORPORATION LIMITED'], ['dir' => 'CR', 'narration' => 'BY TRANSFER-CMP BHARAT PET 326494 NHQ01 00415567742027326494 N--'], 1],
@@ -154,6 +156,74 @@ class SbiAutomaticBrsTest extends TestCase
     {
         $run = $this->reconcile([$erp], [$bank]);
         $this->assertSame($expectedMatched, $run->matched_count, json_encode($run->summary));
+    }
+
+    public function test_global_candidates_cannot_be_consumed_by_an_earlier_rule(): void
+    {
+        $run = $this->reconcile([['amount'=>'100'], ['amount'=>'60']], [['amount'=>'100'], ['amount'=>'60'], ['amount'=>'40']]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame(0, $run->lineStates()->whereIn('brs_status', ['matched','batch_matched'])->count());
+    }
+
+    public function test_unique_two_sum_cannot_hide_a_three_tranche_alternative_in_a_large_pool(): void
+    {
+        config()->set('bankfiles.brs_rounding_tolerance', '0.00');
+        $bank = array_map(fn ($v)=>['amount'=>(string)$v], [60,40,20,30,50,...array_fill(0,12,91)]);
+        $run = $this->reconcile([['amount'=>'100']], $bank);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('ambiguous_split', ErpCashBookEntry::forBrsSession($run)->first()->discrepancy_type);
+    }
+
+    public function test_same_day_split_cannot_hide_a_cross_date_alternative(): void
+    {
+        config()->set('bankfiles.brs_rounding_tolerance', '0.00');
+        $run = $this->reconcile([['amount'=>'100']], [
+            ['amount'=>'60'], ['amount'=>'40'], ['amount'=>'20','date'=>'2026-10-03'],
+            ['amount'=>'30','date'=>'2026-10-03'], ['amount'=>'50','date'=>'2026-10-03'],
+        ]);
+        $this->assertSame(0, $run->matched_count);
+    }
+
+    public function test_rejected_response_blocks_rounding_even_without_an_erp_invoice_link(): void
+    {
+        $this->response(['amount'=>'1000.50','beneficiary_name'=>'ALPHA ENGINEERING LIMITED','bank_status'=>'Rejected','import_status'=>'REJECTED','invoice_id'=>'UNLINKED-GL']);
+        $run = $this->reconcile([[]], [['amount'=>'1000.50']]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('h2h_rejection_conflict', ErpCashBookEntry::forBrsSession($run)->first()->discrepancy_type);
+    }
+
+    public function test_rejected_response_blocks_a_bg_family_not_just_one_to_one(): void
+    {
+        $this->response(['amount'=>'1180.00','invoice_id'=>'99999/OCT/BCRG/0750226BG0B00068','bank_status'=>'Rejected','import_status'=>'REJECTED']);
+        $run = $this->reconcile([['amount'=>'1180','invoice'=>'99999/OCT/BCRG/0750226BG0B00068','party'=>'STATE BANK OF INDIA','description'=>'BG COMMISSION']], [
+            ['amount'=>'1000','narration'=>'COMMISSION OF 0750226BG0B00068'], ['amount'=>'180','narration'=>'GST 0750226BG0B00068'],
+        ]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('h2h_rejection_conflict', ErpCashBookEntry::forBrsSession($run)->first()->discrepancy_type);
+    }
+
+    public function test_employee_abbreviation_requires_bank_payroll_context(): void
+    {
+        $e = [['party'=>'12345-SANJAY KUMAR DAS','description'=>'SALARY OCTOBER']];
+        $this->assertSame(0, $this->reconcile($e, [['narration'=>'TO TRANSFER-CMP SANJAY KR DAS--']])->matched_count);
+        $this->assertSame(1, $this->reconcile($e, [['narration'=>'TO TRANSFER-SALARY SANJAY KR DAS--']])->matched_count);
+    }
+
+    public function test_rounding_sign_is_recorded_and_absolute_variance_does_not_cancel(): void
+    {
+        $run = $this->reconcile([['amount'=>'1000'], ['amount'=>'2000','dir'=>'CR']], [['amount'=>'1000.75'], ['amount'=>'2000.75','dir'=>'CR']]);
+        $this->assertSame(2, $run->matched_count);
+        $this->assertSame('0.00', $run->summary['rounding_adjustments']['net']);
+        $this->assertSame('1.50', $run->summary['rounding_adjustments']['absolute']);
+        $this->assertSame('1.50', $run->variance_amount);
+        $this->assertSame(2, $run->summary['rounding_adjustments']['group_count']);
+    }
+
+    public function test_rejected_statement_utr_blocks_an_otherwise_named_party_match(): void
+    {
+        $this->response(['invoice_id'=>'UNRELATED','beneficiary_name'=>'OTHER PARTY','bank_status'=>'Rejected','import_status'=>'REJECTED']);
+        $run = $this->reconcile([[]], [['narration'=>'RTGS UTR NO: SBINR12026100144717936 ALPHA ENGINEERING LIMITED']]);
+        $this->assertSame(0, $run->matched_count);
     }
 
     public function test_sbi_bg_commission_1_to_n_family_rtgsr_bounce_and_sweep_isolation(): void
@@ -195,7 +265,7 @@ class SbiAutomaticBrsTest extends TestCase
             ],
             [
                 ['dir' => 'CR', 'amount' => '1450.00', 'narration' => 'BY TRANSFER-CMP ENGINEERS INDIA LTD--'],
-                ['dir' => 'CR', 'amount' => '1498.00', 'date' => '2026-10-10', 'narration' => 'BY TRANSFER-BANK TRANSFER--', 'ref_col' => 'TRANSFER FROM 40660771133'],
+                ['dir' => 'CR', 'amount' => '1498.00', 'date' => '2026-10-10', 'narration' => 'BY TRANSFER-NUMALIGARH REFINERY--', 'ref_col' => 'TRANSFER FROM 40660771133'],
                 ['dir' => 'DR', 'amount' => '120.00', 'date' => '2026-10-12', 'narration' => 'TO TRANSFER-CMP BRIDGE AND ROOF COMPANY  INDIA  LTD--'],
                 ['dir' => 'DR', 'amount' => '80.00', 'date' => '2026-10-12', 'narration' => 'TO TRANSFER-CMP BRIDGE AND ROOF COMPANY  INDIA  LTD--'],
             ]
@@ -246,6 +316,7 @@ class SbiAutomaticBrsTest extends TestCase
                 ['dir' => 'CR', 'amount' => '1500.00', 'narration' => 'BY TRANSFER-RTGS UTR NO: RBISH00926627266--'],
                 ['dir' => 'DR', 'amount' => '550.00', 'narration' => 'TO TRANSFER-INB RTGS UTR NO: SBINR12026100200000001--'],
                 ['dir' => 'DR', 'amount' => '350.00', 'narration' => 'TO TRANSFER-INB RTGS UTR NO: SBINR12026100200000002--'],
+                ['dir' => 'DR', 'amount' => '10.00', 'narration' => 'UNRELATED BUFFER BEFORE SOURCE BREAK'],
                 ['dir' => 'CR', 'amount' => '500.00', 'narration' => 'BY TRANSFER-CMP BHARAT PET 326494 NHQ01--', 'break_paise' => 4],
                 ['dir' => 'DR', 'amount' => '10.00', 'narration' => 'TO TRANSFER-INB BUFFER LINE--'],
                 ['dir' => 'CR', 'amount' => '250.00', 'narration' => 'BY TRANSFER-NEFT*HDFC0000240*UTR1*CP AC INDIAN OIL--', 'break_paise' => 150],
@@ -253,10 +324,10 @@ class SbiAutomaticBrsTest extends TestCase
             '12000000.00'
         );
 
-        // TRUNC-OK auto-matched despite ₹0.04 print truncation >= ₹1 Cr; REAL-BRK blocked by ₹1.50 real break;
+        // Both small and large source breaks require corrected bank evidence.
         // CLR-1 (1:1 Clearing GL) & CLR-SPLIT (1:N Clearing GL) stay manual_action with unique suggestions!
-        $this->assertSame(1, $run->matched_count);
-        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'TRUNC-OK', 'brs_status' => 'matched']);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'TRUNC-OK', 'discrepancy_type' => 'source_balance_break']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['invoice_num' => 'REAL-BRK', 'discrepancy_type' => 'source_balance_break']);
 
         $this->owner->forceFill(['permission_overrides' => ['reconciliation.approve' => true]])->save();
@@ -293,7 +364,7 @@ class SbiAutomaticBrsTest extends TestCase
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $run->refresh();
-        $this->assertSame(3, $run->matched_count);
+        $this->assertSame(2, $run->matched_count);
         $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['id' => $clr1->id, 'match_rule' => 'manual_side_by_side']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['id' => $clrSplit->id, 'brs_status' => 'batch_matched', 'match_rule' => 'manual_side_by_side']);
@@ -302,7 +373,7 @@ class SbiAutomaticBrsTest extends TestCase
         $groupId = ErpCashBookEntry::findOrFail($clrSplit->id)->match_group_id;
         $this->post(route('brs.unmatch', $run), ['match_group_id' => $groupId, 'unmatch_note' => 'Revert test'])
             ->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame(2, $run->fresh()->matched_count);
+        $this->assertSame(1, $run->fresh()->matched_count);
     }
 
     public function test_oracle_rtf_doc_cashbook_and_sbi_tab_xls_statement_upload_via_http(): void
@@ -353,6 +424,7 @@ RTF;
     public function test_underscore_prefixed_sbi_account_normalizes_everywhere_backfills_unmapped_books_and_blocks_wrong_bank_dropdown(): void
     {
         $this->owner->forceFill([
+            'role' => 'SUPERUSER',
             'permission_overrides' => [
                 'reconciliation.mapping' => true,
                 'reconciliation.import' => true,
@@ -424,5 +496,54 @@ RTF;
         $this->assertSame('00000010945133624', $session->statement->account_number);
         $this->assertSame('sbi_automatic', $session->summary['matching_mode']);
         $this->assertSame(1, $session->matched_count);
+    }
+    public function test_delayed_clearing_cannot_bypass_primary_ambiguity():void {
+        $r=$this->reconcile([[]],[[],['date'=>'2026-10-03'],['date'=>'2026-10-09']]);
+        $this->assertSame(0,$r->matched_count);
+    }
+    public function test_skipping_an_extra_line_does_not_create_two_splits():void {
+        $m=new \ReflectionMethod(\App\Services\SbiReconciliationRules::class,'uniqueToleranceSubset');
+        $ids=$m->invoke(app(\App\Services\SbiReconciliationRules::class),[['id'=>1,'paise'=>6000],['id'=>2,'paise'=>4000],['id'=>3,'paise'=>1500]],10000,100,3);
+        $this->assertSame([1,2],$ids);
+    }
+    public function test_rejected_response_blocks_rounding_with_same_invoice():void {
+        $this->response(['bank_status'=>'Rejected','import_status'=>'REJECTED','beneficiary_name'=>'ALPHA ENGINEERING LIMITED','amount'=>'1000.50']);
+        $r=$this->reconcile([[]],[['amount'=>'1000.50']]);
+        $this->assertSame(0,$r->matched_count);
+    }
+    public function test_source_integrity_is_separate_from_transaction_tolerance():void {
+        $r=$this->reconcile([[]],[['amount'=>'20'],['break_paise'=>4]],'20000000.00');
+        $this->assertSame(0,$r->matched_count);
+    }
+    public function test_authorized_one_rupee_is_inclusive():void {
+        $r=$this->reconcile([[]],[['amount'=>'1001.00']]);
+        $this->assertSame(1,$r->matched_count);
+    }
+    public function test_above_one_rupee_stays_open():void {
+        $r=$this->reconcile([[]],[['amount'=>'1001.01']]);
+        $this->assertSame(0,$r->matched_count);
+    }
+
+    public function test_large_pool_at_production_tolerance_does_not_hide_an_alternative():void{
+        $bank = array_map(fn ($v)=>['amount'=>(string)$v], [60,40,20,30,50,...array_fill(0,20,91)]);
+        $r=$this->reconcile([['amount'=>'100']],$bank);
+        $this->assertSame(0,$r->matched_count);
+    }
+    public function test_padding_scoped_to_sbi_cbs_widths():void{
+        $this->assertFalse(\App\Services\DirectBrsPaymentBridge::accountNumbersMatch('ICICI','10945133624','00000010945133624'));
+        $this->assertTrue(\App\Services\DirectBrsPaymentBridge::accountNumbersMatch('SBI','10945133624','00000010945133624'));
+        $this->assertFalse(\App\Services\DirectBrsPaymentBridge::accountNumbersMatch('SBI','123456789012','00000123456789012'));
+    }
+
+    public function test_delayed_split_does_not_compete_with_a_verified_primary_payment(): void
+    {
+        $run = $this->reconcile([['amount' => '100']], [
+            ['amount' => '100'],
+            ['amount' => '60', 'date' => '2026-10-06'],
+            ['amount' => '40', 'date' => '2026-10-06'],
+        ]);
+        $this->assertSame(1, $run->matched_count);
+        $this->assertSame(1, $run->lineStates()->where('brs_status', 'matched')->count());
+        $this->assertSame(0, $run->lineStates()->where('brs_status', 'batch_matched')->count());
     }
 }

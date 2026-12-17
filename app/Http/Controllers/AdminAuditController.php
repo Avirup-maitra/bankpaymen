@@ -150,7 +150,7 @@ class AdminAuditController extends Controller
             }
             foreach (File::files($bDir) as $bf) {
                 $name = $bf->getFilename();
-                if (! preg_match('/\.(sql|gz|zip|tar|bak)$/i', $name)) {
+                if (! preg_match('/\.(sql|sqlite|gz|zip|tar|bak)$/i', $name)) {
                     continue;
                 }
                 if ($latestBackup === null || $bf->getMTime() > $latestBackup['mtime']) {

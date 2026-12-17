@@ -254,7 +254,7 @@ class JobModuleLinkService
                         ->select([
                             'id', 'job_code', 'amount', 'bank_status', 'import_status',
                             'liquidation_date', 'transaction_date', 'payment_identity',
-                            'instrument_no', 'invoice_id', 'customer_ref_no', 'payment_ref_no',
+                            'debit_account_no', 'beneficiary_account_no', 'instrument_no', 'invoice_id', 'customer_ref_no', 'payment_ref_no',
                             'transaction_id', 'utr_bank_remarks',
                         ])
                         ->chunkById(2000, function ($chunk) use (&$txnById, &$txnExactIndex, &$txnNumIndex, $neededTxnIds, $neededRefsExact, $neededRefsNum) {
@@ -528,10 +528,13 @@ class JobModuleLinkService
         }
         if ($txn) {
             $status = strtoupper(trim((string) ($txn->bank_status ?? '')));
+            if (PaymentReport::hasScientificNotation($txn->debit_account_no, $txn->beneficiary_account_no)) {
+                return 'brs_review';
+            }
             if (in_array($status, ['PAID', 'SUCCESS'], true) && $txn->import_status === 'OK') {
                 return 'bank_paid';
             }
-            if (in_array($status, ['REJECTED', 'REJECT', 'FAILED', 'FAILURE', 'RETURNED', 'RETURN'], true) || $txn->import_status === 'REJECTED') {
+            if (in_array($status, \App\Services\PaymentReport::REJECTED, true) || $txn->import_status === 'REJECTED') {
                 return 'bank_rejected';
             }
 

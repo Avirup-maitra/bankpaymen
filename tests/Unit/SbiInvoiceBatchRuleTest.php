@@ -74,6 +74,8 @@ class SbiInvoiceBatchRuleTest extends TestCase
         // 1. Valid exact 3-row batch matching unique same-day ICICR credit
         $batches = ['g1' => [$erpRow(1, 33696700, 100), $erpRow(2, 106746600, 100), $erpRow(3, 82283800, 100)]];
         $bank = ['CR|222727100' => [$bankRow(52, 222727100, 100, 'BY TRANSFER-RTGS UTR NO: ICICR22026110519898162--')]];
+        $this->assertSame([], $rules->runBatchTest($batches, $bank), 'Anonymous credit cannot establish remitter');
+        $bank['CR|222727100'][0]['nar'] .= ' BRIDGE AND ROOF CO LTD';
         $res = $rules->runBatchTest($batches, $bank);
         $this->assertCount(1, $res);
         $this->assertSame([1, 2, 3], $res[0]['erp_ids']);

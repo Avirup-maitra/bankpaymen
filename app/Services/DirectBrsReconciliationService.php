@@ -335,15 +335,13 @@ class DirectBrsReconciliationService
                 // 4) 1:N split bank tranches (e.g. >₹5 Cr RTGS / GST / EPFO / SBI BG splits)
                 $this->matchSplitBankTranches($erpEntries, $activeStmtLines, $claimedErp, $claimedStmt, $erpResults, $stmtResults, max($tolerance, 5));
 
-                $isIciciAuto = $statement->bank_type === 'ICICI' && config('bankfiles.icici_automatic_brs', true);
-                $isSbiAuto = $statement->bank_type === 'SBI' && config('bankfiles.sbi_automatic_brs', true);
-                $automatic = $isIciciAuto || $isSbiAuto;
-                $matchingMode = $isIciciAuto ? 'icici_automatic' : ($isSbiAuto ? 'sbi_automatic' : 'review');
-                $automaticSummary = match (true) {
-                    $isIciciAuto => app(IciciReconciliationRules::class)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults),
-                    $isSbiAuto => app(SbiReconciliationRules::class)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults),
-                    default => null,
-                };
+                $registry = app(BrsPolicyRegistry::class);
+                $bankType = $statement->bank_type;
+                $automatic = $registry->supports($bankType) && config('bankfiles.'.strtolower($bankType).'_automatic_brs', true);
+                $matchingMode = $automatic ? strtolower($bankType).'_automatic' : 'review';
+                $automaticSummary = $automatic
+                    ? $registry->resolve($bankType)->apply($erpEntries, $activeStmtLines, $bridge, $period, $tolerance, $erpResults, $stmtResults)
+                    : null;
                 $previousSessionId = DirectBrsSession::where('erp_cash_book_id', $cashBook->id)
                     ->where('bank_statement_id', $statement->id)->max('id');
 
@@ -596,41 +594,47 @@ class DirectBrsReconciliationService
 
     public function resolveErpDiscrepancy(DirectBrsSession $session, ErpCashBookEntry $entry, string $resolutionStatus, string $note, User $actor): void
     {
-        abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
-        $this->assertSessionMutable($session, 'resolution');
-        if ($entry->erp_cash_book_id !== $session->erp_cash_book_id) {
-            abort(404);
-        }
-        $updated = DB::table('direct_brs_erp_states')->where('direct_brs_session_id', $session->id)
-            ->where('erp_cash_book_entry_id', $entry->id)
-            ->update(['resolution_status' => $resolutionStatus, 'review_note' => $note, 'updated_at' => now()]);
-        abort_unless($updated, 404);
-        AuditLog::create([
-            'user_id' => $actor->id,
-            'action' => 'direct_brs_erp_resolved',
-            'entity_type' => 'erp_cash_book_entry',
-            'entity_id' => $entry->id,
-            'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
-            'ip_address' => request()?->ip(),
-        ]);
+        DB::transaction(function () use ($session, $entry, $resolutionStatus, $note, $actor) {
+            $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+            abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+            $this->assertSessionMutable($session, 'resolution');
+            if ($entry->erp_cash_book_id !== $session->erp_cash_book_id) {
+                abort(404);
+            }
+            $updated = DB::table('direct_brs_erp_states')->where('direct_brs_session_id', $session->id)
+                ->where('erp_cash_book_entry_id', $entry->id)
+                ->update(['resolution_status' => $resolutionStatus, 'review_note' => $note, 'updated_at' => now()]);
+            abort_unless($updated, 404);
+            AuditLog::create([
+                'user_id' => $actor->id,
+                'action' => 'direct_brs_erp_resolved',
+                'entity_type' => 'erp_cash_book_entry',
+                'entity_id' => $entry->id,
+                'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
+                'ip_address' => request()?->ip(),
+            ]);
+        });
     }
 
     public function resolveBankDiscrepancy(DirectBrsSession $session, DirectBrsLineState $lineState, string $resolutionStatus, string $note, User $actor): void
     {
-        abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
-        $this->assertSessionMutable($session, 'resolution');
-        if ($lineState->direct_brs_session_id !== $session->id) {
-            abort(404);
-        }
-        $lineState->update(['resolution_status' => $resolutionStatus, 'review_note' => $note]);
-        AuditLog::create([
-            'user_id' => $actor->id,
-            'action' => 'direct_brs_stmt_resolved',
-            'entity_type' => 'direct_brs_line_state',
-            'entity_id' => $lineState->id,
-            'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
-            'ip_address' => request()?->ip(),
-        ]);
+        DB::transaction(function () use ($session, $lineState, $resolutionStatus, $note, $actor) {
+            $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+            abort_unless($actor->hasAccess('reconciliation.review') && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
+            $this->assertSessionMutable($session, 'resolution');
+            if ($lineState->direct_brs_session_id !== $session->id) {
+                abort(404);
+            }
+            $lineState->update(['resolution_status' => $resolutionStatus, 'review_note' => $note]);
+            AuditLog::create([
+                'user_id' => $actor->id,
+                'action' => 'direct_brs_stmt_resolved',
+                'entity_type' => 'direct_brs_line_state',
+                'entity_id' => $lineState->id,
+                'metadata' => ['session_id' => $session->id, 'resolution' => $resolutionStatus, 'note' => $note],
+                'ip_address' => request()?->ip(),
+            ]);
+        });
     }
 
     /**
@@ -972,6 +976,7 @@ class DirectBrsReconciliationService
             return DB::transaction(function () use ($session, $erpIds, $bankIds, $cleanNote, $actor, $allowVariance) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
                 $this->assertSessionMutable($session, 'manual_match');
+                $this->assertMakerCheckerSeparation($session, $actor);
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
                 if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before making new manual matches.']);
@@ -1062,6 +1067,7 @@ class DirectBrsReconciliationService
             return DB::transaction(function () use ($session, $normalized, $cleanNote, $actor, $allowVariance) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
                 $this->assertSessionMutable($session, 'manual_match');
+                $this->assertMakerCheckerSeparation($session, $actor);
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
                 if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before confirming suggested pairs.']);
@@ -1134,7 +1140,7 @@ class DirectBrsReconciliationService
             ->latest('id')
             ->first();
 
-        if (! $source || $source->id === $target->id
+        if (! $source || $source->id >= $target->id
             || $source->erp_cash_book_id !== $target->erp_cash_book_id
             || $source->bank_statement_id !== $target->bank_statement_id
             || $source->user_id !== $target->user_id) {
@@ -1156,8 +1162,12 @@ class DirectBrsReconciliationService
             ->pluck('brs_status', 'erp_cash_book_entry_id')
             ->all();
 
+        $held = DB::table('direct_brs_erp_states')->where('direct_brs_session_id', $target->id)
+            ->whereIn('discrepancy_type', ['h2h_rejection_conflict','source_balance_break'])
+            ->pluck('erp_cash_book_entry_id')->flip();
         $tgtBankStatus = DB::table('direct_brs_line_states')
             ->where('direct_brs_session_id', $target->id)
+            ->where(fn ($q) => $q->whereNull('match_rule')->orWhereNotIn('match_rule', ['source_balance_break','h2h_rejection_conflict']))
             ->pluck('brs_status', 'bank_statement_line_id')
             ->all();
 
@@ -1187,7 +1197,7 @@ class DirectBrsReconciliationService
 
             $ok = ! empty($eIds) && ! empty($bIds);
             foreach ($eIds as $eid) {
-                if (! isset($tgtErpStatus[$eid]) || in_array($tgtErpStatus[$eid], $blockedErp, true)) {
+                if (isset($held[$eid]) || ! isset($tgtErpStatus[$eid]) || in_array($tgtErpStatus[$eid], $blockedErp, true)) {
                     $ok = false;
                     break;
                 }
@@ -1237,7 +1247,7 @@ class DirectBrsReconciliationService
         abort_unless($actor->is_active && $actor->hasAccess('reconciliation.approve')
             && ($actor->canViewAllData() || $actor->id === $target->user_id), 403);
 
-        if ($target->id === $source->id
+        if ($target->id <= $source->id
             || $target->erp_cash_book_id !== $source->erp_cash_book_id
             || $target->bank_statement_id !== $source->bank_statement_id
             || $target->user_id !== $source->user_id) {
@@ -1253,11 +1263,16 @@ class DirectBrsReconciliationService
             return DB::transaction(function () use ($target, $source, $actor) {
                 $target = DirectBrsSession::whereKey($target->id)->lockForUpdate()->firstOrFail();
                 $this->assertSessionMutable($target, 'manual_match');
+                $this->assertMakerCheckerSeparation($target, $actor);
                 $fingerprint = $target->summary['approval_source_hash'] ?? '';
                 if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($target->cashBook, $target->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before carrying forward manual matches.']);
                 }
 
+                $source = DirectBrsSession::whereKey($source->id)->lockForUpdate()->firstOrFail();
+                if (! hash_equals($source->summary['approval_state_hash'] ?? '', app(BrsApprovalEvidence::class)->states($source))) {
+                    throw ValidationException::withMessages(['manual_match' => 'Previous allocation evidence has changed. Review the original run.']);
+                }
                 $preview = $this->previewManualCarryForward($target, $source);
                 if (! $preview || $preview['eligible_groups'] === 0) {
                     throw ValidationException::withMessages(['manual_match' => 'No eligible open manual matches remain to carry forward from Run #'.$source->id.'.']);
@@ -1347,6 +1362,9 @@ class DirectBrsReconciliationService
             throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries do not belong to this BRS session.']);
         }
         foreach ($erpStates as $es) {
+            if (in_array($es->discrepancy_type, ['h2h_rejection_conflict','source_balance_break'], true)) {
+                throw ValidationException::withMessages(['manual_match' => 'Resolve conflicting bank evidence before allocating this payment.']);
+            }
             if (in_array($es->brs_status, ['matched', 'batch_matched', 'out_of_period'], true)) {
                 throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries are already matched or outside the period. Refresh and try again.']);
             }
@@ -1361,7 +1379,7 @@ class DirectBrsReconciliationService
             throw ValidationException::withMessages(['manual_match' => 'One or more selected bank statement lines do not belong to this BRS session.']);
         }
         foreach ($bankStates as $bs) {
-            if (! $bs->statementLine || in_array($bs->brs_status, ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'], true)) {
+            if (in_array($bs->match_rule, ['source_balance_break','h2h_rejection_conflict'], true) || ! $bs->statementLine || in_array($bs->brs_status, ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'], true)) {
                 throw ValidationException::withMessages(['manual_match' => 'One or more selected bank lines are already matched or excluded (sweep/duplicate/out-of-period).']);
             }
         }
@@ -1525,6 +1543,7 @@ class DirectBrsReconciliationService
             return DB::transaction(function () use ($session, $matchGroupId, $cleanNote, $actor) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
                 $this->assertSessionMutable($session, 'manual_match');
+                $this->assertMakerCheckerSeparation($session, $actor);
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
                 if ($fingerprint && ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before unmatching.']);

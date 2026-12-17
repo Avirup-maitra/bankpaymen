@@ -6,11 +6,11 @@ return [
     // Set BRS_ROUNDING_TOLERANCE=0.00 in .env for strict zero-variance paise conservation.
     'brs_rounding_tolerance' => env('BRS_ROUNDING_TOLERANCE', '1.00'),
     // Set BRS_REQUIRE_MAKER_CHECKER=true in .env to enforce four-eyes separation (maker != approver).
-    'brs_require_maker_checker' => env('BRS_REQUIRE_MAKER_CHECKER', false),
+    'brs_require_maker_checker' => env('BRS_REQUIRE_MAKER_CHECKER', env('APP_ENV', 'production') === 'production'),
     // Set BRS_REQUIRE_STEP_UP=true in .env to require recent password confirmation on bulk approve/unmatch.
-    'brs_require_step_up' => env('BRS_REQUIRE_STEP_UP', false),
+    'brs_require_step_up' => env('BRS_REQUIRE_STEP_UP', env('APP_ENV', 'production') === 'production'),
     // Set BRS_BLOCK_OVERLAPS=true in .env to block cross-session double-clearing outright.
-    'brs_block_overlaps' => env('BRS_BLOCK_OVERLAPS', false),
+    'brs_block_overlaps' => env('BRS_BLOCK_OVERLAPS', env('APP_ENV', 'production') === 'production'),
     /*
     |--------------------------------------------------------------------------
     | Bank File Paths Configuration

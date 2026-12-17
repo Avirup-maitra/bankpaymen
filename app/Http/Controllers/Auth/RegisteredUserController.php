@@ -45,8 +45,8 @@ class RegisteredUserController extends Controller
             'password' => Hash::make($request->password),
         ]);
 
-        // Never auto-promote self-registered users to ADMIN via a default profile.
-        if (($defaultProfile = AccessProfile::defaultForNewUsers()) && $defaultProfile->base_role !== 'ADMIN') {
+        // Never auto-promote self-registered users to ADMIN or SUPERUSER via a default profile.
+        if (($defaultProfile = AccessProfile::defaultForNewUsers()) && ! in_array($defaultProfile->base_role, ['ADMIN', 'SUPERUSER'], true)) {
             $defaultProfile->applyToUser($user);
         }
 

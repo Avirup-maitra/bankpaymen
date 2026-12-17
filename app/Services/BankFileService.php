@@ -107,13 +107,13 @@ class BankFileService {
         $yearDir = dirname($yearMonthDir);
 
         foreach ([$yearDir, $yearMonthDir] as $dir) {
-            if (is_dir($dir) && (fileperms($dir) & 0005) !== 0005) {
-                @chmod($dir, 0775);
+            if (PHP_OS_FAMILY !== 'Windows' && is_dir($dir) && (fileperms($dir) & 0777) !== 0770) {
+                @chmod($dir, 0770);
             }
         }
 
-        if (is_file($fullPath) && (fileperms($fullPath) & 0004) === 0) {
-            @chmod($fullPath, 0664);
+        if (PHP_OS_FAMILY !== 'Windows' && is_file($fullPath) && (fileperms($fullPath) & 0777) !== 0660) {
+            @chmod($fullPath, 0660);
         }
     }
 

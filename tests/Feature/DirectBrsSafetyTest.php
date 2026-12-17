@@ -592,4 +592,48 @@ class DirectBrsSafetyTest extends TestCase
             ->assertSee('TOTAL C)')
             ->assertSee('TOTAL D)');
     }
+
+    public function test_close_requires_an_independent_checker_current_evidence_and_an_exclusive_period(): void
+    {
+        $this->owner->forceFill(['role' => 'ADMIN'])->save();
+        config(['bankfiles.icici_automatic_brs' => true]);
+        $book = $this->book();
+        $statement = $this->statement();
+        $run = $this->runBrs($book, $statement);
+        $other = $this->runBrs($book, $statement);
+        $checker = $this->checker();
+        $workflow = app(\App\Services\BrsCloseWorkflow::class);
+        $this->assertSame('TALLIED', $run->status);
+        $run = $workflow->transition($run, 'REVIEW', $this->owner);
+        try {
+            $workflow->transition($run, 'APPROVED', $this->owner);
+            $this->fail('Maker approved their own work.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('different Finance checker', $e->getMessage());
+        }
+        $approved = $workflow->transition($run, 'APPROVED', $checker);
+        $this->assertSame($checker->id, $approved->approved_by);
+        $other = $workflow->transition($other, 'REVIEW', $this->owner);
+        try {
+            $workflow->transition($other, 'APPROVED', $checker);
+            $this->fail('Closed the same statement twice.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('overlapping approved period', $e->getMessage());
+        }
+        $sent = $workflow->transition($approved, 'EXPORTED_TO_ORACLE', $checker);
+        config(['bankfiles.brs_rounding_tolerance' => '0.50']);
+        $this->expectExceptionMessage('matching policy changed');
+        $workflow->transition($sent, 'POSTED', $checker, 'BATCH-TEST');
+    }
+
+    public function test_zero_adjusted_difference_cannot_hide_a_source_variance_at_close(): void
+    {
+        $this->owner->forceFill(['role' => 'ADMIN'])->save();
+        $run = $this->runBrs($this->book([], '1100.00'), $this->statement());
+        $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
+        $workflow = app(\App\Services\BrsCloseWorkflow::class);
+        $review = $workflow->transition($run, 'REVIEW', $this->owner);
+        $this->expectExceptionMessage('opening_difference');
+        $workflow->transition($review, 'APPROVED', $this->checker());
+    }
 }

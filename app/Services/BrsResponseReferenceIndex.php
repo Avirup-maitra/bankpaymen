@@ -29,7 +29,7 @@ class BrsResponseReferenceIndex
         });
     }
 
-    public function pending(?string $account = null, ?int $fileId = null): int
+    public function pending(?string $account = null, ?int $fileId = null, bool $rebuild = false): int
     {
         $count = 0;
         BankTransaction::query()
@@ -42,7 +42,7 @@ class BrsResponseReferenceIndex
                 'utr_bank_remarks',
                 'transaction_id',
             ])
-            ->whereNull('brs_references_indexed_at')
+            ->unless($rebuild, fn ($q) => $q->whereNull('brs_references_indexed_at'))
             ->when($account !== null, fn ($q) => $q->where('debit_account_no', $account))
             ->when($fileId !== null, fn ($q) => $q->where('bank_file_id', $fileId))
             ->chunkById(500, function ($rows) use (&$count) {
@@ -72,7 +72,7 @@ class BrsResponseReferenceIndex
 
                 DB::transaction(function () use ($ids, $refRows) {
                     DB::table('bank_transaction_references')->whereIn('bank_transaction_id', $ids)->delete();
-                    foreach (array_chunk($refRows, 1000) as $chunk) {
+                    foreach (array_chunk($refRows, 300) as $chunk) {
                         DB::table('bank_transaction_references')->insertOrIgnore($chunk);
                     }
                     DB::table('bank_transactions')->whereIn('id', $ids)->update(['brs_references_indexed_at' => now()]);

@@ -28,7 +28,7 @@ class ProcessStatementsInbox extends Command
         if (! $lock->get()) {
             $this->warn('Another statement inbox run is currently active.');
 
-            return self::SUCCESS;
+            return self::FAILURE;
         }
 
         try {
@@ -123,7 +123,7 @@ class ProcessStatementsInbox extends Command
 
             $this->info("Statement inbox done: {$succeeded} succeeded ({$queued} Auto-BRS runs triggered), {$failed} rejected.");
 
-            return $failed > 0 && $succeeded === 0 ? self::FAILURE : self::SUCCESS;
+            return $failed > 0 ? self::FAILURE : self::SUCCESS;
         } finally {
             $lock->release();
         }

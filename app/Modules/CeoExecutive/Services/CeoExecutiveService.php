@@ -56,7 +56,7 @@ class CeoExecutiveService
                     $q->where('created_by', $user->id);
                 }
             })
-            ->whereRaw("(UPPER(TRIM(COALESCE(bank_status, ''))) IN ('REJECTED', 'REJECT', 'FAILED', 'FAILURE', 'RETURNED', 'RETURN') OR import_status = 'REJECTED')")
+            ->whereRaw('('.\App\Services\PaymentReport::outcomeSql().") IN ('rejected','invalid')")
             ->select(['job_code', 'amount']);
         foreach ($bankRejectedQuery->cursor() as $txn) {
             $code = (string) $txn->job_code;

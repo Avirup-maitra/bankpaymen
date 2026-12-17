@@ -112,8 +112,8 @@ class SimpleBankFileImport implements ToCollection, WithHeadingRow, WithStartRow
         $cleanDebitAcct = \App\Services\ErpWorkbook::cleanAccountPrefix($rawDebitAcct);
         if ($amount <= 0) {
             $rejectReason = 'Amount is empty or <= 0';
-        } elseif ($rawDebitAcct !== '' && preg_match('/\d[.]?\d*[Ee][+-]?\d+/', $rawDebitAcct)) {
-            $rejectReason = 'Debit account number is in scientific notation; format the column as Text in Excel to preserve exact digits';
+        } elseif (\App\Services\PaymentReport::hasScientificNotation($rawDebitAcct, (string) ($row['beneficiary_account_no'] ?? ''))) {
+            $rejectReason = 'Account number is in scientific notation; format the column as Text in Excel to preserve exact digits';
         } elseif ($cleanDebitAcct !== null && ! preg_match('/^[0-9]{5,30}$/D', $cleanDebitAcct)) {
             $rejectReason = 'Debit account number contains invalid non-digit characters';
         } elseif (empty($paymentRef)) {

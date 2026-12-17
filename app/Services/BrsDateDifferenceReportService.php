@@ -36,7 +36,11 @@ class BrsDateDifferenceReportService
      */
     public function countGroups(DirectBrsSession $session): int
     {
-        return count($this->loadGroups($session)['all']);
+        $hash = $session->summary['approval_state_hash'] ?? null;
+        $compute = fn () => count($this->loadGroups($session)['all']);
+        return $hash ? \Illuminate\Support\Facades\Cache::remember(
+            'brs:date-differences:'.$session->id.':'.$hash, 1800, $compute
+        ) : $compute();
     }
 
     /**

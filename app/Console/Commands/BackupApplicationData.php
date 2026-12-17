@@ -10,7 +10,7 @@ class BackupApplicationData extends Command
 {
     protected $signature = 'app:backup-data {--retention=14 : Keep automated backups newer than this many days} {--dry-run : Preview backup paths and pruning without writing files}';
 
-    protected $description = 'Create compressed MySQL database dump and private uploads archive in storage/app/backups with rolling retention';
+    protected $description = 'Create MySQL or SQLite database backup and private uploads archive in storage/app/backups with rolling retention';
 
     public function handle(): int
     {
@@ -21,13 +21,19 @@ class BackupApplicationData extends Command
 
         $dbFile = $backupDir."/db_{$stamp}.sql.gz";
         $storageFile = $backupDir."/storage_{$stamp}.tar.gz";
-        $privateDir = storage_path('app/private');
+        $privateDir = config('filesystems.disks.local.root');
 
         $conn = config('database.default');
         $cfg = config("database.connections.{$conn}", []);
         $driver = (string) ($cfg['driver'] ?? '');
         $dbName = (string) ($cfg['database'] ?? '');
 
+        if (!in_array($driver, ['mysql','sqlite'], true) || $dbName === '' || $dbName === ':memory:'
+            || config('filesystems.default') !== 'local' || !is_dir($privateDir)) {
+            $this->error('A persistent MySQL or SQLite database and readable local uploads directory are required.');
+            return self::FAILURE;
+        }
+        if ($driver === 'sqlite') $dbFile = $backupDir."/db_{$stamp}.sqlite";
         if ($dryRun) {
             $this->info("[dry-run] Driver: {$driver} | Database: {$dbName}");
             $this->info("[dry-run] Would write DB dump: {$dbFile}");
@@ -39,32 +45,55 @@ class BackupApplicationData extends Command
         }
 
         if (! is_dir($backupDir)) {
-            File::makeDirectory($backupDir, 0775, true);
+            File::makeDirectory($backupDir, 0700, true);
         }
 
-        $failed = false;
+        if (is_file($dbFile) || is_file($storageFile)) {
+            $this->error('Backup already exists for this timestamp.');
+            return self::FAILURE;
+        }
 
-        if ($driver === 'mysql' && $dbName !== '') {
-            if (! $this->dumpMysql($cfg, $dbFile)) {
-                $failed = true;
+        $partial = $dbFile.'.part';
+        $archive = $storageFile.'.part';
+        foreach ([$partial, $archive] as $stale) {
+            if (is_file($stale)) {
+                @unlink($stale);
             }
-        } else {
-            $this->warn("Skipping DB dump (unsupported driver '{$driver}').");
         }
-
-        if (is_dir($privateDir)) {
-            if (! $this->archivePrivate($privateDir, $storageFile)) {
-                $failed = true;
+        try {
+            if ($driver === 'sqlite') {
+                \Illuminate\Support\Facades\DB::statement('VACUUM INTO ?', [$partial]);
+                $check = new \PDO('sqlite:'.$partial);
+                $ok = $check->query('PRAGMA integrity_check')->fetchColumn() === 'ok';
+                unset($check);
+                if (! $ok) {
+                    throw new \RuntimeException('SQLite backup integrity check failed.');
+                }
+            } elseif (! $this->dumpMysql($cfg, $partial)) {
+                return self::FAILURE;
             }
-        } else {
-            $this->warn("Skipping uploads archive ({$privateDir} not found).");
-        }
-
-        if (! $failed) {
+            if (! $this->archivePrivate($privateDir, $archive)) {
+                return self::FAILURE;
+            }
+            chmod($partial, 0600);
+            chmod($archive, 0600);
+            if (! rename($partial, $dbFile)) {
+                throw new \RuntimeException('Could not publish the database backup.');
+            }
+            if (! rename($archive, $storageFile)) {
+                // Avoid leaving an orphaned DB dump without its matching uploads archive.
+                @unlink($dbFile);
+                throw new \RuntimeException('Could not publish the uploads archive.');
+            }
+            $this->info("Verified database and uploads written to {$backupDir}");
             $this->pruneOld($backupDir, $retention, false);
+            return self::SUCCESS;
+        } catch (\Throwable $e) {
+            $this->error($e->getMessage());
+            return self::FAILURE;
+        } finally {
+            foreach ([$partial,$archive] as $file) if (is_file($file)) @unlink($file);
         }
-
-        return $failed ? self::FAILURE : self::SUCCESS;
     }
 
     /**
@@ -102,14 +131,23 @@ class BackupApplicationData extends Command
             }
             file_put_contents($tmpCnf, implode("\n", $lines)."\n");
 
-            $cmd = sprintf(
-                'mysqldump --defaults-extra-file=%s --single-transaction --quick --routines --no-tablespaces %s | gzip -9 > %s',
-                escapeshellarg($tmpCnf),
-                escapeshellarg((string) $cfg['database']),
-                escapeshellarg($outputPath)
-            );
-            $process = new Process(['bash', '-c', 'set -o pipefail; '.$cmd], null, null, null, 600);
-            $process->run();
+            // No shell pipeline. Preserve the dump exit code on Windows and Linux.
+            $process = new Process([
+                'mysqldump', '--defaults-extra-file='.$tmpCnf, '--single-transaction',
+                '--quick', '--routines', '--triggers', '--no-tablespaces', (string) $cfg['database'],
+            ], null, null, null, 1800);
+            $gzip = gzopen($outputPath, 'wb6');
+            if (!$gzip) throw new \RuntimeException('Cannot open compressed database backup.');
+            try {
+                $process->run(function ($type, $bytes) use ($gzip, $process) {
+                    if ($type === Process::OUT) {
+                        if (gzwrite($gzip, $bytes) !== strlen($bytes)) throw new \RuntimeException('Incomplete backup write.');
+                        $process->clearOutput();
+                    }
+                });
+            } finally {
+                gzclose($gzip);
+            }
 
             if (! $process->isSuccessful() || ! is_file($outputPath) || filesize($outputPath) < 64) {
                 @unlink($outputPath);
@@ -158,7 +196,7 @@ class BackupApplicationData extends Command
         $byPrefix = ['db' => [], 'storage' => []];
 
         foreach (File::files($backupDir) as $file) {
-            if (preg_match('/^(db|storage)_\d{8}_\d{6}\.(sql\.gz|tar\.gz)$/', $file->getFilename(), $m)) {
+            if (preg_match('/^(db|storage)_\d{8}_\d{6}\.(sql\.gz|sqlite|tar\.gz)$/', $file->getFilename(), $m)) {
                 $byPrefix[$m[1]][] = ['path' => $file->getPathname(), 'name' => $file->getFilename(), 'mtime' => $file->getMTime()];
             }
         }

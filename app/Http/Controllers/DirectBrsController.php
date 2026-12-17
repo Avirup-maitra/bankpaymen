@@ -164,13 +164,20 @@ class DirectBrsController extends Controller
 
             $parsed = $parser->parse($request->file('statement_file'), $enteredAccount);
             $breaks = count($parsed['controls']['balance_break_rows'] ?? []);
-            $dupes = (int) ($parsed['controls']['exact_duplicate_rows'] ?? $parsed['controls']['duplicate_rows'] ?? 0);
+            $rawDupes = $parsed['controls']['in_file_duplicate_rows'] ?? [];
+            $dupes = is_array($rawDupes) ? count($rawDupes) : (int) $rawDupes;
+            $detectedBank = $parsed['controls']['detected_bank_type'] ?? null;
+            if ($detectedBank && $detectedBank !== $data['bank_type']) {
+                $ok = false;
+                $issues[] = "Statement header indicates {$detectedBank}, not selected bank {$data['bank_type']}.";
+            }
             if ($mapping && ! \App\Services\DirectBrsPaymentBridge::accountNumbersMatch($data['bank_type'], $mapping->account_number, $parsed['account_number'])) {
                 $ok = false;
                 $issues[] = "Statement account ({$parsed['account_number']}) does not match mapped account ({$mapping->account_number}).";
             }
             if ($breaks > 0) {
-                $issues[] = "Warning: {$breaks} running-balance break(s) detected in the statement file.";
+                $ok = false;
+                $issues[] = "{$breaks} running-balance break(s) detected in the statement file. Affected rows will be blocked from auto-matching and close.";
             }
 
             return response()->json([
@@ -178,11 +185,12 @@ class DirectBrsController extends Controller
                 'erp_bank_name' => $erpBankName ?: 'Not detected in header',
                 'erp_raw_rows' => count($erpRows),
                 'bank_type' => $data['bank_type'],
+                'detected_bank_type' => $detectedBank,
                 'account_number' => $parsed['account_number'],
                 'mapped' => (bool) $mapping,
                 'period_from' => $parsed['date_from'],
                 'period_to' => $parsed['date_to'],
-                'statement_rows' => count($parsed['rows'] ?? []),
+                'statement_rows' => count($parsed['lines'] ?? []),
                 'duplicates' => $dupes,
                 'balance_breaks' => $breaks,
                 'issues' => $issues,
@@ -554,6 +562,11 @@ class DirectBrsController extends Controller
             'oracle_batch_ref' => 'nullable|string|max:120',
             'note' => 'nullable|string|max:1000',
         ]);
+        if (in_array(strtoupper($data['close_status']), ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true)) {
+            if ($redirect = $this->enforceApprovalStepUp($request)) {
+                return $redirect;
+            }
+        }
 
         try {
             $updated = $workflow->transition($session, $data['close_status'], $request->user(), $data['oracle_batch_ref'] ?? null, $data['note'] ?? null);
@@ -598,6 +611,9 @@ class DirectBrsController extends Controller
     public function approveReview(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'erp_entry_ids' => 'required|array|min:1|max:50',
             'erp_entry_ids.*' => 'required|integer|min:1',
@@ -656,6 +672,9 @@ class DirectBrsController extends Controller
     public function manualMatch(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'erp_entry_ids' => 'required|array|min:1|max:100',
             'erp_entry_ids.*' => 'required|integer|min:1',
@@ -708,6 +727,9 @@ class DirectBrsController extends Controller
     public function manualMatchBatch(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'pairs' => 'nullable|array|min:1|max:200',
             'pairs.*.erp_entry_ids' => 'required_with:pairs|array|min:1|max:20',
@@ -795,6 +817,9 @@ class DirectBrsController extends Controller
     public function carryForwardManual(Request $request, DirectBrsSession $session, DirectBrsReconciliationService $brsService)
     {
         $this->authorizeSession($request, $session);
+        if ($redirect = $this->enforceApprovalStepUp($request)) {
+            return $redirect;
+        }
         $data = $request->validate([
             'source_session_id' => 'required|integer|exists:direct_brs_sessions,id',
         ]);

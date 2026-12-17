@@ -24,15 +24,17 @@ class DirectBrsPaymentBridge
                 }
             }
         }
-        $bounceRefs = [];
+        $settlementRefs = [];
         if ($stmtLines) {
             foreach ($stmtLines as $sl) {
-                if (StatementTaxonomy::classify($sl->narration, $sl->direction)['key'] === 'payment_bounce') {
+                // Settlement lines can contradict a rejected response too; indexing
+                // only return narrations misses that negative proof.
+                if ($sl->references) {
                     foreach ($sl->references ?? [] as $ref) {
+                        $type = strtoupper(trim((string) ($ref['type'] ?? '')));
                         $val = trim((string) ($ref['value'] ?? ''));
-                        if ($val !== '') {
-                            $wanted[$val] = true;
-                            $bounceRefs[] = $val;
+                        if ($val !== '' && in_array($type, ['UTR', 'CMS', 'INFT', 'GIB', 'BIL', 'INB', 'CHECK'], true)) {
+                            $settlementRefs[$type.':'.$val] = true;
                         }
                     }
                 }
@@ -64,16 +66,14 @@ class DirectBrsPaymentBridge
                     });
             }
         }
-        if ($bounceRefs) {
-            foreach (array_chunk(array_unique($bounceRefs), 50) as $bKeys) {
+        if ($settlementRefs) {
+            foreach (array_chunk(array_keys($settlementRefs), 200) as $bKeys) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
                     ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->whereIn('id', \Illuminate\Support\Facades\DB::table('bank_transaction_references')
                         ->select('bank_transaction_id')->whereIn('account_number', $accountNumbers)
-                        ->whereIn('reference_key', array_merge(
-                            array_map(fn ($v) => 'UTR:'.$v, $bKeys),
-                            array_map(fn ($v) => 'CMS:'.$v, $bKeys))))
+                        ->whereIn('reference_key', $bKeys))
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                     ->chunkById(200, function ($rows) use (&$history, $statement) {
                         foreach ($rows as $payment) {
@@ -152,7 +152,8 @@ class DirectBrsPaymentBridge
 
             foreach ($candidates as $payment) {
                 $date = $payment->liquidation_date ?? $payment->transaction_date;
-                if ($payment->amount !== $entry->amount || ! $date || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > $tolerance) {
+                $amountDifference = abs(BankStatementParser::paise($payment->amount) - BankStatementParser::paise($entry->amount));
+                if ($amountDifference > BrsAmountTolerance::limit() || ! $date || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > max($tolerance, 15)) {
                     continue;
                 }
                 $invMatches = $invoiceKey !== '' && $payment->invoice_id && $this->key($payment->invoice_id) === $invoiceKey;
@@ -167,6 +168,8 @@ class DirectBrsPaymentBridge
                     }
                     continue;
                 }
+                // Rounding can broaden the rejection guard, never invent paid settlement proof.
+                if ($amountDifference !== 0 || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > $tolerance) continue;
 
                 $typed = [];
                 foreach (StatementReferences::paymentLookups($payment) as $key => $metadata) {
@@ -226,11 +229,17 @@ class DirectBrsPaymentBridge
         $unlinkedDr = $entries->filter(fn ($e) => $e->bank_direction === 'DR' && ! isset($result[$e->id]));
         $neededAmounts = $unlinkedDr->pluck('amount')->unique()->values()->all();
         if ($neededAmounts) {
-            $corrWindow = max($tolerance, 7);
+            $corrWindow = max($tolerance, 15);
             $byAmt = [];
-            foreach (array_chunk($neededAmounts, 250) as $amtChunk) {
+            $limit = BrsAmountTolerance::limit();
+            foreach (array_chunk($neededAmounts, 50) as $amtChunk) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
-                    ->whereIn('amount', $amtChunk)
+                    ->where(function ($q) use ($amtChunk, $limit) {
+                        foreach ($amtChunk as $amount) {
+                            $p = BankStatementParser::paise($amount);
+                            $q->orWhereBetween('amount', [BankStatementParser::decimal(max(0, $p - $limit)), BankStatementParser::decimal($p + $limit)]);
+                        }
+                    })
                     ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
@@ -266,8 +275,15 @@ class DirectBrsPaymentBridge
                         }
                     });
             }
+            $amountBuckets = [];
+            foreach ($byAmt as $amount => $rows) foreach ($rows as $payment) {
+                $amountBuckets[intdiv(BankStatementParser::paise((string) $amount), 100)][$payment->id] = $payment;
+            }
             foreach ($unlinkedDr as $entry) {
-                $pool = array_values($byAmt[$entry->amount] ?? []);
+                $paise = BankStatementParser::paise($entry->amount);
+                $bucket = intdiv($paise, 100);
+                $pool = ($amountBuckets[$bucket - 1] ?? []) + ($amountBuckets[$bucket] ?? []) + ($amountBuckets[$bucket + 1] ?? []);
+                $pool = array_values(array_filter($pool, fn ($p) => abs(BankStatementParser::paise($p->amount) - $paise) <= $limit));
                 if (! $pool || count($pool) > 500) {
                     continue;
                 }
@@ -286,6 +302,10 @@ class DirectBrsPaymentBridge
                                     'outcome' => $payment->outcome, 'amount' => $payment->amount, 'date' => $date->toDateString(),
                                     'link' => 'amount_date_exact_beneficiary'];
                             }
+                            continue;
+                        }
+                        if (BankStatementParser::paise((string) $payment->amount) !== BankStatementParser::paise((string) $entry->amount)
+                            || abs($date->copy()->startOfDay()->diffInDays($entry->entry_date)) > max(7, $tolerance)) {
                             continue;
                         }
                         $matches[$payment->id] = [
@@ -410,10 +430,10 @@ class DirectBrsPaymentBridge
         $candidates = [$acct];
         if (strtoupper(trim($bankType)) === 'SBI') {
             $unpadded = ltrim($acct, '0');
-            if ($unpadded !== '' && strlen($unpadded) >= 10 && strlen($unpadded) <= 17) {
+            if ($unpadded !== '' && strlen($unpadded) >= 10 && strlen($unpadded) <= 11) {
                 $padded17 = str_pad($unpadded, 17, '0', STR_PAD_LEFT);
-                if ($acct === $unpadded || $acct === $padded17) {
-                    $candidates[] = $unpadded;
+                if (in_array(strlen($acct), [11, 17], true) && ($acct === str_pad($unpadded, 11, '0', STR_PAD_LEFT) || $acct === $padded17)) {
+                    $candidates[] = str_pad($unpadded, 11, '0', STR_PAD_LEFT);
                     $candidates[] = $padded17;
                 }
             }

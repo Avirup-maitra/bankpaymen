@@ -62,7 +62,7 @@ class UserAccessRightsTest extends TestCase
     {
         $admin = $this->user('ADMIN');
         $target = $this->user();
-        $this->actingAs($admin)->put('/admin/users/'.$target->id.'/permissions', ['rights' => ['transactions.export' => 'deny'], 'reason' => 'Read-only reporting'])->assertRedirect();
+        $this->actingAs($admin)->withSession(['auth.password_confirmed_at' => time()])->put('/admin/users/'.$target->id.'/permissions', ['rights' => ['transactions.export' => 'deny'], 'reason' => 'Read-only reporting'])->assertRedirect();
         $this->assertFalse($target->fresh()->hasAccess('transactions.export'));
         $this->assertTrue(AuditLog::where('action', 'user_rights_updated')->where('entity_id', $target->id)->exists());
         $this->put('/admin/users/'.$admin->id.'/permissions', ['rights' => ['users.permissions' => 'deny'], 'reason' => 'self'])->assertStatus(422);
@@ -76,7 +76,7 @@ class UserAccessRightsTest extends TestCase
         $admin = $this->user('ADMIN');
         $this->assertFalse($u->hasAccess('users.permissions'));
         $this->actingAs($u)->put('/admin/users/'.$admin->id, ['role' => 'VIEWER', 'is_active' => 1])->assertForbidden();
-        $this->post('/admin/users', ['name' => 'Escalated', 'email' => 'new@example.test', 'password' => 'password123', 'role' => 'ADMIN'])->assertForbidden();
+        $this->post('/admin/users', ['name' => 'Escalated', 'email' => 'new@example.test', 'password' => 'Strong#Test8593', 'role' => 'ADMIN'])->assertForbidden();
         $this->put('/admin/users/'.$admin->id.'/permissions', ['rights' => ['data.all' => 'allow'], 'reason' => 'escalate'])->assertForbidden();
     }
 
@@ -101,7 +101,7 @@ class UserAccessRightsTest extends TestCase
 
     public function test_all_business_routes_have_an_explicit_policy(): void
     {
-        $allowed = ['reconciliation.import', 'admin.config.update', 'profile.edit', 'profile.update', 'profile.destroy'];
+        $allowed = ['profile.sessions.revoke', 'captcha.image', 'reconciliation.import', 'admin.config.update', 'profile.edit', 'profile.update', 'profile.destroy'];
         foreach (app('router')->getRoutes() as $route) {
             if (str_contains($route->getActionName(), 'Controllers\\Auth\\')) {
                 continue;

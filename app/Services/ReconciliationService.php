@@ -59,17 +59,29 @@ class ReconciliationService
                 }
             }
 
+            // Name-only suggestions are not valid allocation proposals. A unique
+            // exact reference always reserves its evidence ahead of a suggestion.
+            foreach ($claimOwners as $key => $ids) {
+                $exact = array_filter($ids, fn ($id) => $proposals[$id]['rule'] !== 'amount_date_beneficiary_review');
+                if ($exact) $claimOwners[$key] = array_values($exact);
+            }
+
             // Phase 2: Verify global uniqueness across the entire run (and any untouched rows) before persisting.
             $runIds = $payments->pluck('id')->all();
             foreach ($payments as $payment) {
                 $proposal = $proposals[$payment->id];
                 $claimKey = $proposal['claim_key'] ?? null;
 
-                if ($claimKey !== null && count($claimOwners[$claimKey] ?? []) > 1) {
+                if ($claimKey !== null && (count($claimOwners[$claimKey] ?? []) > 1 || ! in_array($payment->id, $claimOwners[$claimKey] ?? [], true))) {
+                    $displacedByExact = ($proposal['rule'] ?? null) === 'amount_date_beneficiary_review'
+                        && count($claimOwners[$claimKey] ?? []) === 1
+                        && ! in_array($payment->id, $claimOwners[$claimKey] ?? [], true);
                     $this->result(
                         $payment,
                         'ambiguous',
-                        'Multiple ERP instructions compete for the same bank response identity; no automatic allocation.'
+                        $displacedByExact
+                            ? 'Another ERP instruction matched this bank response by exact reference; suggestion withheld.'
+                            : 'Multiple ERP instructions compete for the same bank response identity; no automatic allocation.'
                     );
                     continue;
                 }
@@ -198,6 +210,12 @@ class ReconciliationService
         $rule = 'exact_reference_amount_date';
 
         if ($candidates->isEmpty()) {
+            $raw = trim((string) $p->reference);
+            if ($raw !== '' && (clone $dated)->whereNotIn('debit_account_no', $accountNumbers)
+                ->where(fn ($q) => $q->where('payment_ref_no', $raw)->orWhere('transaction_id', $raw)
+                    ->orWhere('customer_ref_no', $raw)->orWhere('instrument_no', $raw))->exists()) {
+                return $this->proposal('account_mismatch', 'Reference belongs to a different debit account.');
+            }
             // Check cross-account conflict via indexed reference table before falling back to amount+party review.
             if ($refKeys) {
                 $otherAcctIds = DB::table('bank_transaction_references')

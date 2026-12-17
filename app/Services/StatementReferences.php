@@ -107,6 +107,14 @@ class StatementReferences
         $refs = [];
         foreach (['payment_ref_no', 'customer_ref_no', 'instrument_no', 'utr_bank_remarks', 'transaction_id'] as $field) {
             $value = strtoupper(trim((string) $payment->$field));
+            if ($field === 'utr_bank_remarks' && preg_match('/^(UTR[0-9]{6,30})\s*-\s*CREDITED\b/', $value, $m)) {
+                $refs['UTR:'.$m[1]] = ['field' => $field, 'value' => $m[1], 'type' => 'UTR'];
+                // Also index the stripped digits when >= 10 chars so bank lines parsed by extractLegacy() ("UTR 1234567890") match without colliding on short check numbers.
+                $stripped = substr($m[1], 3);
+                if (strlen($stripped) >= 10) {
+                    $refs['UTR:'.$stripped] = ['field' => $field, 'value' => $stripped, 'type' => 'UTR'];
+                }
+            }
             foreach (self::extract($value) as $ref) {
                 if ($ref['type'] === 'BANK_SERVICE') {
                     continue;

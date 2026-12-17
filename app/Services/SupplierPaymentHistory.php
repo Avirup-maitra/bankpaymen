@@ -107,12 +107,16 @@ class SupplierPaymentHistory
 
     public function summarize($query): array
     {
-        $total = $count = $unindexed = $fallback = 0;
+        $total = $count = $unindexed = $fallback = $damaged = $held = 0;
         $years = $financialYears = $suppliers = $excluded = [];
         (clone $query)->select(['bank_transactions.id','amount','beneficiary_name','beneficiary_account_no','payment_identity','liquidation_date','transaction_date'])
-            ->selectRaw(PaymentReport::outcomeSql().' as payment_outcome')->toBase()->chunkById(1000,
-            function($rows) use(&$total,&$count,&$unindexed,&$fallback,&$years,&$financialYears,&$suppliers,&$excluded) {
+            ->selectRaw(PaymentReport::invalidAccountSql().' as damaged_account, '.PaymentReport::outcomeSql().' as payment_outcome')->toBase()->chunkById(1000,
+            function($rows) use(&$damaged,&$held,&$total,&$count,&$unindexed,&$fallback,&$years,&$financialYears,&$suppliers,&$excluded) {
                 foreach ($rows as $r) {
+                    if ($r->damaged_account && $r->payment_outcome === 'invalid') {
+                        $damaged++;
+                        $held += BankStatementParser::paise((string) $r->amount);
+                    }
                     if ($r->payment_outcome !== 'paid') { $excluded[$r->payment_outcome]=($excluded[$r->payment_outcome]??0)+1; continue; }
                     $p = BankStatementParser::paise((string)$r->amount);
                     $total += $p; $count++; $unindexed += empty($r->payment_identity) ? 1 : 0;
@@ -134,7 +138,7 @@ class SupplierPaymentHistory
         ksort($financialYears);
         uasort($suppliers,fn($a,$b)=>$b['paise']<=>$a['paise']);
         $money = fn($r)=>$r+['amount'=>BankStatementParser::decimal($r['paise'])];
-        return ['total'=>BankStatementParser::decimal($total),'count'=>$count,'years'=>array_map($money,array_values($years)),
+        return ['invalid_accounts'=>$damaged,'held_value'=>BankStatementParser::decimal($held),'total'=>BankStatementParser::decimal($total),'count'=>$count,'years'=>array_map($money,array_values($years)),
             'financial_years'=>array_map($money,array_values($financialYears)),
             'suppliers'=>array_map($money,array_values($suppliers)),'excluded'=>$excluded,'unindexed'=>$unindexed,'fallback_dates'=>$fallback];
     }

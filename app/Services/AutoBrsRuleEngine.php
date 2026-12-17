@@ -19,6 +19,11 @@ use Illuminate\Support\Str;
 abstract class AutoBrsRuleEngine
 {
     protected int $amountTolerance = 0;
+    private array $partyCache = [];
+    private array $legalForms = [];
+    private array $primaryErp = [];
+    private array $primaryBank = [];
+    private array $ambiguousBankOwners = [];
 
     protected string $toleranceText = '0.00';
 
@@ -143,7 +148,7 @@ abstract class AutoBrsRuleEngine
             'bank_service_reclass', 'icici_bank_service_reclass', 'sbi_bank_service_reclass' => 'Bank-service reclassification family (DR/CR net) matched statement line on shared service reference.',
             'sbi_bg_commission_family' => 'SBI BG/TS guarantee charge family (commission, GST, SFMS/postage) matched ERP charge by exact guarantee ID.',
             'sbi_invoice_batch_rtgs_cr' => 'SBI multi-voucher same-invoice inter-office CR batch conserved exact paise against unique ICICI-to-SBI RTGS credit (0-1d).',
-            'sbi_nrl_pool_account' => 'SBI statement NRL reference and pooling account 40660771133 matched Numaligarh Refinery.',
+            'sbi_nrl_pool_account' => 'Numaligarh Refinery identity appears in both the ERP party and bank narration/reference.',
             'sbi_mstc_scrap' => 'SBI MSTC scrap receipt matched ERP scrap disposal voucher.',
             'sbi_bank_service' => 'SBI internal WCDL, liquidity charge, CMP fee, margin or interest matched bank ledger.',
             'cash_deposit', 'icici_cash_deposit', 'sbi_cash_deposit' => 'Same-day cash deposit (CR) matched BY CASH statement credit.',
@@ -169,36 +174,28 @@ abstract class AutoBrsRuleEngine
         // Collect all review hints emitted by legacy Phase-2 suggestions before resetting review-only states cleanly
         $legacyReviews = $this->harvestLegacyReviews($erp, $er);
 
+        // All rules see the same unallocated universe. Intermediate rule families
+        // may propose, but must not consume a row before competing rules run.
+
         // ============================================================
         // TIER 1: Exact Paise (delta === 0) 1:1 & Balanced Groups
         // ============================================================
         $this->runExactOneToOneTier($erp, $bank, $bridge, $tolerance, $er, false);
-        $this->runBalancedComponentDisambiguation($erp, $bank, $bridge, $tolerance, $er);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         $this->runEqualCountPartyAndPurposeGroups($erp, $bank, $bridge, $period, $tolerance, $er, $br);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
         $this->runDailyTransferGroups($erp, $bank, $bridge, $period, $tolerance, $er, $br);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
-
-        // Tier 1C: Delayed clearing (4..15d) only on items with zero Tier 1A/1B candidates
-        $this->runExactOneToOneTier($erp, $bank, $bridge, $tolerance, $er, true);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // ============================================================
         // TIER 2: Facility Families, Service Reclass, Net Batches & Unique 1:N Splits
         // ============================================================
         $this->bankSpecificFamilies($erp, $bank, $bridge, $period, $tolerance, $er, $br);
         $this->runBankServiceNetReclass($erp, $bank, $bridge, $period, $tolerance, $er, $br);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         $this->runOrderedNetVendorBatches($erp, $bank, $bridge, $period, max($tolerance, 15), $er, $br);
 
         $this->promoteVerifiedLegacyReviews($erp, $bank, $bridge, $period, $legacyReviews, $er, $br);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
-        $this->runExactUniqueSplits($erp, $bank, $bridge, $period, max($tolerance, 5), $er, $br);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
+        $this->runExactUniqueSplits($erp, $bank, $bridge, $period, $tolerance, $er, $br);
 
         // ============================================================
         // TIER 3: Authorized Rounding Tolerance Fallback (0 < |delta| <= limit)
@@ -206,6 +203,44 @@ abstract class AutoBrsRuleEngine
         if ($this->amountTolerance > 0) {
             $this->runToleranceFallback($erp, $bank, $bridge, $period, $tolerance, $er, $br);
         }
+
+        // Apply the primary window to every rule, including earlier suggestions,
+        // multi-date vendor groups and splits. A delayed claim can never displace
+        // a primary claim on any of the three ledgers.
+        $primary = $later = $primaryPayments = [];
+        foreach ($this->proposals as $proposal) {
+            $erpDays = array_map(fn ($id) => $this->erpMeta[$id]['day'], $proposal['erp_ids']);
+            $bankDays = array_map(fn ($id) => $this->bankMeta[$id]['day'], $proposal['bank_ids']);
+            if (max($erpDays) - min($bankDays) > $tolerance || max($bankDays) - min($erpDays) > 15) {
+                continue;
+            }
+            if (max($bankDays) - min($erpDays) > $tolerance) {
+                $later[] = $proposal;
+                continue;
+            }
+            $primary[] = $proposal;
+            foreach ($proposal['erp_ids'] as $id) $this->primaryErp[$id] = true;
+            foreach ($proposal['bank_ids'] as $id) $this->primaryBank[$id] = true;
+            foreach ($proposal['payment_ids'] as $id) $primaryPayments[$id] = true;
+        }
+        foreach ($this->ambiguousBankOwners as $id => $owners) {
+            $this->primaryBank[$id] = true;
+            $this->primaryErp += $owners;
+        }
+        $this->proposals = $later;
+        $this->runExactOneToOneTier($erp, $bank, $bridge, $tolerance, $er, true);
+        if ($tolerance < 5) {
+            $this->runExactUniqueSplits($erp, $bank, $bridge, $period, 5, $er, $br, $tolerance);
+        }
+        foreach ($this->proposals as $proposal) {
+            if (!array_intersect_key($this->primaryErp, array_flip($proposal['erp_ids']))
+                && !array_intersect_key($this->primaryBank, array_flip($proposal['bank_ids']))
+                && !array_intersect_key($primaryPayments, array_flip($proposal['payment_ids']))) {
+                $primary[] = $proposal;
+            }
+        }
+        $this->proposals = $primary;
+        $this->commitProposals($erp, $bank, $bridge, $er, $br);
 
         // ============================================================
         // POST-TIER: Fail-closed classification + Actionable Suggestion Linking
@@ -215,6 +250,7 @@ abstract class AutoBrsRuleEngine
 
     private function resetState(Collection $erp, Collection $bank, array $bridge, array $period, array &$er, array &$br): void
     {
+        $this->partyCache = $this->legalForms = [];
         $this->erpMeta = [];
         $this->bankMeta = [];
         $this->blockedBankReasons = [];
@@ -225,31 +261,66 @@ abstract class AutoBrsRuleEngine
         $this->holds = [];
         $this->holdReasons = [];
         $this->ruleCounts = [];
+        $this->primaryErp = $this->primaryBank = [];
+        $this->ambiguousBankOwners = [];
 
+        $seed = [];
         foreach ($erp as $e) {
             $st = $er[$e->id]['brs_status'] ?? null;
-            if (in_array($st, ['matched', 'batch_matched', 'out_of_period', 'duplicate'], true)) {
+            if (in_array($st, ['out_of_period', 'duplicate'], true)) {
                 $this->claimedErp[$e->id] = true;
             }
             if ($st === 'matched' || $st === 'batch_matched') {
-                $pid = $bridge['entries'][$e->id]['payment_id'] ?? null;
-                if ($pid) {
-                    $this->claimedPay[(int) $pid] = true;
-                }
+                $key = $er[$e->id]['match_group_id'] ?? 'erp:'.$e->id;
+                $seed[$key]['erp'][] = $e->id;
+                $seed[$key]['bank'][] = $er[$e->id]['matched_statement_line_id'];
+                $seed[$key]['rule'] = $er[$e->id]['match_rule'];
+                $er[$e->id]['brs_status'] = 'unpresented';
+                $er[$e->id]['matched_statement_line_id'] = null;
+                $er[$e->id]['match_group_id'] = null;
+                $er[$e->id]['match_rule'] = null;
+                $er[$e->id]['match_evidence'] = [];
+                $er[$e->id]['resolution_status'] = 'open';
+                $er[$e->id]['review_note'] = null;
             }
-            $this->erpMeta[$e->id] = $this->buildErpMeta($e, $bridge);
+            $meta = $this->buildErpMeta($e, $bridge);
+            $meta['purpose'] = $this->purposeKey($meta);
+            $this->erpMeta[$e->id] = $meta;
         }
 
         $reviewRows = $period['review_rows'] ?? [];
         foreach ($bank as $b) {
             $st = $br[$b->id]['brs_status'] ?? null;
-            if (in_array($st, ['matched', 'batch_matched', 'out_of_period', 'duplicate', 'unbooked_sweep', 'unbooked_bounce'], true)) {
+            if (in_array($st, ['out_of_period', 'duplicate', 'unbooked_sweep', 'unbooked_bounce'], true)) {
                 $this->claimedBank[$b->id] = true;
+            }
+            if (in_array($st, ['matched', 'batch_matched'], true)) {
+                $br[$b->id]['brs_status'] = $b->direction === 'DR' ? 'unbooked_debit' : 'unbooked_credit';
+                $br[$b->id]['erp_cash_book_entry_id'] = null;
+                $br[$b->id]['erp_entry_ids'] = null;
+                $br[$b->id]['match_rule'] = null;
+                $br[$b->id]['resolution_status'] = 'open';
+                $br[$b->id]['review_note'] = null;
+                $br[$b->id]['evidence'] = null;
             }
             if (isset($reviewRows[$b->source_row])) {
                 $this->blockedBankReasons[$b->id] = 'source_balance_break';
             }
-            $this->bankMeta[$b->id] = $this->buildBankMeta($b);
+            $meta = $this->buildBankMeta($b);
+            $meta['purpose'] = $this->bankPurposeKey($meta);
+            $this->bankMeta[$b->id] = $meta;
+            foreach ($b->references ?? [] as $ref) {
+                $key = ($ref['type'] ?? '').':'.($ref['value'] ?? '');
+                foreach ($bridge['failed_by_ref'][$key] ?? [] as $failure) {
+                    if ($failure['date'] && abs($this->utcDay(Carbon::parse($failure['date'])) - $this->bankMeta[$b->id]['day']) <= 15
+                        && abs(BankStatementParser::paise($failure['amount']) - $this->bankMeta[$b->id]['paise']) <= $this->amountTolerance) {
+                        $this->blockedBankReasons[$b->id] = 'h2h_rejection_conflict';
+                    }
+                }
+            }
+        }
+        foreach ($seed as $p) {
+            $this->propose($p['erp'], array_values(array_unique($p['bank'])), $p['rule'], $erp, $bank, $bridge, $er);
         }
     }
 
@@ -299,6 +370,11 @@ abstract class AutoBrsRuleEngine
             'desc' => $descUpper,
             'inv' => $invUpper,
             'ref' => $refUpper,
+            'typed_refs' => StatementReferences::extract($refUpper.' '.$invUpper),
+            'utrs' => array_values(array_map(fn ($r) => $r['value'], array_filter(
+                StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper),
+                fn ($r) => ($r['type'] ?? '') === 'UTR'
+            ))),
             'is_emp' => $isEmp,
             'is_payroll' => $isPayroll,
             'emp_variants' => $isEmp ? $this->employeeVariants($vendorRaw) : [],
@@ -345,6 +421,12 @@ abstract class AutoBrsRuleEngine
         }
         $tax = StatementTaxonomy::classify((string) $b->narration, $b->direction);
 
+        $segments = $legalSegments = [];
+        foreach (preg_split('/[\/\*:-]+/', $narUpper.'/'.$txIdUpper) as $segment) {
+            $clean = preg_replace('/^(?:RD\s+[0-9]+\s+|(?:TRANSFER|TRF)\s+TO\s+(?:FD\/RD\s+)?[0-9]+\s+)/i', '', trim($segment));
+            $segments[] = static::alnumUpper($clean);
+            $legalSegments[] = static::alnumUpper(preg_replace('/\bAND\b/', '', $clean));
+        }
         return [
             'row' => $b,
             'id' => $b->id,
@@ -354,6 +436,8 @@ abstract class AutoBrsRuleEngine
             'day' => $this->utcDay($b->value_date),
             'date' => $b->value_date->toDateString(),
             'nar' => $narUpper,
+            'segments' => $segments,
+            'legal_segments' => $legalSegments,
             'tx_id' => $txIdUpper,
             'full' => $fullText,
             'raw_alnum' => static::alnumUpper(preg_replace('/\bAND\b/', ' ', $narUpper).' '.preg_replace('/\bAND\b/', ' ', $txIdUpper)),
@@ -464,9 +548,10 @@ abstract class AutoBrsRuleEngine
                 $inWindow = $delayedPass
                     ? ($signedDays > $tolerance && $signedDays <= 15)
                     : ($absDays <= $tolerance);
-                if (! $delayedPass && $absDays <= $tolerance) {
+                if ($delayedPass && $absDays <= $tolerance && $this->evaluatePairIdentity($em, $bm, $bridge, $absDays, false) !== null) {
                     $primaryExists = true;
                 }
+                if ($delayedPass && (isset($this->primaryErp[$e->id]) || isset($this->primaryBank[$bm['id']]))) continue;
                 if (! $inWindow) {
                     continue;
                 }
@@ -490,148 +575,19 @@ abstract class AutoBrsRuleEngine
                 $verified = $primaryVerified;
             }
 
-            if (count($verified) === 1) {
-                $win = $verified[0];
+            foreach ($verified as $win) {
                 $rule = $win['days'] > $tolerance ? $this->prefixRule('delayed_identity') : $this->prefixRule($win['ev']['rule']);
                 $this->propose([$e->id], [$win['bm']['id']], $rule, $erp, $bank, $bridge, $er, [
                     'candidate_bank_line_id' => $win['bm']['id'],
                     'reason_detail' => $win['ev']['detail'] ?? '',
                 ]);
-            } elseif (! $verified && $blockedHits) {
-                $this->setHold($e->id, 'source_balance_break', 'Candidate bank statement line borders a running-balance break.');
+            }
+            if (! $verified && $blockedHits) {
+                $reason = $this->blockedBankReasons[array_key_first($blockedHits)];
+                $this->setHold($e->id, $reason, static::reasonLabel($reason));
             } elseif (count($verified) > 1 && ! $delayedPass) {
                 // Defer to balanced same-day disambiguation or ambiguous hold
                 $this->holdReasons[$e->id] = $this->holdReasons[$e->id] ?? 'ambiguous_candidates';
-            }
-        }
-    }
-
-    /**
-     * If all ERP and Bank candidates in a connected (dir, paise, verified_party) component within ±tolerance
-     * independently balance per date (`count(erp on day) === count(bank on day)` on every day, and 1:1 on day
-     * or same exact count across every day in component), commit exact same-day pairs deterministically.
-     */
-    protected function runBalancedComponentDisambiguation(Collection $erp, Collection $bank, array $bridge, int $tolerance, array $er): void
-    {
-        if ($tolerance <= 0) {
-            return;
-        }
-        $proposedErp = [];
-        $proposedBank = [];
-        foreach ($this->proposals as $p) {
-            foreach ($p['erp_ids'] as $eid) {
-                $proposedErp[$eid] = true;
-            }
-            foreach ($p['bank_ids'] as $bid) {
-                $proposedBank[$bid] = true;
-            }
-        }
-
-        $erpPools = [];
-        foreach ($erp as $e) {
-            if (isset($this->claimedErp[$e->id]) || isset($proposedErp[$e->id])) {
-                continue;
-            }
-            $em = $this->erpMeta[$e->id];
-            if ($em['failed_h2h'] || $em['unpaid_h2h'] || $em['party'] === '') {
-                continue;
-            }
-            $erpPools[$em['dir'].'|'.$em['paise'].'|'.$em['party']][] = $em;
-        }
-
-        $bankByDirAmt = [];
-        foreach ($bank as $b) {
-            if (isset($this->claimedBank[$b->id]) || isset($proposedBank[$b->id]) || isset($this->blockedBankReasons[$b->id])) {
-                continue;
-            }
-            $bm = $this->bankMeta[$b->id];
-            $bankByDirAmt[$bm['dir'].'|'.$bm['paise']][] = $bm;
-        }
-
-        foreach ($erpPools as $key => $eList) {
-            [$dir, $paise] = explode('|', $key);
-            $candBanks = array_values(array_filter(
-                $bankByDirAmt[$dir.'|'.$paise] ?? [],
-                fn ($bm) => $this->evaluatePairIdentity($eList[0], $bm, $bridge, 0, false) !== null
-            ));
-            if (count($eList) < 2 || count($eList) !== count($candBanks)) {
-                continue;
-            }
-            // Group into connected date components (gap <= $tolerance)
-            usort($eList, fn ($a, $b) => $a['day'] <=> $b['day'] ?: $a['id'] <=> $b['id']);
-            usort($candBanks, fn ($a, $b) => $a['day'] <=> $b['day'] ?: $a['id'] <=> $b['id']);
-
-            // Partition connected components by date distance
-            $allDates = array_values(array_unique(array_merge(array_column($eList, 'day'), array_column($candBanks, 'day'))));
-            sort($allDates);
-            $compDates = [];
-            $cur = [$allDates[0]];
-            for ($i = 1; $i < count($allDates); $i++) {
-                if ($allDates[$i] - $cur[count($cur) - 1] <= $tolerance) {
-                    $cur[] = $allDates[$i];
-                } else {
-                    $compDates[] = $cur;
-                    $cur = [$allDates[$i]];
-                }
-            }
-            $compDates[] = $cur;
-
-            foreach ($compDates as $daysSet) {
-                $dMap = array_flip($daysSet);
-                $eComp = array_values(array_filter($eList, fn ($em) => isset($dMap[$em['day']])));
-                $bComp = array_values(array_filter($candBanks, fn ($bm) => isset($dMap[$bm['day']])));
-                if (count($eComp) < 2 || count($eComp) !== count($bComp)) {
-                    continue;
-                }
-                // Check every date inside component independently has equal ERP vs Bank count
-                $byDateE = [];
-                $byDateB = [];
-                foreach ($eComp as $em) {
-                    $byDateE[$em['day']][] = $em;
-                }
-                foreach ($bComp as $bm) {
-                    $byDateB[$bm['day']][] = $bm;
-                }
-                $allBalancedPerDay = true;
-                foreach ($daysSet as $d) {
-                    if (count($byDateE[$d] ?? []) !== count($byDateB[$d] ?? [])) {
-                        $allBalancedPerDay = false;
-                        break;
-                    }
-                }
-                if (! $allBalancedPerDay) {
-                    continue;
-                }
-                foreach ($byDateE as $d => $dErps) {
-                    $dBanks = $byDateB[$d];
-                    if (count($dErps) === 1) {
-                        $em = $dErps[0];
-                        $bm = $dBanks[0];
-                        $ev = $this->evaluatePairIdentity($em, $bm, $bridge, 0, false);
-                        if ($ev === null) {
-                            continue;
-                        }
-                        $this->propose([$em['id']], [$bm['id']], $this->prefixRule($ev['rule']), $erp, $bank, $bridge, $er, [
-                            'candidate_bank_line_id' => $bm['id'],
-                            'disambiguated_component_size' => count($eComp),
-                        ]);
-                    } else {
-                        $allVerified = true;
-                        foreach ($dErps as $em) {
-                            foreach ($dBanks as $bm) {
-                                if ($this->evaluatePairIdentity($em, $bm, $bridge, 0, false) === null) {
-                                    $allVerified = false;
-                                    break 2;
-                                }
-                            }
-                        }
-                        if ($allVerified) {
-                            $this->propose(array_column($dErps, 'id'), array_column($dBanks, 'id'), $this->prefixRule('equal_count_group'), $erp, $bank, $bridge, $er, [
-                                'disambiguated_component_size' => count($eComp),
-                            ]);
-                        }
-                    }
-                }
             }
         }
     }
@@ -833,7 +789,6 @@ abstract class AutoBrsRuleEngine
             $p1[$em['date'].'|'.$em['party'].'|'.$em['ref']][] = $em;
         }
         $this->allocateNetGroups($p1, $byBankDirAmt, $erp, $bank, $bridge, $er, $windowDays);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // Priority 2: (date, canonical_party) on remainder -> fixes Envision Exim, single-day net vendor groups, EIL job+GST
         $p2 = [];
@@ -848,7 +803,6 @@ abstract class AutoBrsRuleEngine
             $p2[$em['date'].'|'.$em['party']][] = $em;
         }
         $this->allocateNetGroups($p2, $byBankDirAmt, $erp, $bank, $bridge, $er, $windowDays);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // Priority 3: Cross-date EMP (`^\d{4,8}[-\s]`) clusters up to <= 15 days -> fixes Priyanshu, Biswajit Pal, Binod Roy
         $empBuckets = [];
@@ -884,7 +838,6 @@ abstract class AutoBrsRuleEngine
             }
         }
         $this->allocateNetGroups($p3, $byBankDirAmt, $erp, $bank, $bridge, $er, $windowDays);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
     }
 
     protected function allocateNetGroups(array $groups, array $byBankDirAmt, Collection $erp, Collection $bank, array $bridge, array $er, int $windowDays): void
@@ -966,7 +919,7 @@ abstract class AutoBrsRuleEngine
             }
             $bIds = $ev['split_statement_line_ids'] ?? ($ev['group_statement_line_ids'] ?? ($rev['matched_statement_line_id'] ? [$rev['matched_statement_line_id']] : []));
             $bIds = array_values(array_unique(array_filter(array_map('intval', $bIds))));
-            if (! $eIds || ! $bIds) {
+            if (! $eIds || ! $bIds || count($eIds) !== count(array_unique($eIds))) {
                 continue;
             }
             $allClean = true;
@@ -1029,148 +982,62 @@ abstract class AutoBrsRuleEngine
         return true;
     }
 
-    protected function runExactUniqueSplits(Collection $erp, Collection $bank, array $bridge, array $period, int $splitWindow, array $er, array $br): void
+    protected function runExactUniqueSplits(Collection $erp, Collection $bank, array $bridge, array $period, int $splitWindow, array $er, array $br, ?int $primaryWindow = null): void
     {
         $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
-        $unclaimedBank = $bank->filter(fn ($b) => ! isset($this->claimedBank[$b->id]) && ! isset($this->blockedBankReasons[$b->id]));
-
+        // Bound split searches to the configured direction and calendar window.
+        $byDay = [];
+        foreach ($this->bankMeta as $id => $bm) {
+            if (!isset($this->claimedBank[$id]) && !isset($this->blockedBankReasons[$id]) && !isset($this->primaryBank[$id])) {
+                $byDay[$bm['dir']][$bm['day']][] = $bm;
+            }
+        }
         foreach ($unclaimedErp as $e) {
             $em = $this->erpMeta[$e->id];
-            if ($em['failed_h2h'] || $em['unpaid_h2h'] || $em['paise'] <= 0) {
-                continue;
-            }
+            if (isset($this->primaryErp[$e->id]) || $em['failed_h2h'] || $em['unpaid_h2h'] || $em['paise'] <= 0) continue;
             $pool = [];
-            foreach ($unclaimedBank as $b) {
-                $bm = $this->bankMeta[$b->id];
-                if ($bm['dir'] !== $em['dir'] || abs($bm['day'] - $em['day']) > $splitWindow || $bm['paise'] >= $em['paise']) {
-                    continue;
+            $max = $em['paise'] + $this->amountTolerance;
+            for ($day = $em['day'] - ($primaryWindow ?? $splitWindow); $day <= $em['day'] + $splitWindow; $day++) {
+                foreach ($byDay[$em['dir']][$day] ?? [] as $bm) {
+                    if ($bm['paise'] >= $max || $bm['paise'] <= 0) continue;
+                    if (!$this->referenceConflict($em, $bm) && $this->isPurposeOrPartySplitEligible($em, $bm)) {
+                        $pool[] = $bm;
+                    }
                 }
-                if (! $this->hasErpTypedRefConflict($em, $bm) && $this->isPurposeOrPartySplitEligible($em, $bm)) {
-                    $pool[] = $bm;
-                }
+            }
+            if ($primaryWindow !== null && (!$pool || max(array_column($pool, 'day')) <= $em['day'] + $primaryWindow)) continue;
+            if (array_sum(array_column($pool, 'paise')) < $em['paise'] - $this->amountTolerance) continue;
+            if ($pool) {
+                $min = min(array_column($pool, 'paise'));
+                $pool = array_values(array_filter($pool, fn ($b) => $b['paise'] + $min <= $max));
             }
             if (count($pool) < 2) {
                 continue;
             }
 
-            // When rounding tolerance is active, an exact subset AND another tolerance-band subset compete and must fail closed.
-            $tolAmb = $this->amountTolerance > 0 && count($pool) <= 24
-                && $this->uniqueToleranceSubset($pool, $em['paise'], $this->amountTolerance, 10) === 'AMBIGUOUS';
-            if ($tolAmb) {
-                $this->holdReasons[$e->id] = 'ambiguous_split';
-                continue;
-            }
-
-            // 1. Check O(N) exact complete same-day bucket (if unique ERP in window matches entire day's sum)
-            $dayLines = array_values(array_filter($pool, fn ($bm) => $bm['day'] === $em['day']));
-            if (count($dayLines) >= 2 && array_sum(array_column($dayLines, 'paise')) === $em['paise']) {
-                $sameWindowErp = $unclaimedErp->filter(function ($oe) use ($em, $splitWindow) {
-                    $oem = $this->erpMeta[$oe->id];
-
-                    return $oem['id'] !== $em['id'] && $oem['dir'] === $em['dir']
-                        && abs($oem['day'] - $em['day']) <= $splitWindow
-                        && $oem['party'] === $em['party'];
-                })->count();
-                if ($sameWindowErp === 0) {
-                    $this->propose([$e->id], array_column($dayLines, 'id'), $this->prefixRule('unique_split'), $erp, $bank, $bridge, $er);
-                    continue;
-                }
-            }
-
-            // 2. O(N) fast unique 2-sum check
-            $twoSum = $this->uniqueTwoSum($pool, $em['paise']);
-            if ($twoSum === 'AMBIGUOUS') {
-                $this->holdReasons[$e->id] = 'ambiguous_split';
-                continue;
-            }
-            if (is_array($twoSum)) {
-                $this->propose([$e->id], $twoSum, $this->prefixRule('unique_split'), $erp, $bank, $bridge, $er);
-                continue;
-            }
-
-            // 3. Suffix-pruned bounded subset sum up to 24 items
-            usort($pool, fn ($a, $b) => $b['paise'] <=> $a['paise'] ?: $a['id'] <=> $b['id']);
+            // Search all subset sizes over the entire eligible pool. A unique
+            // two-sum or same-day total does not rule out a three-tranche alternative.
             if (count($pool) > 24) {
-                // Keep largest candidates first if pool exceeds 24, or check if whole pool sums to target
-                if (array_sum(array_column($pool, 'paise')) === $em['paise']) {
-                    $this->propose([$e->id], array_column($pool, 'id'), $this->prefixRule('unique_split'), $erp, $bank, $bridge, $er);
-                } else {
-                    $this->holdReasons[$e->id] = 'ambiguous_split';
-                }
+                $this->holdReasons[$e->id] = 'candidate_limit';
+                foreach ($pool as $candidate) $this->ambiguousBankOwners[$candidate['id']][$e->id] = true;
                 continue;
             }
-            $subset = $this->uniqueSubsetSearch($pool, $em['paise'], 10);
-            if ($subset === 'AMBIGUOUS') {
-                $this->holdReasons[$e->id] = 'ambiguous_split';
+            $participants = [];
+            $subset = $this->uniqueToleranceSubset($pool, $em['paise'], $this->amountTolerance, count($pool), $participants);
+            if ($subset === 'AMBIGUOUS' || $subset === 'LIMIT') {
+                $this->holdReasons[$e->id] = $subset === 'LIMIT' ? 'candidate_limit' : 'ambiguous_split';
+                foreach ($participants as $id) {
+                    $this->ambiguousBankOwners[$id][$e->id] = true;
+                }
             } elseif (is_array($subset) && count($subset) >= 2) {
                 $this->propose([$e->id], $subset, $this->prefixRule('unique_split'), $erp, $bank, $bridge, $er);
             }
         }
     }
 
-    /** @return array<int>|string|null */
-    protected function uniqueTwoSum(array $pool, int $target): array|string|null
-    {
-        $seen = [];
-        $hits = [];
-        foreach ($pool as $bm) {
-            $need = $target - $bm['paise'];
-            if (isset($seen[$need])) {
-                foreach ($seen[$need] as $prevId) {
-                    $pair = [$prevId, $bm['id']];
-                    sort($pair);
-                    $hits[implode(',', $pair)] = $pair;
-                    if (count($hits) > 1) {
-                        return 'AMBIGUOUS';
-                    }
-                }
-            }
-            $seen[$bm['paise']][] = $bm['id'];
-        }
-
-        return count($hits) === 1 ? reset($hits) : null;
-    }
-
-    /** @return array<int>|string|null */
     protected function uniqueSubsetSearch(array $items, int $target, int $maxSize): array|string|null
     {
-        $n = count($items);
-        $suffix = array_fill(0, $n + 1, 0);
-        for ($i = $n - 1; $i >= 0; $i--) {
-            $suffix[$i] = $suffix[$i + 1] + $items[$i]['paise'];
-        }
-        $solutions = [];
-        $steps = 0;
-        $dfs = function (int $idx, int $rem, array $picked) use (&$dfs, $items, $n, $suffix, $maxSize, &$solutions, &$steps): void {
-            if (count($solutions) >= 2 || $steps++ > 8000) {
-                return;
-            }
-            if ($rem === 0) {
-                if (count($picked) >= 2) {
-                    $solutions[] = $picked;
-                }
-
-                return;
-            }
-            if ($idx >= $n || $rem < 0 || $rem > $suffix[$idx] || count($picked) >= $maxSize) {
-                return;
-            }
-            $item = $items[$idx];
-            if ($item['paise'] <= $rem) {
-                $picked[] = $item['id'];
-                $dfs($idx + 1, $rem - $item['paise'], $picked);
-                array_pop($picked);
-            }
-            if (count($solutions) < 2) {
-                $dfs($idx + 1, $rem, $picked);
-            }
-        };
-        $dfs(0, $target, []);
-        if ($steps > 8000 || count($solutions) >= 2) {
-            return 'AMBIGUOUS';
-        }
-
-        return count($solutions) === 1 ? $solutions[0] : null;
+        return $this->uniqueToleranceSubset($items, $target, 0, $maxSize);
     }
 
     protected function runToleranceFallback(Collection $erp, Collection $bank, array $bridge, array $period, int $tolerance, array &$er, array &$br): void
@@ -1217,13 +1084,13 @@ abstract class AutoBrsRuleEngine
                     }
                 }
             }
-            if (count($cands) === 1) {
-                $this->propose([$e->id], [$cands[0]['id']], $this->prefixRule('reference_amount_tolerance'), $erp, $bank, $bridge, $er);
-            } elseif (count($cands) > 1) {
+            foreach ($cands as $candidate) {
+                $this->propose([$e->id], [$candidate['id']], $this->prefixRule('reference_amount_tolerance'), $erp, $bank, $bridge, $er);
+            }
+            if (count($cands) > 1) {
                 $this->holdReasons[$e->id] = 'ambiguous_candidates';
             }
         }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // Step B: Unique N:1 net vendor batches within authorized rounding tolerance
         $groups = [];
@@ -1276,44 +1143,10 @@ abstract class AutoBrsRuleEngine
                 $this->propose(array_column($list, 'id'), [$cands[0]['id']], $this->prefixRule('reference_amount_tolerance'), $erp, $bank, $bridge, $er);
             }
         }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
-        // Step C: Unique 1:N split subsets within authorized rounding tolerance
-        foreach ($erp as $e) {
-            if (isset($this->claimedErp[$e->id]) || ($this->holdReasons[$e->id] ?? null) === 'ambiguous_split') {
-                continue;
-            }
-            $em = $this->erpMeta[$e->id];
-            if ($em['failed_h2h'] || $em['unpaid_h2h']) {
-                continue;
-            }
-            $splitPool = [];
-            foreach ($bank as $b) {
-                if (isset($this->claimedBank[$b->id]) || isset($this->blockedBankReasons[$b->id])) {
-                    continue;
-                }
-                $bm = $this->bankMeta[$b->id];
-                if ($bm['dir'] !== $em['dir'] || abs($bm['day'] - $em['day']) > max($tolerance, 5) || $bm['paise'] >= $em['paise'] + $this->amountTolerance) {
-                    continue;
-                }
-                if (! $this->hasErpTypedRefConflict($em, $bm) && $this->isPurposeOrPartySplitEligible($em, $bm)) {
-                    $splitPool[] = $bm;
-                }
-            }
-            if (count($splitPool) >= 2 && count($splitPool) <= 16) {
-                $tolSubset = $this->uniqueToleranceSubset($splitPool, $em['paise'], $this->amountTolerance, 6);
-                if ($tolSubset === 'AMBIGUOUS') {
-                    $this->holdReasons[$e->id] = 'ambiguous_split';
-                } elseif (is_array($tolSubset) && count($tolSubset) >= 2) {
-                    $this->propose([$e->id], $tolSubset, $this->prefixRule('reference_amount_tolerance'), $erp, $bank, $bridge, $er);
-                }
-            }
-        }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
     }
 
-    /** @return array<int>|string|null */
-    protected function uniqueToleranceSubset(array $items, int $target, int $limit, int $maxSize): array|string|null
+    protected function uniqueToleranceSubset(array $items, int $target, int $limit, int $maxSize, array &$participants = []): array|string|null
     {
         usort($items, fn ($a, $b) => $b['paise'] <=> $a['paise'] ?: $a['id'] <=> $b['id']);
         $n = count($items);
@@ -1321,31 +1154,39 @@ abstract class AutoBrsRuleEngine
         for ($i = $n - 1; $i >= 0; $i--) {
             $suffix[$i] = $suffix[$i + 1] + $items[$i]['paise'];
         }
-        $solutions = [];
+        $solution = null;
+        $used = [];
+        $multiple = false;
         $steps = 0;
-        $dfs = function (int $idx, int $sum, array $picked) use (&$dfs, $items, $n, $suffix, $target, $limit, $maxSize, &$solutions, &$steps): void {
-            if (count($solutions) >= 2 || $steps++ > 6000) {
+        // Record a subset only on adding its last element. Skipping later items
+        // must not count the same solution again. Only actual competitors are held.
+        $dfs = function (int $idx, int $sum, array $picked) use (&$dfs, $items, $n, $suffix, $target, $limit, $maxSize, &$solution, &$steps, &$used, &$multiple): void {
+            if (++$steps > 8000 || $idx >= $n || $sum + $suffix[$idx] < $target - $limit
+                || count($picked) >= $maxSize || ($multiple && count($used) === $n)) {
                 return;
             }
-            if (count($picked) >= 2 && abs($sum - $target) <= $limit) {
-                $solutions[] = $picked;
+            $next = $sum + $items[$idx]['paise'];
+            if ($next <= $target + $limit) {
+                $picked[] = $items[$idx]['id'];
+                if (count($picked) >= 2 && $next >= $target - $limit) {
+                    $multiple = $solution !== null;
+                    $solution ??= $picked;
+                    $used += array_fill_keys($picked, true);
+                }
+                $dfs($idx + 1, $next, $picked);
+                array_pop($picked);
             }
-            if ($idx >= $n || $sum > $target + $limit || $sum + $suffix[$idx] < $target - $limit || count($picked) >= $maxSize) {
-                return;
-            }
-            $picked[] = $items[$idx]['id'];
-            $dfs($idx + 1, $sum + $items[$idx]['paise'], $picked);
-            array_pop($picked);
-            if (count($solutions) < 2) {
-                $dfs($idx + 1, $sum, $picked);
-            }
+            $dfs($idx + 1, $sum, $picked);
         };
         $dfs(0, 0, []);
-        if ($steps > 6000 || count($solutions) >= 2) {
-            return 'AMBIGUOUS';
+        unset($dfs);
+        if ($steps > 8000) {
+            $participants = array_column($items, 'id');
+            return 'LIMIT';
         }
+        $participants = array_keys($used);
 
-        return count($solutions) === 1 ? $solutions[0] : null;
+        return $multiple ? 'AMBIGUOUS' : $solution;
     }
 
     protected function sharesBankServiceRef(array $em, array $bm): bool
@@ -1355,7 +1196,7 @@ abstract class AutoBrsRuleEngine
 
     protected function propose(array $eIds, array $bIds, string $rule, Collection $erp, Collection $bank, array $bridge, array $er, array $extra = []): void
     {
-        if (! $eIds || ! $bIds) {
+        if (! $eIds || ! $bIds || count($eIds) !== count(array_unique($eIds)) || count($bIds) !== count(array_unique($bIds))) {
             return;
         }
         $eSum = 0;
@@ -1374,12 +1215,22 @@ abstract class AutoBrsRuleEngine
             $bm = $this->bankMeta[$id];
             $bSum += ($bm['dir'] === 'DR' ? 1 : -1) * $bm['paise'];
         }
-        if ($eSum === 0 || $bSum === 0) {
+        if (! BrsAmountTolerance::accepts($eSum, $bSum, $this->amountTolerance)) {
             return;
         }
         $delta = $bSum - $eSum;
-        if (abs($delta) > $this->amountTolerance) {
-            return;
+
+        foreach ($eIds as $id) {
+            $em = $this->erpMeta[$id];
+            if ($em['failed_h2h'] || $em['unpaid_h2h']) {
+                $this->setHold($id, 'h2h_rejection_conflict', 'Latest H2H response is rejected or unpaid.');
+                return;
+            }
+            // Each typed identity must have a compatible counterpart in the group.
+            if (! array_filter($bIds, fn ($bid) => ! $this->referenceConflict($em, $this->bankMeta[$bid]))) return;
+        }
+        foreach ($bIds as $bid) {
+            if (! array_filter($eIds, fn ($eid) => ! $this->referenceConflict($this->erpMeta[$eid], $this->bankMeta[$bid]))) return;
         }
 
         $pIds = [];
@@ -1388,6 +1239,10 @@ abstract class AutoBrsRuleEngine
             if ($pid) {
                 $pIds[] = (int) $pid;
             }
+        }
+        if (count($pIds) !== count(array_unique($pIds))) {
+            foreach ($eIds as $eid) $this->holdReasons[$eid] = 'ambiguous_candidates';
+            return;
         }
         $this->proposals[] = [
             'erp_ids' => array_values(array_unique(array_map('intval', $eIds))),
@@ -1399,11 +1254,37 @@ abstract class AutoBrsRuleEngine
         ];
     }
 
-    /** Enforce strict global reciprocal uniqueness inside the current tier before claiming IDs. */
-    protected function commitTier(Collection $erp, Collection $bank, array $bridge, array &$er, array &$br): void
+    /** Verify reciprocal uniqueness across all eligible proposals before allocating any row. */
+    private function commitProposals(Collection $erp, Collection $bank, array $bridge, array &$er, array &$br): void
     {
         if (! $this->proposals) {
             return;
+        }
+        // Identical allocations discovered by two rules are one proposal, not a collision.
+        $unique = [];
+        foreach ($this->proposals as $p) {
+            sort($p['erp_ids']); sort($p['bank_ids']);
+            $key = implode(',', $p['erp_ids']).'|'.implode(',', $p['bank_ids']);
+            $unique[$key] ??= $p;
+        }
+        $this->proposals = array_values($unique);
+        // Only a complete, exact many-to-many group may absorb interchangeable
+        // individual pairings. Never discard a competing split or net allocation.
+        $singles = [];
+        foreach ($this->proposals as $i => $p) {
+            if (count($p['erp_ids']) === 1 && count($p['bank_ids']) === 1 && $p['delta'] === 0) {
+                $singles[$p['erp_ids'][0]][$p['bank_ids'][0]] = $i;
+            }
+        }
+        foreach ($this->proposals as $group) {
+            if ($group['delta'] !== 0 || count($group['erp_ids']) < 2) continue;
+            if (count($group['bank_ids']) < 2 && !$this->isReversalReissue($group['erp_ids'])) continue;
+            $members = array_fill_keys($group['bank_ids'], true);
+            foreach ($group['erp_ids'] as $eid) {
+                foreach (array_intersect_key($singles[$eid] ?? [], $members) as $idx) {
+                    unset($this->proposals[$idx]);
+                }
+            }
         }
         $eu = [];
         $bu = [];
@@ -1425,14 +1306,16 @@ abstract class AutoBrsRuleEngine
         $roundingAbs = 0;
         foreach ($this->proposals as $idx => $p) {
             $ok = true;
+            $closedGroup = $this->resolvesSplitAmbiguity($p);
             foreach ($p['erp_ids'] as $id) {
-                if (isset($this->claimedErp[$id]) || count($eu[$id] ?? []) !== 1) {
+                if (isset($this->holds[$id]) || isset($this->claimedErp[$id]) || count($eu[$id] ?? []) !== 1
+                    || (! $closedGroup && in_array($this->holdReasons[$id] ?? '', ['ambiguous_split', 'candidate_limit'], true))) {
                     $ok = false;
-                    $this->holdReasons[$id] = 'ambiguous_candidates';
+                    $this->holdReasons[$id] ??= 'ambiguous_candidates';
                 }
             }
             foreach ($p['bank_ids'] as $id) {
-                if (isset($this->claimedBank[$id]) || count($bu[$id] ?? []) !== 1) {
+                if (isset($this->claimedBank[$id]) || count($bu[$id] ?? []) !== 1 || (! $closedGroup && isset($this->ambiguousBankOwners[$id]))) {
                     $ok = false;
                 }
             }
@@ -1442,6 +1325,7 @@ abstract class AutoBrsRuleEngine
                 }
             }
             if (! $ok) {
+                foreach ($p['erp_ids'] as $id) $this->holdReasons[$id] ??= 'ambiguous_candidates';
                 continue;
             }
 
@@ -1450,7 +1334,7 @@ abstract class AutoBrsRuleEngine
             $groupId = $isBatch ? (string) Str::uuid() : null;
             $rule = $p['rule'];
             $delta = $p['delta'];
-            $note = 'Auto-reconciled: '.$rule.'. Exact account, paise, date window and reciprocal allocation verified.';
+            $note = 'Auto-reconciled: '.$rule.'. Account, date window and signed allocation verified.';
             if ($delta !== 0) {
                 $note .= ' Authorized rounding adjustment '.BankStatementParser::decimal($delta).'.';
             }
@@ -1484,7 +1368,7 @@ abstract class AutoBrsRuleEngine
                     'brs_status' => $status,
                     'erp_cash_book_entry_id' => $p['erp_ids'][0],
                     'erp_entry_ids' => $p['erp_ids'],
-                    'variance_amount' => $pos === 0 ? BankStatementParser::decimal($delta) : '0.00',
+                    'variance_amount' => $pos === 0 ? BankStatementParser::decimal(abs($delta)) : '0.00',
                     'match_rule' => $rule,
                     'discrepancy_note' => $note,
                     'resolution_status' => 'approved',
@@ -1507,6 +1391,30 @@ abstract class AutoBrsRuleEngine
         $this->ruleCounts['_rnd_cnt'] = ($this->ruleCounts['_rnd_cnt'] ?? 0) + $roundingApplied;
         $this->ruleCounts['_rnd_net'] = ($this->ruleCounts['_rnd_net'] ?? 0) + $roundingNet;
         $this->ruleCounts['_rnd_abs'] = ($this->ruleCounts['_rnd_abs'] ?? 0) + $roundingAbs;
+    }
+
+    private function isReversalReissue(array $ids): bool
+    {
+        if (count($ids) !== 3) return false;
+        $net = [];
+        foreach ($ids as $id) {
+            $row = $this->erpMeta[$id];
+            if (!$row['is_emp'] || $row['inv'] === '') return false;
+            $key = $row['party'].'|'.$row['inv'].'|'.$row['day'].'|'.$row['paise'];
+            $net[$key] = ($net[$key] ?? 0) + ($row['dir'] === 'DR' ? 1 : -1);
+        }
+        return count($net) === 2 && in_array(0, $net, true);
+    }
+
+    private function resolvesSplitAmbiguity(array $proposal): bool
+    {
+        // A closed N:M pool proves only the whole group, never individual pairings.
+        if ($proposal['delta'] !== 0 || count($proposal['erp_ids']) < 2) return false;
+        foreach ($this->ambiguousBankOwners as $bid => $owners) {
+            if (array_intersect(array_keys($owners), $proposal['erp_ids']) && ! in_array($bid, $proposal['bank_ids'], true)) return false;
+            if (in_array($bid, $proposal['bank_ids'], true) && array_diff(array_keys($owners), $proposal['erp_ids'])) return false;
+        }
+        return true;
     }
 
     protected function finalizeUnresolvedStates(Collection $erp, Collection $bank, array $bridge, array $period, int $tolerance, array &$er, array &$br): array
@@ -1548,7 +1456,7 @@ abstract class AutoBrsRuleEngine
                     $opp = array_filter($byAmt[$em['dir'] === 'DR' ? 'CR' : 'DR'][$em['paise']] ?? [], fn ($bm) => abs($bm['day'] - $em['day']) <= $tolerance);
                     $reason = $opp ? 'direction_mismatch' : 'no_bank_counterpart';
                 } elseif (count($sameAmtCands) === 1 && isset($this->blockedBankReasons[$sameAmtCands[0]['id']])) {
-                    $reason = 'source_balance_break';
+                    $reason = $this->blockedBankReasons[$sameAmtCands[0]['id']];
                 } elseif (count($sameAmtCands) > 1) {
                     $primarySameAmt = array_values(array_filter($sameAmtCands, fn ($bm) => abs($bm['day'] - $em['day']) <= $tolerance));
                     $reason = count($primarySameAmt) > 1 ? 'ambiguous_candidates' : 'insufficient_identity';
@@ -1607,6 +1515,15 @@ abstract class AutoBrsRuleEngine
 
         // Convert any remaining non-finalized bank 'review' lines cleanly into 'manual_action'
         foreach ($unclaimedBank as $b) {
+            if (isset($this->blockedBankReasons[$b->id])) {
+                $reason = $this->blockedBankReasons[$b->id];
+                $br[$b->id]['brs_status'] = 'manual_action';
+                $br[$b->id]['erp_entry_ids'] = null;
+                $br[$b->id]['erp_cash_book_entry_id'] = null;
+                $br[$b->id]['match_rule'] = $reason;
+                $br[$b->id]['discrepancy_note'] = static::reasonLabel($reason);
+                $br[$b->id]['resolution_status'] = 'open';
+            }
             if (($br[$b->id]['brs_status'] ?? '') === 'review') {
                 $br[$b->id]['brs_status'] = 'manual_action';
             }
@@ -1618,7 +1535,7 @@ abstract class AutoBrsRuleEngine
         unset($this->ruleCounts['_rnd_cnt'], $this->ruleCounts['_rnd_net'], $this->ruleCounts['_rnd_abs']);
 
         return [
-            'version' => 2,
+            'version' => 3,
             'mode' => $this->modeName(),
             'rules' => $this->ruleCounts,
             'erp_exception_reasons' => $excCounts,
@@ -1722,7 +1639,7 @@ abstract class AutoBrsRuleEngine
     {
         $eUtrs = [];
         $eCms = [];
-        foreach (StatementReferences::extract($em['ref'].' '.$em['inv']) as $ref) {
+        foreach ($em['typed_refs'] ?? StatementReferences::extract($em['ref'].' '.$em['inv']) as $ref) {
             $type = $ref['type'] ?? '';
             $val = strtoupper((string) ($ref['value'] ?? ''));
             if ($val === '') {
@@ -1744,6 +1661,15 @@ abstract class AutoBrsRuleEngine
         return false;
     }
 
+    protected function referenceConflict(array $em, array $bm): bool
+    {
+        if ($this->hasErpTypedRefConflict($em, $bm)) return true;
+        if ($em['bg_ids'] && $bm['bg_ids'] && ! array_intersect($em['bg_ids'], $bm['bg_ids'])) return true;
+        $keys = $this->h2hTypedKeys($em['h2h'] ?? []);
+        return ($keys['utrs'] && $bm['utrs'] && ! array_intersect($keys['utrs'], $bm['utrs']))
+            || ($keys['cms'] && $bm['cms'] && ! array_intersect($keys['cms'], $bm['cms']));
+    }
+
     protected function strictBeneficiaryAgrees(array $em, array $bm, array $h2h): bool
     {
         if (! empty($h2h['invoice_verified'])) {
@@ -1761,7 +1687,7 @@ abstract class AutoBrsRuleEngine
 
     protected function nameEvidence(string $erpPartyOrRaw, array $bm, bool $isPayroll = false, array $empVariants = []): ?string
     {
-        $party = static::party($erpPartyOrRaw);
+        $party = $this->partyCache[$erpPartyOrRaw] ??= static::party($erpPartyOrRaw);
         $partyAlnum = str_replace(' ', '', $party);
         $bankAlnum = $bm['raw_alnum'];
         $bankParty = $bm['nar_party'];
@@ -1783,39 +1709,37 @@ abstract class AutoBrsRuleEngine
         }
         // Legal permutations strictly on corporate legal entities
         if (preg_match('/\b(?:LTD|PVT|CO|CORP|LLP|INC)\b/', $party)) {
-            $legalErp = preg_replace('/\bAND\b/', '', $party);
-            $rawNoParenStrip = strtoupper(str_replace(['(', ')'], ' ', $erpPartyOrRaw));
-            $rawNoParenStrip = preg_replace('/\bAND\b/', ' ', preg_replace('/[^A-Z0-9\s]/', ' ', $rawNoParenStrip));
-            $rawNoParenStrip = preg_replace('/\s+/', ' ', trim((string) $rawNoParenStrip));
-            $legalForms = [
-                str_replace(' ', '', $legalErp),
-                str_replace(' ', '', preg_replace(['/\bPVT\b/', '/\bLTD\b/'], ['PRIVATE', 'LIMITED'], $legalErp)),
-                str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bPVT\b/', '/\bLTD\b/'], ['COMPANY', 'PRIVATE', 'LIMITED'], $legalErp)),
-                preg_replace('/CO(?:INDIA|I)(?=LTD|$)/', 'CO', str_replace(' ', '', $legalErp)),
-                preg_replace('/CO(?:INDIA|I)?LTD$/', 'COLTD', str_replace(' ', '', $legalErp)),
-                str_replace(' ', '', preg_replace('/\bINDIA\b/', 'I', $legalErp)),
-            ];
-            if ($rawNoParenStrip !== '') {
-                $legalForms[] = str_replace(' ', '', $rawNoParenStrip);
-                $legalForms[] = str_replace(' ', '', preg_replace('/\bCO\b/', 'COMPANY', $rawNoParenStrip));
-                $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bPVT\b/', '/\bLTD\b/'], ['COMPANY', 'PRIVATE', 'LIMITED'], $rawNoParenStrip));
-                $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bINDIA\b/', '/\bLTD\b/'], ['COMPANY', 'I', 'LIMITED'], $rawNoParenStrip));
-                $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bINDIA\b/'], ['COMPANY', 'I'], $rawNoParenStrip));
+            if (!isset($this->legalForms[$erpPartyOrRaw])) {
+                $legalErp = preg_replace('/\bAND\b/', '', $party);
+                $rawNoParenStrip = strtoupper(str_replace(['(', ')'], ' ', $erpPartyOrRaw));
+                $rawNoParenStrip = preg_replace('/\bAND\b/', ' ', preg_replace('/[^A-Z0-9\s]/', ' ', $rawNoParenStrip));
+                $rawNoParenStrip = preg_replace('/\s+/', ' ', trim((string) $rawNoParenStrip));
+                $legalForms = [
+                    str_replace(' ', '', $legalErp),
+                    str_replace(' ', '', preg_replace(['/\bPVT\b/', '/\bLTD\b/'], ['PRIVATE', 'LIMITED'], $legalErp)),
+                    str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bPVT\b/', '/\bLTD\b/'], ['COMPANY', 'PRIVATE', 'LIMITED'], $legalErp)),
+                    preg_replace('/CO(?:INDIA|I)(?=LTD|$)/', 'CO', str_replace(' ', '', $legalErp)),
+                    preg_replace('/CO(?:INDIA|I)?LTD$/', 'COLTD', str_replace(' ', '', $legalErp)),
+                    str_replace(' ', '', preg_replace('/\bINDIA\b/', 'I', $legalErp)),
+                ];
+                if ($rawNoParenStrip !== '') {
+                    $legalForms[] = str_replace(' ', '', $rawNoParenStrip);
+                    $legalForms[] = str_replace(' ', '', preg_replace('/\bCO\b/', 'COMPANY', $rawNoParenStrip));
+                    $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bPVT\b/', '/\bLTD\b/'], ['COMPANY', 'PRIVATE', 'LIMITED'], $rawNoParenStrip));
+                    $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bINDIA\b/', '/\bLTD\b/'], ['COMPANY', 'I', 'LIMITED'], $rawNoParenStrip));
+                    $legalForms[] = str_replace(' ', '', preg_replace(['/\bCO\b/', '/\bINDIA\b/'], ['COMPANY', 'I'], $rawNoParenStrip));
+                }
+                $legalForms = array_values(array_unique(array_filter($legalForms, fn ($v) => strlen($v) >= 8)));
+                $this->legalForms[$erpPartyOrRaw] = $legalForms;
             }
-            $legalForms = array_values(array_unique(array_filter($legalForms, fn ($v) => strlen($v) >= 8)));
+            $legalForms = $this->legalForms[$erpPartyOrRaw];
             foreach ($legalForms as $v) {
                 if (str_contains($bankAlnum, $v)) {
                     return 'legal_name';
                 }
             }
             // Truncated legal-expanded prefix >= 14 alnum chars (e.g., "BRIDGE & ROOF COMPANY (I")
-            $segs = array_merge(
-                preg_split('/[\/\*:-]+/', $bm['nar']) ?: [],
-                $bm['tx_id'] !== '' ? (preg_split('/[\/\*:-]+/', $bm['tx_id']) ?: []) : []
-            );
-            foreach ($segs as $seg) {
-                $segClean = preg_replace('/^(?:RD\s+[0-9]+\s+|(?:TRANSFER|TRF)\s+TO\s+(?:FD\/RD\s+)?[0-9]+\s+)/i', '', trim($seg));
-                $segAlnum = static::alnumUpper(preg_replace('/\bAND\b/', '', strtoupper((string) $segClean)));
+            foreach ($bm['legal_segments'] ?? [] as $segAlnum) {
                 if (strlen($segAlnum) >= 14) {
                     foreach ($legalForms as $lf) {
                         if (str_starts_with($lf, $segAlnum)) {
@@ -1827,13 +1751,7 @@ abstract class AutoBrsRuleEngine
         }
         // Scoped truncated party prefix >= 14 alnum chars (or segment >= 14 matching prefix of $partyAlnum)
         if (strlen($partyAlnum) >= 14) {
-            $segs = array_merge(
-                preg_split('/[\/\*:-]+/', $bm['nar']) ?: [],
-                $bm['tx_id'] !== '' ? (preg_split('/[\/\*:-]+/', $bm['tx_id']) ?: []) : []
-            );
-            foreach ($segs as $seg) {
-                $segClean = preg_replace('/^(?:RD\s+[0-9]+\s+|(?:TRANSFER|TRF)\s+TO\s+(?:FD\/RD\s+)?[0-9]+\s+)/i', '', trim($seg));
-                $segAlnum = static::alnumUpper((string) $segClean);
+            foreach ($bm['segments'] ?? [] as $segAlnum) {
                 if (strlen($segAlnum) >= 14 && str_starts_with($partyAlnum, $segAlnum)) {
                     return 'truncated_party';
                 }
@@ -1843,7 +1761,7 @@ abstract class AutoBrsRuleEngine
                 return 'truncated_party';
             }
         }
-        if ($isPayroll && $empVariants) {
+        if ($isPayroll && $empVariants && preg_match('/\b(?:SALARY|PAYROLL)\b/', $bm['nar'])) {
             foreach ($empVariants as $ev) {
                 if (str_contains($bankAlnum, $ev)) {
                     return 'payroll_abbreviation';

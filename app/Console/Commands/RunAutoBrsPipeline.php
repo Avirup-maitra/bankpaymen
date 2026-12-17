@@ -4,6 +4,10 @@ namespace App\Console\Commands;
 
 use App\Models\AuditLog;
 use App\Models\BankStatement;
+use App\Models\DirectBrsSession;
+use App\Services\BrsApprovalEvidence;
+use App\Services\BrsOverlapDetector;
+use App\Services\DirectBrsPaymentBridge;
 use App\Models\ErpCashBook;
 use App\Services\BrSWorkbenchService;
 use App\Services\DirectBrsReconciliationService;
@@ -33,13 +37,13 @@ class RunAutoBrsPipeline extends Command
         if (! $lock->get()) {
             $this->warn('Another Auto-BRS pipeline run is currently active.');
 
-            return self::SUCCESS;
+            return self::FAILURE;
         }
 
         try {
-            $owner = AutomationOwner::resolve($this->option('user'), ['reconciliation.run']);
-            if (! $owner) {
-                $this->error('No active automation owner with reconciliation.run permission found.');
+            $owner = AutomationOwner::resolve($this->option('user'), ['reconciliation.run', 'reconciliation.mapping', 'reconciliation.import', 'reconciliation.statements']);
+            if (! $owner || ! $owner->canManageBankMappings()) {
+                $this->error('Automation requires an authorized mapping owner with import, statement and reconciliation rights.');
 
                 return self::FAILURE;
             }
@@ -57,6 +61,11 @@ class RunAutoBrsPipeline extends Command
                 $this->line(trim(Artisan::output()));
             }
 
+            if ($erpExit !== self::SUCCESS) {
+                $this->error('Import failed. No certification files were created.');
+                return self::FAILURE;
+            }
+
             $this->info('[2/4] Checking Bank Statement inbox & running Auto-BRS statement matching...');
             $stmtExit = Artisan::call('statements:process-inbox', [
                 '--user' => $owner->email,
@@ -65,6 +74,11 @@ class RunAutoBrsPipeline extends Command
             ]);
             if (trim(Artisan::output()) !== '') {
                 $this->line(trim(Artisan::output()));
+            }
+
+            if ($stmtExit !== self::SUCCESS) {
+                $this->error('Import failed. No certification files were created.');
+                return self::FAILURE;
             }
 
             $this->info('[3/4] Running ERP Cash-Book <-> Bank Response reconciliation...');
@@ -81,20 +95,38 @@ class RunAutoBrsPipeline extends Command
             }
 
             $this->info('[4/4] Computing System BRS Proofs & Direct Two-Book Sessions...');
-            $latestPerAccount = BankStatement::where('user_id', $owner->id)
+            $statements = BankStatement::where('user_id', $owner->id)
                 ->where('status', 'completed')
                 ->orderByDesc('date_to')
                 ->orderByDesc('id')
-                ->get()
-                ->unique(fn ($statement) => $statement->bank_type.'|'.$statement->account_number);
+                ->lazy(100);
 
             $outDir = $this->resolvePath(config('bankfiles.erp_brs.outbox', 'app/exports/outbox/brs'));
             $summary = [];
-            $hasCritical = ($erpExit !== self::SUCCESS || $stmtExit !== self::SUCCESS);
+            $hasCritical = false;
 
-            foreach ($latestPerAccount as $stmt) {
+            $closedByBank = [];
+            DirectBrsSession::where('user_id', $owner->id)
+                ->whereIn('close_status', ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'])
+                ->with('statement:id,bank_type,account_number')
+                ->select(['id', 'bank_statement_id', 'summary'])
+                ->get()
+                ->each(function (DirectBrsSession $prior) use (&$closedByBank) {
+                    if (! $prior->statement) {
+                        return;
+                    }
+                    $closedByBank[$prior->statement->bank_type][] = [
+                        'id' => $prior->id,
+                        'account_number' => $prior->statement->account_number,
+                        'from' => $prior->summary['period_from'] ?? null,
+                        'to' => $prior->summary['period_to'] ?? null,
+                    ];
+                });
+
+            foreach ($statements as $stmt) {
+                $stmtAccounts = DirectBrsPaymentBridge::accountNumbersForBank($stmt->bank_type, $stmt->account_number);
                 $matchingCashBook = ErpCashBook::where('user_id', $owner->id)
-                    ->where('account_number', $stmt->account_number)
+                    ->whereIn('account_number', $stmtAccounts)
                     ->where('bank_type', $stmt->bank_type)
                     ->whereDate('date_from', '<=', $stmt->date_to)
                     ->whereDate('date_to', '>=', $stmt->date_from)
@@ -103,16 +135,50 @@ class RunAutoBrsPipeline extends Command
                     ->first();
                 $directSession = null;
                 if ($matchingCashBook) {
-                    $directSession = $directBrs->reconcile($matchingCashBook, $stmt, $owner, $tolerance);
+                    $from = $stmt->date_from->toDateString();
+                    $to = $stmt->date_to->toDateString();
+                    foreach ($closedByBank[$stmt->bank_type] ?? [] as $prior) {
+                        if (in_array($prior['account_number'], $stmtAccounts, true)
+                            && BrsOverlapDetector::rangesOverlap($from, $to, $prior['from'], $prior['to'])) {
+                            $this->line("Statement #{$stmt->id} skipped because run #{$prior['id']} is closed.");
+                            continue 2;
+                        }
+                    }
+
+                    // Reuse an unchanged full-period allocation. A scheduled job must never
+                    // silently replace a review or Finance's manual dispositions with a new run.
+                    $previous = DirectBrsSession::where('user_id', $owner->id)
+                        ->where('bank_statement_id', $stmt->id)->latest('id')->first();
+                    $evidence = app(BrsApprovalEvidence::class);
+                    if ($previous && (int) $previous->erp_cash_book_id === (int) $matchingCashBook->id
+                        && (int) $previous->date_tolerance === $tolerance
+                        && ($previous->summary['period_from'] ?? '') === $from
+                        && ($previous->summary['period_to'] ?? '') === $to
+                        && hash_equals($previous->summary['approval_state_hash'] ?? '', $evidence->states($previous))
+                        && hash_equals($previous->summary['approval_source_hash'] ?? '', $evidence->sources($matchingCashBook, $stmt))) {
+                        $directSession = $previous;
+                    } elseif ($previous && $this->hasFinanceWork($previous)) {
+                        $hasCritical = true;
+                        $this->error("Statement #{$stmt->id} has a changed input or period and existing Finance decisions. Certification withheld.");
+                        continue;
+                    } else {
+                        $directSession = $directBrs->reconcile($matchingCashBook, $stmt, $owner, $tolerance, $from, $to);
+                    }
                 }
                 $proof = $brs->buildFormalBrsProof($stmt, $tolerance);
                 $exportedPath = null;
+                if (!$directSession || $proof['gate'] === 'CRITICAL_BREAK') {
+                    $hasCritical = true;
+                    $this->error("Statement #{$stmt->id} requires reconciliation. Certification withheld.");
+                    continue;
+                }
+                if ($directSession->status === 'CRITICAL_VARIANCE') {
+                    $hasCritical = true;
+                    $this->warn("Statement #{$stmt->id} has a critical variance. Only an exception report may be exported.");
+                }
                 if ($this->option('export')) {
                     $pack = $brs->writeOutboxBrsPack($stmt, $outDir, $tolerance);
                     $exportedPath = $pack['path'];
-                }
-                if ($proof['gate'] === 'CRITICAL_BREAK' || ($directSession?->status === 'CRITICAL_VARIANCE' && $directSession?->proof_difference !== null)) {
-                    $hasCritical = true;
                 }
                 $summary[] = [
                     'statement_id' => $stmt->id,
@@ -156,6 +222,25 @@ class RunAutoBrsPipeline extends Command
         } finally {
             $lock->release();
         }
+    }
+
+    private function hasFinanceWork(DirectBrsSession $session): bool
+    {
+        if ($session->close_status === 'REVIEW') {
+            return true;
+        }
+        foreach (['direct_brs_erp_states', 'direct_brs_line_states'] as $table) {
+            if (\Illuminate\Support\Facades\DB::table($table)->where('direct_brs_session_id', $session->id)
+                ->where(fn ($q) => $q->where('match_rule', 'manual_side_by_side')
+                    ->orWhereIn('resolution_status', ['timing_difference', 'pending_erp_jv', 'escalated_bank', 'rejected'])
+                    ->orWhere(fn ($note) => $note->whereNotNull('review_note')->whereRaw("TRIM(review_note) <> ''"))
+                    ->orWhere(fn ($row) => $row->where('resolution_status', 'approved')
+                        ->whereNotIn('brs_status', ['matched', 'batch_matched'])))->exists()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function resolvePath(string $configuredPath): string

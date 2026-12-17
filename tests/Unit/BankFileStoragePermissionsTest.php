@@ -27,8 +27,13 @@ class BankFileStoragePermissionsTest extends TestCase
             $monthDir = dirname($fullPath);
 
             $this->assertTrue(is_file($fullPath));
-            $this->assertSame(0005, fileperms($monthDir) & 0005);
-            $this->assertSame(0004, fileperms($fullPath) & 0004);
+            $this->assertSame('hello', $disk->get($relativePath));
+            $this->assertSame(0660, $diskConfig['permissions']['file']['private']);
+            $this->assertSame(0770, $diskConfig['permissions']['dir']['private']);
+            if (PHP_OS_FAMILY !== 'Windows') {
+                $this->assertSame(0, fileperms($monthDir) & 0007);
+                $this->assertSame(0, fileperms($fullPath) & 0007);
+            }
         } finally {
             File::deleteDirectory($tempRoot);
         }
@@ -52,9 +57,16 @@ class BankFileStoragePermissionsTest extends TestCase
         BankFileService::ensureReadablePermissions($relativePath);
         clearstatcache();
 
-        $this->assertSame(0775, fileperms($yearDir) & 0777);
-        $this->assertSame(0775, fileperms($monthDir) & 0777);
-        $this->assertSame(0664, fileperms($fullPath) & 0777);
+        if (PHP_OS_FAMILY === 'Windows') {
+            // ACLs, not POSIX mode bits, control access on NTFS.
+            $this->assertSame('payload', Storage::disk('local')->get($relativePath));
+            $this->assertTrue(is_readable($monthDir));
+            $this->assertTrue(is_writable($yearDir));
+            return;
+        }
+        $this->assertSame(0770, fileperms($yearDir) & 0777);
+        $this->assertSame(0770, fileperms($monthDir) & 0777);
+        $this->assertSame(0660, fileperms($fullPath) & 0777);
     }
 
     public function test_readable_bank_upload_files_skips_unreadable_subdirectories(): void
@@ -68,12 +80,17 @@ class BankFileStoragePermissionsTest extends TestCase
         chmod($blockedDir, 0000);
 
         try {
+            clearstatcache();
+            $denied = !is_readable($blockedDir);
             $found = iterator_to_array(BankFileService::readableBankUploadFiles());
         } finally {
             chmod($blockedDir, 0755);
         }
 
         $this->assertArrayHasKey('bank_uploads/2026/11/good.txt', $found);
+        if (! $denied) {
+            $this->markTestSkipped('Filesystem does not enforce chmod(0000) directory read denial in this environment.');
+        }
         $this->assertArrayNotHasKey('bank_uploads/2026/12/blocked.txt', $found);
     }
 
@@ -95,6 +112,10 @@ class BankFileStoragePermissionsTest extends TestCase
 
         try {
             chmod($blockedDir, 0000);
+            clearstatcache();
+            if (is_readable($blockedDir) && is_readable(Storage::disk('local')->path($relativePath))) {
+                $this->markTestSkipped('Filesystem does not enforce chmod(0000) directory read denial in this environment.');
+            }
             $this->expectException(\RuntimeException::class);
             $this->expectExceptionMessage('Stored source directory is not readable');
             $method->invoke(new BankFileService(), $bankFile);

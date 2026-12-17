@@ -166,8 +166,8 @@ class FastIciciBankFileImport
         $rejectReason = null;
         $importStatus = 'OK';
 
-        if (preg_match('/\d[.]?\d*[Ee][+-]?\d+/', (string) ($row['debit_account_no'] ?? ''))) {
-            $rejectReason = 'Debit account is in scientific notation; supply the full account as text including leading zeros.';
+        if (\App\Services\PaymentReport::hasScientificNotation((string) ($row['debit_account_no'] ?? ''), (string) ($row['beneficiary_account_no'] ?? ''))) {
+            $rejectReason = 'Account is in scientific notation; supply the full account as text including leading zeros.';
         } elseif ($amount <= 0) {
             $rejectReason = 'Amount is empty or <= 0';
         } elseif ($paymentRef === '') {

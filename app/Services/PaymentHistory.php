@@ -9,8 +9,23 @@ class PaymentHistory {
         return hash('sha256', json_encode([$bank, trim($t->transaction_id), trim($t->debit_account_no), trim($t->beneficiary_account_no), $t->transaction_date->format('Y-m-d'), $t->amount]));
     }
     public static function indexFile(BankFile $file): void {
-        $file->transactions()->chunkById(500,function($rows) use ($file) { foreach($rows as $t) $t->update(['payment_identity'=>self::identity($t,$file->bank_type)]); });
+        $file->transactions()->chunkById(200, function ($rows) use ($file) {
+            $params = [];
+            foreach ($rows as $row) {
+                $params[] = $row->id;
+                $params[] = self::identity($row, $file->bank_type);
+            }
+            // Identity changes do not change reference keys. The bulk importer
+            // builds those keys separately, once per file.
+            $when = str_repeat(' WHEN ? THEN ?', count($rows));
+            $ids = implode(',', array_map('intval', $rows->modelKeys()));
+            \Illuminate\Support\Facades\DB::update(
+                "UPDATE bank_transactions SET payment_identity = CASE id {$when} END WHERE bank_file_id = ? AND id IN ({$ids})",
+                [...$params, $file->id]
+            );
+        });
     }
+
     public static function latest(\Illuminate\Database\Eloquent\Builder $query): void {
         $query->where(function($q){ $q->whereNull('payment_identity')->orWhere('payment_identity','')->orWhereNotExists(function($newer){
             $newer->selectRaw('1')->from('bank_transactions as newer')->join('bank_files as nf','nf.id','=','newer.bank_file_id')

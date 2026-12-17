@@ -187,7 +187,7 @@ class BankStatementReconciliationTest extends TestCase
             ['2', 'S003', '02/05/2026', '', '-', 'CMS/001234567890/DIFFERENT POSTING', 'DR', '1250', '7500'],
         ]);
         $this->runStatement($second);
-        $this->assertSame(['duplicate', 'ambiguous'], $second->lines()->pluck('status')->all());
+        $this->assertSame(['duplicate', 'ambiguous'], $second->lines()->orderBy('source_row')->pluck('status')->all());
         $this->assertSame(1, DB::table('statement_payment_claims')->count());
     }
 
@@ -747,8 +747,13 @@ class BankStatementReconciliationTest extends TestCase
             file_put_contents($erpCashDir.DIRECTORY_SEPARATOR.'cashbook.csv', "erp_bank_name,reference,expected_date,amount,beneficiary_name,beneficiary_account_no\nBR ICICI MAIN,CMS001234567890,2026-05-02,1250.00,Example Supplier,\nBR ICICI MAIN,CHQ-UNPRESENTED,2026-05-02,400.00,Pending Vendor,\n");
             file_put_contents($stmtIciciDir.DIRECTORY_SEPARATOR.'stmt.csv', "Transactions List - EXAMPLE (INR) - 00012345\nNo.,Transaction ID,Value Date,Txn Posted Date,ChequeNo.,Description,Cr/Dr,Transaction Amount(INR),Available Balance(INR)\n1,S001,02/05/2026,02/05/2026 10:00:00 AM,-,CMS/001234567890/EXAMPLE,DR,1250.00,8750.00\n");
 
+            // An uploader cannot import mappings. No certification may exist after a failed stage.
             $this->artisan('brs:auto-run', ['--user' => $this->owner->email, '--export' => true])
-                ->assertExitCode(0);
+                ->assertExitCode(1);
+            $this->assertSame([], glob($outboxDir.DIRECTORY_SEPARATOR.'brs-proof-*.csv'));
+            $this->owner->forceFill(['role'=>'ADMIN'])->save();
+            $this->artisan('brs:auto-run', ['--user' => $this->owner->email, '--export' => true])
+                ->assertExitCode(1); // Missing source balances must remain a critical variance.
 
             $this->assertDatabaseHas('expected_payments', ['reference' => 'CMS001234567890', 'status' => 'matched']);
             $this->assertDatabaseHas('expected_payments', ['reference' => 'CHQ-UNPRESENTED', 'status' => 'unmatched']);
@@ -758,8 +763,12 @@ class BankStatementReconciliationTest extends TestCase
             $outFiles = glob($outboxDir.DIRECTORY_SEPARATOR.'brs-proof-*.csv') ?: [];
             $this->assertCount(1, $outFiles);
             $csv = file_get_contents($outFiles[0]);
-            $this->assertStringContainsString('CERTIFIED_READY', $csv);
+            $this->assertStringNotContainsString('CERTIFIED_READY', $csv);
+            $this->assertStringContainsString('EXCEPTION_REVIEW', $csv);
             $this->assertStringContainsString('-400.00', $csv);
+            $this->assertDatabaseCount('direct_brs_sessions', 1);
+            $this->artisan('brs:auto-run', ['--user' => $this->owner->email])->assertExitCode(1);
+            $this->assertDatabaseCount('direct_brs_sessions', 1);
         } finally {
             \Illuminate\Support\Facades\File::deleteDirectory($tmpRoot);
         }

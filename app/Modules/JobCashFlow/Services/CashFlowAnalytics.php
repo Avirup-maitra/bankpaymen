@@ -932,17 +932,19 @@ class CashFlowAnalytics
                     $q->where('created_by', $user->id);
                 }
             })
-            ->select(['job_code', 'amount', 'bank_status', 'import_status']);
+            ->select(['job_code', 'amount', 'bank_status', 'import_status'])
+            ->selectRaw(\App\Services\PaymentReport::outcomeSql().' as settlement_status');
         foreach ($txnQuery->cursor() as $txn) {
             $code = (string) $txn->job_code;
-            $bankByJob[$code] ??= ['paid' => 0, 'rejected' => 0, 'count' => 0];
+            $bankByJob[$code] ??= ['paid' => 0, 'rejected' => 0, 'invalid' => 0, 'count' => 0];
             $bankByJob[$code]['count']++;
             $paise = Currency::paise($txn->amount);
-            $status = strtoupper(trim((string) ($txn->bank_status ?? '')));
-            if (in_array($status, ['PAID', 'SUCCESS'], true) && $txn->import_status === 'OK') {
+            if ($txn->settlement_status === 'paid') {
                 $bankByJob[$code]['paid'] += $paise;
-            } elseif (in_array($status, ['REJECTED', 'REJECT', 'FAILED', 'FAILURE', 'RETURNED', 'RETURN'], true) || $txn->import_status === 'REJECTED') {
+            } elseif ($txn->settlement_status === 'rejected') {
                 $bankByJob[$code]['rejected'] += $paise;
+            } elseif ($txn->settlement_status === 'invalid') {
+                $bankByJob[$code]['invalid'] += $paise;
             }
         }
 

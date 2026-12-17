@@ -173,7 +173,7 @@ class BrsAgeingAndBounceService
         if ($created > 0) {
             AuditLog::create([
                 'user_id' => $actor?->id,
-                'action' => 'brs_bounce_exceptions_raised',
+                'action' => 'direct_brs_bounces_raised',
                 'entity_type' => 'direct_brs_session',
                 'entity_id' => $session->id,
                 'metadata' => ['count' => $created],

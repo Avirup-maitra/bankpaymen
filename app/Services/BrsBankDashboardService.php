@@ -39,10 +39,12 @@ class BrsBankDashboardService
             ->get(['id', 'user_id', 'bank_type', 'account_number', 'original_filename', 'date_from', 'date_to', 'row_count', 'status']);
 
         $sessions = DirectBrsSession::visible($user)
+            ->whereHas('statement', fn ($q) => $q->where('status', '<>', 'superseded'))
             ->with([
                 'cashBook:id,erp_bank_name,bank_type,account_number,original_filename,date_from,date_to,closing_balance',
                 'statement:id,original_filename,bank_type,account_number,date_from,date_to,status',
             ])
+            ->orderByRaw("CASE WHEN close_status IN ('APPROVED','EXPORTED_TO_ORACLE','POSTED') THEN 0 ELSE 1 END")
             ->orderByDesc('id')
             ->get();
 
@@ -151,9 +153,8 @@ class BrsBankDashboardService
             $pFrom = $st->date_from->toDateString();
             $pTo = $st->date_to->toDateString();
             $periodKey = $pFrom.'|'.$pTo;
-            if (isset($banks[$k]['periods_map'][$periodKey])) {
-                continue;
-            }
+            // Another upload for the same dates still needs a run.
+            $periodKey .= '|pending:'.$st->id;
             $pendingStmtIds[] = $st->id;
             $banks[$k]['periods_map'][$periodKey] = [
                 'has_session' => false,
@@ -269,7 +270,7 @@ class BrsBankDashboardService
                 $sbiCount++;
             }
 
-            $periods = array_values($bank['periods_map']);
+            $periods = self::markCoverage(array_values($bank['periods_map']));
             $bank['stale_90_count'] = 0;
             usort($periods, fn (array $a, array $b) => strcmp($b['period_to'], $a['period_to']) ?: strcmp($b['period_from'], $a['period_from']));
 
@@ -282,7 +283,7 @@ class BrsBankDashboardService
                     $adjDiff = $sess->summary['adjusted_proof_difference'] ?? null;
                     $adjParsed = $adjDiff !== null ? \App\Support\Money::parse((string) $adjDiff) : null;
                     $isMathBalanced = $adjParsed !== null && BankStatementParser::paise($adjParsed) === 0;
-                    $isComplete = $sess->status === 'TALLIED' || ($isMathBalanced && $es['open'] === 0 && $bs['open'] === 0);
+                    $isComplete = $sess->status === 'TALLIED' && $isMathBalanced && $es['open'] === 0 && $bs['open'] === 0 && empty($sess->summary['source_checks']);
 
                     $makerId = (int) ($sess->summary['maker_id'] ?? $sess->user_id);
                     $maker = $makerUsers->get($makerId);
@@ -311,6 +312,11 @@ class BrsBankDashboardService
                         'status_tone' => $isComplete ? 'ok' : ($isMathBalanced ? 'warn' : 'critical'),
                     ];
 
+                    if (!$p['included']) {
+                        $p['status_label'] = 'History · overlaps run #'.$p['overlap_run'];
+                        $p['status_tone'] = 'muted';
+                        continue;
+                    }
                     $bank['periods_done']++;
                     if ($isComplete) {
                         $bank['periods_all_matched']++;
@@ -417,5 +423,32 @@ class BrsBankDashboardService
         return ($cFrom->year === $cTo->year && $cFrom->month === $cTo->month)
             ? $cFrom->format('F Y')
             : $cFrom->format('d M Y').' – '.$cTo->format('d M Y');
+    }
+
+    /** Count whole periods once. Closed evidence wins, then the newest run.
+     * Keep overlapping alternatives visible without adding their figures.
+     */
+    public static function markCoverage(array $periods): array
+    {
+        $rank = static fn ($p) => [
+            in_array($p['session']?->close_status, ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true),
+            $p['session']?->id ?? 0,
+        ];
+        usort($periods, static fn ($a, $b) => $rank($b) <=> $rank($a));
+        $included = [];
+        foreach ($periods as &$period) {
+            $period['included'] = false;
+            if (!$period['has_session']) continue;
+            foreach ($included as $prior) {
+                if ($period['period_from'] <= $prior['period_to'] && $period['period_to'] >= $prior['period_from']) {
+                    $period['overlap_run'] = $prior['session']->id;
+                    continue 2;
+                }
+            }
+            $period['included'] = true;
+            $included[] = $period;
+        }
+        unset($period);
+        return $periods;
     }
 }

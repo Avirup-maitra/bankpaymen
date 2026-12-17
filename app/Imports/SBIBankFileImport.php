@@ -102,6 +102,8 @@ class SBIBankFileImport
                 $rejectReason = 'Debit Account No missing';
             } elseif (! preg_match('/^[0-9]{5,30}$/D', $debitAccount)) {
                 $rejectReason = 'Debit account must contain full digits as text, including leading zeros; scientific notation is not accepted.';
+            } elseif (\App\Services\PaymentReport::hasScientificNotation((string) ($data[7] ?? ''))) {
+                $rejectReason = 'Beneficiary account in scientific notation. Supply the full number as text.';
             } elseif (empty(trim($data[12] ?? ''))) {
                 $rejectReason = 'Transaction Date missing';
             }

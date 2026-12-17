@@ -12,14 +12,49 @@ class PaymentReport
 {
     public const LABELS = ['paid' => 'Successful', 'pending' => 'Pending response', 'rejected' => 'Rejected / returned', 'invalid' => 'Import issues', 'unknown' => 'Unknown status'];
 
+    public const REJECTED = ['REJECTED','REJECT','FAIL','FAILED','FAILURE','RETURNED','RETURN','CANCELLED','CANCELED'];
+
+    public const SCIENTIFIC_NOTATION_REGEX = '/\d(?:\.\d*)?[Ee][+-]?\d+/';
+
+    public static function hasScientificNotation(?string ...$values): bool
+    {
+        foreach ($values as $value) {
+            if ($value !== null && $value !== '' && preg_match(self::SCIENTIFIC_NOTATION_REGEX, $value) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function invalidAccountSql(): string
+    {
+        $driver = \Illuminate\Support\Facades\DB::connection()->getDriverName();
+        $parts = [];
+        foreach (['debit_account_no', 'beneficiary_account_no'] as $field) {
+            $expr = "UPPER(COALESCE({$field}, ''))";
+            if ($driver === 'mysql' || $driver === 'mariadb') {
+                $parts[] = "{$expr} REGEXP '[0-9](\\\\.[0-9]*)?[Ee][+-]?[0-9]+'";
+            } else {
+                // SQLite GLOB avoids false positives on bare "E+" / "E-" tokens while matching 1E12, 1.23E+11, 1E-5.
+                $parts[] = "({$expr} GLOB '*[0-9]E[0-9]*' OR {$expr} GLOB '*[0-9]E[+-][0-9]*' OR {$expr} GLOB '*[0-9].[0-9]*E[+-][0-9]*')";
+            }
+        }
+
+        return '('.implode(' OR ', $parts).')';
+    }
+
     // Reporting interpretation only; retain original statuses and import results.
     public static function outcomeSql(): string
     {
         $status = "UPPER(TRIM(COALESCE(bank_status, '')))";
 
+        $failed = "'".implode("','", self::REJECTED)."'";
+        $invalid = self::invalidAccountSql();
         return "CASE
+            WHEN $status IN ($failed) THEN 'rejected'
+            WHEN $invalid THEN 'invalid'
             WHEN $status IN ('PAID', 'SUCCESS') AND import_status = 'OK' THEN 'paid'
-            WHEN $status IN ('REJECTED', 'REJECT', 'FAILED', 'FAILURE', 'RETURNED', 'RETURN') THEN 'rejected'
             WHEN $status IN ('PENDING', 'PROCESSING', 'IN PROCESS') THEN 'pending'
             WHEN import_status = 'REJECTED' THEN 'invalid'
             ELSE 'unknown' END";

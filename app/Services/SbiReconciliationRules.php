@@ -85,7 +85,7 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
         if (str_contains($full, 'SBICMPNEW CHARGES')) {
             return 'SBI_SVC:CMP_CHG';
         }
-        if (str_contains($full, '43014169087') && (str_contains($full, 'INT TRF FRM') || str_contains($full, 'TRANSFER TO 43014169087'))) {
+        if (preg_match('/\bWCDL\b/', $full)) {
             return 'SBI_SVC:WCDL';
         }
         if (str_contains($full, 'DEBIT INTEREST')) {
@@ -100,7 +100,7 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
         if ($bm['dir'] === 'CR' && str_contains($full, 'MSTC LIMITED')) {
             return 'PURPOSE:MSTC_SCRAP';
         }
-        if ($bm['dir'] === 'CR' && (str_contains($full, '40660771133') || str_contains($full, 'NUMALIGARH REFINERY') || preg_match('/\bNRL\s+NO\./', $full))) {
+        if ($bm['dir'] === 'CR' && (str_contains($full, 'NUMALIGARH REFINERY') || preg_match('/\bNRL(?:\s+NO\.|[-\s]+RB[0-9])/', $full))) {
             return 'PURPOSE:NRL';
         }
 
@@ -153,8 +153,8 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
             return $alias;
         }
 
-        // Direct normalized party, legal-name variant, >=14-char prefix, or payroll abbreviation (salary context on bank or ERP)
-        $isPayrollContext = $em['is_emp'] && ($em['is_payroll'] || str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
+        // Direct normalized party, legal-name variant, >=14-char prefix, or payroll abbreviation (payroll context on bank)
+        $isPayrollContext = $em['is_emp'] && (str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
         $nameMatch = $this->nameEvidence($em['vendor_upper'], $bm, $isPayrollContext, $em['emp_variants']);
         if ($nameMatch !== null) {
             return ['rule' => $nameMatch, 'detail' => $nameMatch];
@@ -234,19 +234,18 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
 
     protected function isPurposeOrPartySplitEligible(array $em, array $bm): bool
     {
-        $isPayrollContext = $em['is_emp'] && ($em['is_payroll'] || str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
+        $isPayrollContext = $em['is_emp'] && (str_contains($bm['nar'], 'SALARY') || str_contains($bm['nar'], 'PAYROLL'));
         if ($this->nameEvidence($em['vendor_upper'], $bm, $isPayrollContext, $em['emp_variants']) !== null) {
             return true;
         }
         if ($this->sbiAliasMatch($em, $bm) !== null) {
             return true;
         }
-        $ep = $this->purposeKey($em);
-        $bp = $this->bankPurposeKey($bm);
+        $ep = array_key_exists('purpose', $em) ? $em['purpose'] : $this->purposeKey($em);
+        $bp = array_key_exists('purpose', $bm) ? $bm['purpose'] : $this->bankPurposeKey($bm);
         if ($ep !== null && $ep === $bp) {
             return true;
         }
-        // SBI MANGALORE REFINERY <-> BULK POSTING-BY SALARY same-day CR splits (MRPL Hold etc.)? No — keep BULK POSTING explicit only if MRPL name absent? Wait: DO NOT guess un-named BULK POSTING!
         return false;
     }
 
@@ -298,7 +297,6 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
                 $this->propose([$em['id']], array_column($bList, 'id'), 'sbi_bg_commission_family', $erp, $bank, $bridge, $er);
             }
         }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // 2. SBI Same-Job CR batches (`40090`, `71155`, `71156` etc.) AND <= 7d Vendor CR-DR Netting (`NRL 31.75M+28.44M+9.65M-₹2 = 69.84M`)
         $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
@@ -318,7 +316,6 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
             }
         }
         $this->allocateNetGroups($jobGroups, $byBankDirAmt, $erp, $bank, $bridge, $er, max($tolerance, 5));
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // 7-day same-vendor net pool (catches delayed partial advances + ₹2 TDS/adjustment like Oct 10+16 NRL = 69,842,688)
         $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
@@ -351,7 +348,6 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
             }
         }
         $this->allocateNetGroups($windowGroups, $byBankDirAmt, $erp, $bank, $bridge, $er, 7);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // 3. SBI multi-voucher same-invoice corporate inter-office CR batches settled via single ICICI->SBI RTGS (0-1d)
         $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
@@ -372,7 +368,6 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
             $invBatches[$em['date'].'|'.$inv.'|CR'][] = $em;
         }
         $this->allocateInvoiceBatchRtgs($invBatches, $byBankDirAmt, $erp, $bank, $bridge, $er);
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
     }
 
     public static function isBridgeAndRoofVendor(string $party, string $vendorUpper): bool
@@ -411,7 +406,12 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
                 if (isset($this->claimedBank[$bm['id']]) || isset($this->blockedBankReasons[$bm['id']])) {
                     continue;
                 }
-                if (! self::isIciciToSbiRtgsCredit($bm['nar'])) {
+                // An originating-bank prefix alone does not identify the remitter.
+                $sharedUtr = $bm['utrs'] ?? [];
+                foreach ($unclaimed as $part) {
+                    $sharedUtr = array_intersect($sharedUtr, $part['utrs'] ?? []);
+                }
+                if (! self::isIciciToSbiRtgsCredit($bm['nar']) || (! $sharedUtr && ! preg_match('/\bBRIDGE (?:AND |& )?ROOF (?:CO|COMPANY)\b/', $bm['nar']))) {
                     continue;
                 }
                 $lag = $bm['day'] - $erpDay;
@@ -469,10 +469,7 @@ class SbiReconciliationRules extends AutoBrsRuleEngine
             return null;
         }
         usort($pool, fn ($a, $b) => $b['paise'] <=> $a['paise'] ?: $a['id'] <=> $b['id']);
-        $subset = $this->uniqueTwoSum($pool, $em['paise']);
-        if (! is_array($subset)) {
-            $subset = $this->uniqueSubsetSearch($pool, $em['paise'], 10);
-        }
+        $subset = $this->uniqueSubsetSearch($pool, $em['paise'], count($pool));
         if (is_array($subset) && count($subset) >= 2) {
             return [
                 'bank_ids' => $subset,

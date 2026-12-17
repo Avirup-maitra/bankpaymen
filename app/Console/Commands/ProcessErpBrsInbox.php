@@ -31,7 +31,7 @@ class ProcessErpBrsInbox extends Command
         if (! $lock->get()) {
             $this->warn('Another ERP BRS inbox run is currently active.');
 
-            return self::SUCCESS;
+            return self::FAILURE;
         }
 
         try {

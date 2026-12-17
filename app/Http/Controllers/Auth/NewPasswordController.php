@@ -39,28 +39,26 @@ class NewPasswordController extends Controller
             'password' => ['required', 'confirmed', Rules\Password::defaults()],
         ]);
 
-        $candidateUser = User::where('email', strtolower(trim((string) $request->email)))->first();
-        if ($candidateUser && PasswordHistoryService::isReused($candidateUser, (string) $request->password)) {
-            AuditLog::create([
-                'user_id' => $candidateUser->id,
-                'action' => 'password_reuse_blocked',
-                'entity_type' => 'User',
-                'entity_id' => $candidateUser->id,
-                'metadata' => ['context' => 'password_reset'],
-                'ip_address' => $request->ip(),
-            ]);
-
-            throw ValidationException::withMessages([
-                'password' => 'You cannot reuse your current password or any of your last '.PasswordHistoryService::limit().' passwords.',
-            ]);
-        }
-
-        // Here we will attempt to reset the user's password. If it is successful we
-        // will update the password on an actual user model and persist it to the
-        // database. Otherwise we will parse the error and return the response.
+        // Check password reuse only inside the reset callback (after token verification)
+        // to avoid exposing a password-history oracle for arbitrary bogus tokens.
         $status = Password::reset(
             $request->only('email', 'password', 'password_confirmation', 'token'),
             function (User $user) use ($request) {
+                if (PasswordHistoryService::isReused($user, (string) $request->password)) {
+                    AuditLog::create([
+                        'user_id' => $user->id,
+                        'action' => 'password_reuse_blocked',
+                        'entity_type' => 'User',
+                        'entity_id' => $user->id,
+                        'metadata' => ['context' => 'password_reset'],
+                        'ip_address' => $request->ip(),
+                    ]);
+
+                    throw ValidationException::withMessages([
+                        'password' => 'You cannot reuse your current password or any of your last '.PasswordHistoryService::limit().' passwords.',
+                    ]);
+                }
+
                 $previousHash = (string) $user->password;
                 $newHash = Hash::make($request->password);
 

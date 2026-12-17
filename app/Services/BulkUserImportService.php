@@ -175,7 +175,16 @@ class BulkUserImportService
                 $effectivePassword = (string) ($defaultPassword ?? '');
             }
 
-            if (strlen($effectivePassword) < 10) {
+            if ($rowPassword !== '') {
+                $pwdCheck = \Illuminate\Support\Facades\Validator::make(
+                    ['password' => $effectivePassword],
+                    ['password' => [\Illuminate\Validation\Rules\Password::defaults()]]
+                );
+                if ($pwdCheck->fails()) {
+                    $skippedRows[] = ['row' => $rowNumber, 'employee_no' => $employeeNo, 'reason' => $pwdCheck->errors()->first('password')];
+                    continue;
+                }
+            } elseif (strlen($effectivePassword) < 10) {
                 $skippedRows[] = ['row' => $rowNumber, 'employee_no' => $employeeNo, 'reason' => 'Password must be at least 10 characters.'];
                 continue;
             }

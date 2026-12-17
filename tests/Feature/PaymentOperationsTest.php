@@ -18,7 +18,7 @@ class PaymentOperationsTest extends TestCase {
     }
     public function test_registration_can_be_disabled_and_inactive_login_fails():void{
         config(['auth.allow_registration'=>false]);$this->get('/register')->assertForbidden();$this->post('/register',[])->assertForbidden();
-        $u=$this->user();$u->update(['is_active'=>false,'password'=>'password']);$this->post('/login',['email'=>$u->email,'password'=>'password'])->assertSessionHasErrors('email');$this->assertGuest();
+        $u=$this->user();$u->update(['is_active'=>false,'password'=>'password']);$this->post('/login',['email'=>$u->email,'password'=>'password','captcha'=>\App\Services\LoginCaptcha::generate()])->assertSessionHasErrors('email');$this->assertGuest();
     }
     public function test_operations_screens_render_and_cross_user_records_stay_private():void{
         $u=$this->user('UPLOADER');$other=$this->user();$t=$this->tx($this->file($other),['bank_status'=>'FAILED']);

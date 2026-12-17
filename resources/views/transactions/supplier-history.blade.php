@@ -44,6 +44,9 @@
         <div class="metric"><span>Not successful</span><strong>{{ array_sum($summary['excluded']) }}</strong><small>Rejected, pending and unknown outcomes excluded from paid total</small></div>
     </div>
     <p class="notice">Totals use the latest available response for each indexed payment. Returned or rejected payments and demo uploads are excluded. Payment date uses the bank liquidation date, falling back to transaction date for {{ $summary['fallback_dates'] }} record(s). Results cover uploaded history only.</p>
+    @if($summary['invalid_accounts'] ?? 0)
+        <p class="notice" role="alert">{{ $summary['invalid_accounts'] }} payment record(s) worth ₹{{ $summary['held_value'] }} excluded because the account is in scientific notation. Obtain the original bank file with full account numbers stored as text.</p>
+    @endif
     @if($summary['unindexed'])<p class="notice" role="alert">{{ $summary['unindexed'] }} successful response(s) lack a complete payment identity and are included as separate records. Their duplication cannot be ruled out; check source coverage before certifying this total.</p>@endif
     <section class="report-panel">
         <div class="panel-heading"><h2>Payments by financial year (Apr–Mar)</h2><p class="muted">Select a financial year to filter payment details to that period.</p></div>

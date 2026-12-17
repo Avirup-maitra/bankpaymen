@@ -159,7 +159,7 @@ class ZeroManualAutomationTest extends TestCase
             file_put_contents($iciciStmtInbox.'/bad_statement.txt', 'invalid');
 
             $exitStmt = Artisan::call('statements:process-inbox');
-            $this->assertSame(0, $exitStmt);
+            $this->assertSame(1, $exitStmt, 'Any rejected input must stop subsequent certification.');
             $this->assertStringContainsString('1 succeeded (1 Auto-BRS runs triggered), 1 rejected', Artisan::output());
 
             $statement = BankStatement::firstOrFail();

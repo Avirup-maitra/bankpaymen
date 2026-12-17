@@ -420,6 +420,13 @@ class BankStatementController extends Controller
                     );
                 }
 
+                $closedSessionId = DirectBrsSession::where('bank_statement_id', $locked->id)
+                    ->whereIn('close_status', ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'])
+                    ->value('id');
+                if ($closedSessionId) {
+                    throw new \RuntimeException("Cannot supersede this statement because BRS run #{$closedSessionId} is already approved or posted.");
+                }
+
                 $sessionCount = DirectBrsSession::where('bank_statement_id', $locked->id)->count();
                 $locked->update(['status' => 'superseded']);
                 DB::table('statement_payment_claims')
@@ -440,6 +447,7 @@ class BankStatementController extends Controller
                         'reason' => $data['reason'] ?? 'Marked superseded from statements page',
                         'brs_sessions_referencing' => $sessionCount,
                     ],
+                    'ip_address' => $request->ip(),
                 ]);
 
                 return $sessionCount;

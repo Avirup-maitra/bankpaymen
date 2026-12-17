@@ -482,7 +482,8 @@ class BrSWorkbenchService
         $erpClearedStmtOnlyCount = 0;
 
         $erpRows = ExpectedPayment::where('user_id', $statement->user_id)
-            ->where('debit_account_no', $statement->account_number)
+            ->where('bank_type', $statement->bank_type)
+            ->whereIn('debit_account_no', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
             ->whereDate('expected_date', '<=', $statement->date_to->toDateString())
             ->select(['id', 'reference', 'amount', 'expected_date', 'status'])
             ->get();
@@ -540,6 +541,20 @@ class BrSWorkbenchService
         // Determine Automated System BRS Gate & Findings
         $findings = [];
         $gate = 'CERTIFIED_READY';
+        $latestDirect = \App\Models\DirectBrsSession::where('user_id', $statement->user_id)
+            ->where('bank_statement_id', $statement->id)->latest('id')->first();
+        if (!$latestDirect || $latestDirect->status !== 'TALLIED'
+            || ($latestDirect->summary['period_from'] ?? '') !== $statement->date_from->toDateString()
+            || ($latestDirect->summary['period_to'] ?? '') !== $statement->date_to->toDateString()
+            || !hash_equals($latestDirect->summary['approval_state_hash'] ?? '', app(BrsApprovalEvidence::class)->states($latestDirect))
+            || !hash_equals($latestDirect->summary['approval_source_hash'] ?? '', app(BrsApprovalEvidence::class)->sources($latestDirect->cashBook, $statement))) {
+            $gate = 'EXCEPTION_REVIEW';
+            $findings[] = 'Certification withheld. A current, fully balanced two-book run covering this statement is required.';
+        }
+        if (!$erpRows->contains(fn ($r) => $r->expected_date->toDateString() >= $statement->date_from->toDateString())) {
+            $gate = 'CRITICAL_BREAK';
+            $findings[] = 'No ERP payment register for this bank, account and period. Certification withheld.';
+        }
 
         if (! empty($analysis['continuity']['prev']) && $analysis['continuity']['prev']['status'] === 'gap') {
             $gate = 'CRITICAL_BREAK';
@@ -572,6 +587,7 @@ class BrSWorkbenchService
             }
         }
         if ($erpUnpresentedCount > 0) {
+            if ($gate === 'CERTIFIED_READY') $gate = 'EXCEPTION_REVIEW';
             $findings[] = $erpUnpresentedCount.' open ERP cheque/payment instruction(s) unpresented in bank (₹'.\App\Support\Money::format(BankStatementParser::decimal($erpUnpresentedPaise)).').';
         }
         if (! $findings) {

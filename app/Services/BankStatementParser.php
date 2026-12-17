@@ -244,12 +244,9 @@ class BankStatementParser
                     $balanceDiffPaise = $current - $previousBalance - $change;
                     if ($balanceDiffPaise !== 0) {
                         $balanceErrors[] = $rowNo;
-                        $isDisplayRounding = abs($balanceDiffPaise) <= 10 && max(abs($previousBalance), abs($current)) >= 1000000000;
-                        if (! $isDisplayRounding) {
-                            $balanceReviewRows[] = $rowNo;
-                            if ($previousOrdered !== null) {
-                                $balanceReviewRows[] = $previousOrdered['source_row'];
-                            }
+                        $balanceReviewRows[] = $rowNo;
+                        if ($previousOrdered !== null) {
+                            $balanceReviewRows[] = $previousOrdered['source_row'];
                         }
                         $balanceDifferences[] = ['row' => $rowNo, 'expected' => self::decimal($previousBalance + $change), 'actual' => self::decimal($current), 'difference' => self::decimal($balanceDiffPaise)];
                     }

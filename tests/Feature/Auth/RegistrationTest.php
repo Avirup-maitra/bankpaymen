@@ -21,11 +21,11 @@ class RegistrationTest extends TestCase
         $response = $this->post('/register', [
             'name' => 'Test User',
             'email' => 'test@example.com',
-            'password' => 'password',
-            'password_confirmation' => 'password',
+            'password' => 'Test-New!5892Secure',
+            'password_confirmation' => 'Test-New!5892Secure',
         ]);
 
         $this->assertAuthenticated();
-        $response->assertRedirect(route('dashboard', absolute: false));
+        $response->assertRedirect(route(\App\Support\AccessRights::landing(auth()->user()), absolute: false));
     }
 }

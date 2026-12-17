@@ -155,11 +155,8 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
             return true;
         }
         if ($h2hKeys['cms'] && $bm['cms'] && ! array_intersect($h2hKeys['cms'], $bm['cms'])) {
-            // ICICI H2H payment_ref_no (e.g. CMS5619664804) uses a different CMS namespace than statement CMS/001919183384/.
-            // Allow ONLY when both ERP party and H2H beneficiary strictly agree with the bank narration (UTR still fails closed above).
-            if ($this->nameEvidence($em['vendor_upper'], $bm) === null || ! $this->strictBeneficiaryAgrees($em, $bm, $h2h)) {
-                return true;
-            }
+            // Different CMS IDs are not evidence of settlement, even for the same party.
+            return true;
         }
 
         return false;
@@ -196,8 +193,8 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
 
     protected function isPurposeOrPartySplitEligible(array $em, array $bm): bool
     {
-        $ep = $this->purposeKey($em);
-        $bp = $this->bankPurposeKey($bm);
+        $ep = array_key_exists('purpose', $em) ? $em['purpose'] : $this->purposeKey($em);
+        $bp = array_key_exists('purpose', $bm) ? $bm['purpose'] : $this->bankPurposeKey($bm);
         if ($ep !== null && $ep === $bp) {
             return true;
         }
@@ -331,7 +328,6 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
                 }
             }
         }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
 
         // 2. LC / BG Amendment Commission + SFMS families (LCAMD/<ref> AND NTS/<lc-ref> + /BCH companion fees)
         $unclaimedErp = $erp->filter(fn ($e) => ! isset($this->claimedErp[$e->id]));
@@ -412,6 +408,5 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
                 $this->propose($principals[0], array_column($bGroup, 'id'), 'icici_lc_invoice_fee_family', $erp, $bank, $bridge, $er);
             }
         }
-        $this->commitTier($erp, $bank, $bridge, $er, $br);
     }
 }

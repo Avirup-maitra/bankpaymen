@@ -116,13 +116,11 @@ class DirectBrsPeriod
             if ($previousBalance !== null && $balance !== null && $date <= $end && $date >= $start && $balance !== $previousBalance + $movement) {
                 $diffPaise = $balance - $previousBalance - $movement;
                 $breaks[] = ['row' => $line->source_row, 'difference' => BankStatementParser::decimal($diffPaise)];
-                // Preserve exact accounting diff in $breaks for proof_difference, but ignore <= Rs 0.10 IEEE-754 print truncation on balances >= Rs 1 Cr.
-                $isFloatTruncation = abs($diffPaise) <= 10 && max(abs($balance), abs($previousBalance)) >= 1000000000;
-                if (! $isFloatTruncation) {
-                    $reviewRows[$line->source_row] = true;
-                    if ($previousRow !== null) {
-                        $reviewRows[$previousRow] = true;
-                    }
+                // A small source break is still a source break. Transaction tolerance
+                // does not establish that the bank's running balance is correct.
+                $reviewRows[$line->source_row] = true;
+                if ($previousRow !== null) {
+                    $reviewRows[$previousRow] = true;
                 }
             }
             $previousBalance = $balance;

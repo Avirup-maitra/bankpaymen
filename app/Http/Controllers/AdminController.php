@@ -493,6 +493,7 @@ class AdminController extends Controller
                 'entity_type' => 'AccessProfile',
                 'entity_id' => $profile->id,
                 'metadata' => ['name' => $profile->name, 'base_role' => $profile->base_role, 'is_default' => $profile->is_default, 'landing_route' => $profile->landing_route],
+                'ip_address' => request()?->ip(),
             ]);
 
             return $profile;
@@ -516,6 +517,7 @@ class AdminController extends Controller
                 'entity_type' => 'AccessProfile',
                 'entity_id' => $profile->id,
                 'metadata' => ['before' => $before, 'after' => $profile->only(array_keys($before))],
+                'ip_address' => request()?->ip(),
             ]);
         });
 
@@ -532,6 +534,7 @@ class AdminController extends Controller
                 'entity_type' => 'AccessProfile',
                 'entity_id' => $profile->id,
                 'metadata' => ['name' => $profile->name, 'base_role' => $profile->base_role, 'was_default' => $profile->is_default],
+                'ip_address' => request()?->ip(),
             ]);
             $profile->delete();
         });

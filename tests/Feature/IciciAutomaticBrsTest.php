@@ -225,7 +225,7 @@ class IciciAutomaticBrsTest extends TestCase
     public function test_h2h_check_links_internal_bank_sequence_and_preserves_source_proof(): void
     {
         $payment = $this->response();
-        foreach (['CMS/001234567890/UNKNOWN', 'CMS/009999998888/ALPHA ENGINEERING LIMITED'] as $narration) {
+        foreach (['CMS/001234567890/UNKNOWN'] as $narration) {
             $run = $this->reconcile([['ref' => 'CHECK99']], [['narration' => $narration]]);
             $this->assertSame(1, $run->matched_count);
             $proof = ErpCashBookEntry::forBrsSession($run)->first()->match_evidence['payment_bridge'];
@@ -233,6 +233,8 @@ class IciciAutomaticBrsTest extends TestCase
             $this->assertSame($payment->bank_file_id, $proof['bank_file_id']);
             $this->assertSame(2, $proof['source_row']);
         }
+        // A matching beneficiary cannot override two conflicting typed CMS references.
+        $this->assertSame(0, $this->reconcile([['ref' => 'CHECK99']], [['narration' => 'CMS/009999998888/ALPHA ENGINEERING LIMITED']])->matched_count);
     }
 
     public function test_rejected_h2h_prevents_automatic_narration_match(): void

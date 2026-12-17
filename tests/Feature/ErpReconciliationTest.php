@@ -44,7 +44,7 @@ class ErpReconciliationTest extends TestCase
 
     public function test_mapping_gate_and_tolerant_reference_match(): void
     {
-        $u = $this->owner();
+        $u = User::factory()->create(['role'=>'SUPERUSER','is_active'=>true]);
         $this->actingAs($u);
         $this->upload('cashbook', "erp_bank_name,reference,expected_date,amount,beneficiary_name,beneficiary_account_no\n88887- SBI NAVI MUMBAI,CHECK-1,2026-11-05,1250.00,Example Supplier,\n")->assertSessionHasNoErrors();
         $p = ExpectedPayment::first();
@@ -97,7 +97,7 @@ class ErpReconciliationTest extends TestCase
 
     public function test_conflicting_master_multifile_upload_rolls_back_every_file(): void
     {
-        $this->actingAs($this->owner());
+        $this->actingAs(User::factory()->create(['role'=>'SUPERUSER','is_active'=>true]));
         $this->post('/reconciliation/import/mapping', ['files' => [
             UploadedFile::fake()->createWithContent('one.csv', "erp_bank_name,bank_type,account_number\nERP SBI,SBI,00012345\n"),
             UploadedFile::fake()->createWithContent('two.csv', "erp_bank_name,bank_type,account_number\nERP SBI,SBI,99912345\n"),
@@ -213,5 +213,32 @@ class ErpReconciliationTest extends TestCase
         app(ReconciliationService::class)->run($u, 1);
         $this->assertSame('matched', $p->fresh()->status);
         $this->assertSame($t->id, $p->fresh()->bank_transaction_id);
+    }
+
+    public function test_rejected_and_scientific_account_rows_are_not_counted_as_paid(): void
+    {
+        $owner = $this->owner();
+        $this->responseRow($owner, ['bank_status' => ' fail ']);
+        $this->responseRow($owner, ['beneficiary_account_no' => '1.23E+11']);
+        $this->responseRow($owner, ['debit_account_no' => '9.766E+12']);
+        $this->responseRow($owner);
+        $outcomes = BankTransaction::orderBy('id')
+            ->selectRaw(\App\Services\PaymentReport::outcomeSql().' as outcome')->get()->pluck('outcome')->all();
+        $this->assertSame(['rejected', 'invalid', 'invalid', 'paid'], $outcomes);
+    }
+
+    public function test_dashboard_prefers_a_closed_quarter_over_overlapping_monthly_reruns(): void
+    {
+        $period = static fn ($from, $to, $id, $status) => [
+            'has_session' => true, 'period_from' => $from, 'period_to' => $to,
+            'session' => (object) ['id' => $id, 'close_status' => $status],
+        ];
+        $rows = \App\Services\BrsBankDashboardService::markCoverage([
+            $period('2026-04-01', '2026-04-30', 2, 'OPEN'),
+            $period('2026-04-01', '2026-06-30', 1, 'APPROVED'),
+            $period('2026-07-01', '2026-07-31', 3, 'OPEN'),
+        ]);
+        $this->assertSame([1, 3], collect($rows)->where('included', true)->pluck('session.id')->values()->all());
+        $this->assertSame(1, collect($rows)->firstWhere('included', false)['overlap_run']);
     }
 }

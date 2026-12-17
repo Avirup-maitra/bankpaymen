@@ -50,6 +50,11 @@ class BrsCloseWorkflow
         }
 
         return DB::transaction(function () use ($session, $to, $actor, $oracleBatchRef, $note) {
+            // Serialize closes for the same owner, even across separately imported books.
+            User::whereKey($session->user_id)->lockForUpdate()->firstOrFail();
+            $actor->refresh();
+            abort_unless($actor->is_active && $actor->hasAccess('reconciliation.approve')
+                && ($actor->canViewAllData() || $actor->id === $session->user_id), 403);
             $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
             $from = strtoupper((string) ($session->close_status ?: 'OPEN'));
 
@@ -59,23 +64,8 @@ class BrsCloseWorkflow
                 ]);
             }
 
-            if ($to === 'APPROVED') {
-                abort_unless($actor->hasAccess('reconciliation.approve'), 403);
-                if (config('bankfiles.brs_require_maker_checker', false)) {
-                    $makerId = (int) ($session->summary['maker_id'] ?? $session->user_id);
-                    if ($makerId > 0 && $makerId === (int) $actor->id) {
-                        throw ValidationException::withMessages([
-                            'close_status' => 'Maker-checker policy is enabled: a different Finance checker must approve closing this BRS session.',
-                        ]);
-                    }
-                }
-                $adjDiff = $session->summary['adjusted_proof_difference'] ?? null;
-                $adjParsed = $adjDiff !== null ? \App\Support\Money::parse((string) $adjDiff) : null;
-                if ($adjParsed === null || BankStatementParser::paise($adjParsed) !== 0) {
-                    throw ValidationException::withMessages([
-                        'close_status' => 'Adjusted proof difference must be ₹0.00 before approving period close.',
-                    ]);
-                }
+            if (in_array($to, ['APPROVED', 'EXPORTED_TO_ORACLE', 'POSTED'], true)) {
+                $this->assertCloseable($session, $actor, $to);
             }
 
             if ($to === 'POSTED' && trim((string) $oracleBatchRef) === '') {
@@ -114,5 +104,56 @@ class BrsCloseWorkflow
 
             return $session->fresh();
         });
+    }
+
+    private function assertCloseable(DirectBrsSession $session, User $actor, string $to): void
+    {
+        $summary = $session->summary;
+        $deny = static function (string $message): never {
+            throw ValidationException::withMessages(['close_status' => $message]);
+        };
+        if ($to === 'APPROVED' && (int) ($summary['maker_id'] ?? $session->user_id) === (int) $actor->id) {
+            $deny('A different Finance checker must approve period close.');
+        }
+        $evidence = app(BrsApprovalEvidence::class);
+        if (! hash_equals($summary['approval_state_hash'] ?? '', $evidence->states($session))
+            || ! hash_equals($summary['approval_source_hash'] ?? '', $evidence->sources($session->cashBook, $session->statement, true))) {
+            $deny('Inputs, allocation or matching policy changed. Reconcile again before closing.');
+        }
+        foreach (['adjusted_proof_difference', 'erp_source_difference', 'opening_difference', 'statement_breaks_total'] as $key) {
+            $value = \App\Support\Money::parse((string) ($summary[$key] ?? ''));
+            if ($value === null || BankStatementParser::paise($value) !== 0) {
+                $deny("Unverified or non-zero {$key}. Correct the source or opening balance before closing.");
+            }
+        }
+        if (!empty($summary['source_checks']) || !empty($summary['balance_breaks']) || $session->statement->status === 'superseded') {
+            $deny('Resolve all source checks and balance breaks before closing.');
+        }
+        foreach (['direct_brs_erp_states', 'direct_brs_line_states'] as $table) {
+            $open = DB::table($table)->where('direct_brs_session_id', $session->id)
+                ->whereNotIn('brs_status', ['matched','batch_matched','duplicate','out_of_period','unbooked_sweep']);
+            if ($open->where(function ($q) use ($table) {
+                $q->whereNull('resolution_status')->orWhere('resolution_status', '<>', 'timing_difference')
+                    ->orWhereNull('review_note')->orWhereRaw("TRIM(review_note) = ''");
+                if ($table === 'direct_brs_erp_states') {
+                    $q->orWhereNotIn('discrepancy_type', ['no_bank_counterpart','date_mismatch'])->orWhereNull('discrepancy_type');
+                } else {
+                    $q->orWhereNotIn('brs_status', ['unbooked_debit','unbooked_credit']);
+                }
+            })->exists()) {
+                $deny('Resolve outstanding items. Only documented timing differences can carry into the next period.');
+            }
+        }
+        $statement = $session->statement;
+        $others = DirectBrsSession::where('user_id', $session->user_id)
+            ->whereKeyNot($session->id)->whereIn('close_status', ['APPROVED','EXPORTED_TO_ORACLE','POSTED'])
+            ->whereHas('statement', fn ($q) => $q->where('bank_type', $statement->bank_type)
+                ->whereIn('account_number', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number)));
+        foreach ($others->select(['id','summary'])->cursor() as $prior) {
+            if (($prior->summary['period_from'] ?? '') <= $summary['period_to']
+                && ($prior->summary['period_to'] ?? '9999-12-31') >= $summary['period_from']) {
+                $deny("This account already has an overlapping approved period in run #{$prior->id}.");
+            }
+        }
     }
 }
