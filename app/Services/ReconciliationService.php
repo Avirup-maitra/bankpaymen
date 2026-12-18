@@ -48,10 +48,11 @@ class ReconciliationService
             // Phase 1: Collect candidate proposals without mutating claim state greedily.
             $proposals = [];
             $claimOwners = [];
+            $indexedAccounts = [];
 
             foreach ($payments as $payment) {
                 $touchedOwners[$payment->user_id] = true;
-                $proposal = $this->propose($payment, $mappings, $tolerance);
+                $proposal = $this->propose($payment, $mappings, $tolerance, $indexedAccounts);
                 $proposals[$payment->id] = $proposal;
 
                 if (! empty($proposal['claim_key'])) {
@@ -67,7 +68,9 @@ class ReconciliationService
             }
 
             // Phase 2: Verify global uniqueness across the entire run (and any untouched rows) before persisting.
-            $runIds = $payments->pluck('id')->all();
+            // Each run loads all instructions for its visible owners. Only later
+            // inserts can be outside the run. Do not bind every ID for every row.
+            $lastRunId = $payments->last()->id;
             foreach ($payments as $payment) {
                 $proposal = $proposals[$payment->id];
                 $claimKey = $proposal['claim_key'] ?? null;
@@ -88,7 +91,9 @@ class ReconciliationService
 
                 if ($claimKey !== null && ! empty($proposal['transaction'])) {
                     $candidate = $proposal['transaction'];
-                    $externallyClaimed = ExpectedPayment::whereNotIn('id', $runIds)
+                    $externallyClaimed = ExpectedPayment::where('id', '>', $lastRunId)
+                        ->where('user_id', $payment->user_id)
+                        ->where('bank_type', $payment->bank_type)
                         ->whereIn('status', ['matched', 'pending', 'rejected', 'review'])
                         ->whereHas('transaction', function ($q) use ($candidate) {
                             if ($candidate->payment_identity) {
@@ -132,7 +137,7 @@ class ReconciliationService
      * @param  Collection<string, BankAccountMapping>  $mappings
      * @return array{status: string, reason: string, transaction: ?BankTransaction, rule: ?string, claim_key: ?string}
      */
-    private function propose(ExpectedPayment $p, Collection $mappings, int $tolerance): array
+    private function propose(ExpectedPayment $p, Collection $mappings, int $tolerance, array &$indexedAccounts): array
     {
         if ($p->erp_bank_name) {
             $mapping = $mappings[$p->user_id.'|'.$p->erp_bank_name] ?? null;
@@ -167,18 +172,18 @@ class ReconciliationService
 
         // Indexed reference lookup via materialized bank_transaction_references first (no TEXT LIKE scans).
         foreach ($accountNumbers as $acctNo) {
-            app(BrsResponseReferenceIndex::class)->pending($acctNo);
+            if (!isset($indexedAccounts[$acctNo])) {
+                app(BrsResponseReferenceIndex::class)->pending($acctNo);
+                $indexedAccounts[$acctNo] = true;
+            }
         }
         $refKeys = self::referenceLookupKeys((string) $p->reference);
         $indexedIds = $refKeys
             ? DB::table('bank_transaction_references')
                 ->whereIn('account_number', $accountNumbers)
                 ->whereIn('reference_key', $refKeys)
-                ->orderByDesc('bank_transaction_id')
-                ->limit(250)
-                ->pluck('bank_transaction_id')
-                ->all()
-            : [];
+                ->select('bank_transaction_id')
+            : null;
 
         $candidates = $indexedIds
             ? (clone $account)
@@ -211,7 +216,7 @@ class ReconciliationService
 
         if ($candidates->isEmpty()) {
             $raw = trim((string) $p->reference);
-            if ($raw !== '' && (clone $dated)->whereNotIn('debit_account_no', $accountNumbers)
+            if (strlen($raw) >= 6 && (clone $dated)->whereNotIn('debit_account_no', $accountNumbers)
                 ->where(fn ($q) => $q->where('payment_ref_no', $raw)->orWhere('transaction_id', $raw)
                     ->orWhere('customer_ref_no', $raw)->orWhere('instrument_no', $raw))->exists()) {
                 return $this->proposal('account_mismatch', 'Reference belongs to a different debit account.');
@@ -221,9 +226,7 @@ class ReconciliationService
                 $otherAcctIds = DB::table('bank_transaction_references')
                     ->whereNotIn('account_number', $accountNumbers)
                     ->whereIn('reference_key', $refKeys)
-                    ->limit(50)
-                    ->pluck('bank_transaction_id')
-                    ->all();
+                    ->select('bank_transaction_id');
 
                 if ($otherAcctIds && (clone $dated)->whereIn('bank_transactions.id', $otherAcctIds)->exists()) {
                     return $this->proposal('account_mismatch', 'Reference found on a different bank-response debit account. Matching was blocked.');
@@ -274,6 +277,20 @@ class ReconciliationService
         }
 
         $candidate = $candidates->first();
+        // Recheck by proven identity without the original date/reference filters.
+        // A correction can change either field and must supersede old paid evidence.
+        if ($candidate->payment_identity) {
+            $latest = (clone $base)->whereIn('debit_account_no', $accountNumbers)
+                ->where('payment_identity', $candidate->payment_identity)
+                ->where('id', '>', $candidate->id)
+                ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
+                ->latest('id')->first();
+            if ($latest) {
+                $outcome = in_array($latest->outcome, ['rejected', 'pending'], true) ? $latest->outcome : 'review';
+                return $this->proposal($outcome, 'A newer response supersedes the original payment reference or clearing date.',
+                    $latest, 'superseding_response', $this->claimKey($p, $latest));
+            }
+        }
         if ($p->beneficiary_account_no && $candidate->beneficiary_account_no !== $p->beneficiary_account_no) {
             return $this->proposal('review', 'Beneficiary account differs despite the reference match.');
         }
@@ -282,7 +299,7 @@ class ReconciliationService
             return $this->proposal('amount_mismatch', 'Exact reference found, but amounts differ.', $candidate, $rule);
         }
 
-        $claimKey = $candidate->payment_identity ? 'pid:'.$candidate->payment_identity : 'row:'.$candidate->id;
+        $claimKey = $this->claimKey($p, $candidate);
 
         if ($rule === 'amount_date_beneficiary_review') {
             return $this->proposal(
@@ -337,6 +354,13 @@ class ReconciliationService
         }
 
         return array_keys($keys);
+    }
+
+    private function claimKey(ExpectedPayment $payment, BankTransaction $candidate): string
+    {
+        $identity = $candidate->payment_identity ? 'pid:'.$candidate->payment_identity : 'row:'.$candidate->id;
+
+        return $payment->user_id.'|'.$payment->bank_type.'|'.$identity;
     }
 
     private function accountsEquivalent(string $bankType, string $a, string $b): bool

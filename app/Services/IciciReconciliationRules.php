@@ -408,5 +408,53 @@ class IciciReconciliationRules extends AutoBrsRuleEngine
                 $this->propose($principals[0], array_column($bGroup, 'id'), 'icici_lc_invoice_fee_family', $erp, $bank, $bridge, $er);
             }
         }
+
+        // 3. Closed same-day STAT:DTAX statutory pool (Commissioner of Income Tax <-> GIB/.../DTAX/...)
+        // Fires only when all unclaimed DR DTAX rows on both sides of the exact same date conserve paise to 0.00.
+        $dtaxErpByDay = [];
+        $dtaxBlockedDay = [];
+        foreach ($erp as $e) {
+            if (isset($this->claimedErp[$e->id])) {
+                continue;
+            }
+            $em = $this->erpMeta[$e->id];
+            if ($em['dir'] !== 'DR' || ($em['purpose'] ?? $this->purposeKey($em)) !== 'STAT:DTAX') {
+                continue;
+            }
+            if ($em['failed_h2h'] || $em['unpaid_h2h']) {
+                $dtaxBlockedDay[$em['date']] = true;
+                continue;
+            }
+            $dtaxErpByDay[$em['date']][] = $em;
+        }
+        $dtaxBankByDay = [];
+        foreach ($bank as $b) {
+            if (isset($this->claimedBank[$b->id])) {
+                continue;
+            }
+            $bm = $this->bankMeta[$b->id];
+            if ($bm['dir'] !== 'DR' || ($bm['purpose'] ?? $this->bankPurposeKey($bm)) !== 'STAT:DTAX') {
+                continue;
+            }
+            if (isset($this->blockedBankReasons[$b->id])) {
+                $dtaxBlockedDay[$bm['date']] = true;
+                continue;
+            }
+            $dtaxBankByDay[$bm['date']][] = $bm;
+        }
+        foreach ($dtaxErpByDay as $dt => $eList) {
+            if (isset($dtaxBlockedDay[$dt])) {
+                continue;
+            }
+            $bList = $dtaxBankByDay[$dt] ?? [];
+            if (count($eList) < 2 || count($bList) < 2) {
+                continue;
+            }
+            $eSum = array_sum(array_column($eList, 'paise'));
+            $bSum = array_sum(array_column($bList, 'paise'));
+            if ($eSum > 0 && $eSum === $bSum) {
+                $this->propose(array_column($eList, 'id'), array_column($bList, 'id'), 'icici_dtax_daily_pool', $erp, $bank, $bridge, $er);
+            }
+        }
     }
 }

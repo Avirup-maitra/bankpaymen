@@ -590,6 +590,14 @@ class DirectBrsReconciliationService
                 $field => "BRS session #{$session->id} is {$close} and locked against edits.",
             ]);
         }
+        if ($field === 'manual_match' && !hash_equals(
+            $session->summary['approval_state_hash'] ?? '',
+            app(BrsApprovalEvidence::class)->states($session)
+        )) {
+            throw ValidationException::withMessages([
+                $field => 'The saved allocation changed or is missing evidence. Reconcile again before editing manual matches.',
+            ]);
+        }
     }
 
     public function resolveErpDiscrepancy(DirectBrsSession $session, ErpCashBookEntry $entry, string $resolutionStatus, string $note, User $actor): void
@@ -673,6 +681,7 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $ids, $cleanNote, $actor, $reviewToken) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($session, 'approval');
                 app(BrsApprovalEvidence::class)->assertCurrent($session, $actor, $reviewToken);
                 $erpStates = DB::table('direct_brs_erp_states as s')
                     ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
@@ -735,6 +744,7 @@ class DirectBrsReconciliationService
         try {
             return DB::transaction(function () use ($session, $ruleFilter, $allowedRules, $cleanNote, $actor, $reviewToken) {
                 $session = DirectBrsSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+                $this->assertSessionMutable($session, 'approval');
                 app(BrsApprovalEvidence::class)->assertCurrent($session, $actor, $reviewToken);
                 $q = DB::table('direct_brs_erp_states as s')
                     ->join('erp_cash_book_entries as e', 'e.id', '=', 's.erp_cash_book_entry_id')
@@ -1365,7 +1375,7 @@ class DirectBrsReconciliationService
             if (in_array($es->discrepancy_type, ['h2h_rejection_conflict','source_balance_break'], true)) {
                 throw ValidationException::withMessages(['manual_match' => 'Resolve conflicting bank evidence before allocating this payment.']);
             }
-            if (in_array($es->brs_status, ['matched', 'batch_matched', 'out_of_period'], true)) {
+            if (in_array($es->brs_status, ['matched', 'batch_matched', 'duplicate', 'out_of_period'], true)) {
                 throw ValidationException::withMessages(['manual_match' => 'One or more selected ERP entries are already matched or outside the period. Refresh and try again.']);
             }
         }
@@ -1545,7 +1555,7 @@ class DirectBrsReconciliationService
                 $this->assertSessionMutable($session, 'manual_match');
                 $this->assertMakerCheckerSeparation($session, $actor);
                 $fingerprint = $session->summary['approval_source_hash'] ?? '';
-                if ($fingerprint && ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
+                if (! $fingerprint || ! hash_equals($fingerprint, app(BrsApprovalEvidence::class)->sources($session->cashBook, $session->statement, true))) {
                     throw ValidationException::withMessages(['manual_match' => 'Sources, account mapping, H2H responses or matching policy changed. Re-run reconciliation before unmatching.']);
                 }
 

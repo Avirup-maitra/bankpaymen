@@ -146,6 +146,7 @@ abstract class AutoBrsRuleEngine
             'fee_plus_gst', 'icici_fee_plus_gst' => 'Bank fee plus matching 9% CGST and 9% SGST debits matched consolidated ERP fee.',
             'lc_invoice_fee_family', 'icici_lc_invoice_fee_family' => 'LC/BG amendment & fee family conserved exact signed paise.',
             'bank_service_reclass', 'icici_bank_service_reclass', 'sbi_bank_service_reclass' => 'Bank-service reclassification family (DR/CR net) matched statement line on shared service reference.',
+            'icici_dtax_daily_pool' => 'Closed same-day Direct Tax (GIB/DTAX) statutory pool conserved exact signed paise.',
             'sbi_bg_commission_family' => 'SBI BG/TS guarantee charge family (commission, GST, SFMS/postage) matched ERP charge by exact guarantee ID.',
             'sbi_invoice_batch_rtgs_cr' => 'SBI multi-voucher same-invoice inter-office CR batch conserved exact paise against unique ICICI-to-SBI RTGS credit (0-1d).',
             'sbi_nrl_pool_account' => 'Numaligarh Refinery identity appears in both the ERP party and bank narration/reference.',
@@ -156,6 +157,10 @@ abstract class AutoBrsRuleEngine
             'sbi_clearing_gl_suggestion' => 'SBI clearing-GL transfer omits beneficiary/sender name; exact counterpart suggested for manual confirmation.',
             'source_balance_break' => 'Bank statement row borders a running-balance break and is blocked from auto-finalization.',
             'h2h_rejection_conflict' => 'Latest H2H response is rejected/unpaid or conflicts with statement settlement evidence.',
+            'amount_mismatch' => 'The same CMS or UTR has a different amount outside the authorized tolerance.',
+            'date_mismatch' => 'The same CMS or UTR falls outside the permitted clearing window.',
+            'direction_mismatch' => 'The corresponding bank movement is in the opposite direction.',
+            'candidate_limit' => 'The candidate pool is too large to prove a unique allocation safely.',
             'ambiguous_candidates' => 'Multiple eligible bank or ERP counterparts matched within tolerance.',
             'ambiguous_split' => 'Multiple valid bank tranche subsets conserve the ERP paise total.',
             'insufficient_identity' => 'Amount and date overlap exist, but party/reference identity proof is insufficient for auto-finalization.',
@@ -319,9 +324,79 @@ abstract class AutoBrsRuleEngine
                 }
             }
         }
+        $this->indexReferenceLinks();
         foreach ($seed as $p) {
             $this->propose($p['erp'], array_values(array_unique($p['bank'])), $p['rule'], $erp, $bank, $bridge, $er);
         }
+    }
+
+    /**
+     * Keep exact typed references as constraints, never as stand-alone matches.
+     * A uniquely identified line must be inside the allocation even when the
+     * payment is split. A different same-name debit cannot replace that line.
+     */
+    private function indexReferenceLinks(): void
+    {
+        $index = [];
+        foreach ($this->bankMeta as $bid => $bm) {
+            if (isset($this->claimedBank[$bid])) {
+                continue;
+            }
+            foreach (['utrs', 'cms'] as $type) {
+                foreach ($bm[$type] as $value) {
+                    $key = $type.':'.$value;
+                    $index[$key] = isset($index[$key]) ? false : $bid;
+                }
+            }
+        }
+
+        foreach ($this->erpMeta as $eid => $em) {
+            $keys = $this->h2hTypedKeys($em['h2h'] ?? []);
+            foreach ($em['typed_refs'] as $ref) {
+                if ($ref['type'] === 'UTR') {
+                    $keys['utrs'][] = $ref['value'];
+                } elseif ($ref['type'] === 'CMS') {
+                    $keys['cms'][] = ltrim($ref['value'], '0') ?: $ref['value'];
+                }
+            }
+            foreach ($keys as $type => $values) {
+                foreach ($values as $value) {
+                    $bid = $index[$type.':'.$value] ?? null;
+                    if ($bid) {
+                        $this->erpMeta[$eid]['required_bank_ids'][$bid] = true;
+                        $this->bankMeta[$bid]['referenced_by'][$eid] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private function referenceDiscrepancy(array $em, int $tolerance): ?string
+    {
+        $ids = array_keys($em['required_bank_ids'] ?? []);
+        if (!$ids) {
+            return null;
+        }
+        if (count($ids) > 1) {
+            return 'ambiguous_candidates';
+        }
+        $bid = $ids[0];
+        if (isset($this->blockedBankReasons[$bid])) {
+            return $this->blockedBankReasons[$bid];
+        }
+        $bm = $this->bankMeta[$bid];
+        if ($bm['dir'] !== $em['dir']) {
+            return 'direction_mismatch';
+        }
+        if (abs($bm['paise'] - $em['paise']) > $this->amountTolerance) {
+            return 'amount_mismatch';
+        }
+        $days = $bm['day'] - $em['day'];
+        if ($days < -$tolerance || $days > 15) {
+            return 'date_mismatch';
+        }
+
+        return null;
     }
 
     protected function buildErpMeta(ErpCashBookEntry $e, array $bridge): array
@@ -339,7 +414,8 @@ abstract class AutoBrsRuleEngine
             $bgIds = array_values(array_unique($m[1]));
         }
         $svcRefs = [];
-        foreach (StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper) as $r) {
+        $typedRefs = StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper);
+        foreach ($typedRefs as $r) {
             if (($r['type'] ?? '') === 'BANK_SERVICE') {
                 $svcRefs[] = $r['value'];
             }
@@ -347,7 +423,7 @@ abstract class AutoBrsRuleEngine
 
         $failedH2h = false;
         if (! empty($bridge['failed_by_ref'])) {
-            foreach (StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper) as $typedRef) {
+            foreach ($typedRefs as $typedRef) {
                 $rType = strtoupper((string) ($typedRef['type'] ?? ''));
                 $rVal = strtoupper((string) ($typedRef['value'] ?? ''));
                 if ($rVal !== '' && in_array($rType, ['UTR', 'CMS', 'INB'], true) && isset($bridge['failed_by_ref'][$rType.':'.$rVal])) {
@@ -370,9 +446,9 @@ abstract class AutoBrsRuleEngine
             'desc' => $descUpper,
             'inv' => $invUpper,
             'ref' => $refUpper,
-            'typed_refs' => StatementReferences::extract($refUpper.' '.$invUpper),
+            'typed_refs' => $typedRefs,
             'utrs' => array_values(array_map(fn ($r) => $r['value'], array_filter(
-                StatementReferences::extract($refUpper.' '.$invUpper.' '.$descUpper),
+                $typedRefs,
                 fn ($r) => ($r['type'] ?? '') === 'UTR'
             ))),
             'is_emp' => $isEmp,
@@ -1201,15 +1277,18 @@ abstract class AutoBrsRuleEngine
         }
         $eSum = 0;
         $bSum = 0;
+        $erpSet = array_fill_keys($eIds, true);
+        $bankSet = array_fill_keys($bIds, true);
         foreach ($eIds as $id) {
-            if (isset($this->claimedErp[$id])) {
+            if (isset($this->claimedErp[$id]) || array_diff_key($this->erpMeta[$id]['required_bank_ids'] ?? [], $bankSet)) {
                 return;
             }
             $em = $this->erpMeta[$id];
             $eSum += ($em['dir'] === 'DR' ? 1 : -1) * $em['paise'];
         }
         foreach ($bIds as $id) {
-            if (isset($this->claimedBank[$id]) || isset($this->blockedBankReasons[$id])) {
+            if (isset($this->claimedBank[$id]) || isset($this->blockedBankReasons[$id])
+                || array_diff_key($this->bankMeta[$id]['referenced_by'] ?? [], $erpSet)) {
                 return;
             }
             $bm = $this->bankMeta[$id];
@@ -1282,6 +1361,24 @@ abstract class AutoBrsRuleEngine
             $members = array_fill_keys($group['bank_ids'], true);
             foreach ($group['erp_ids'] as $eid) {
                 foreach (array_intersect_key($singles[$eid] ?? [], $members) as $idx) {
+                    unset($this->proposals[$idx]);
+                }
+            }
+        }
+        // A closed exact same-day STAT:DTAX pool absorbs contained non-H2H sub-proposals so it does not self-collide.
+        foreach ($this->proposals as $poolGroup) {
+            if ($poolGroup['rule'] !== 'icici_dtax_daily_pool' || $poolGroup['delta'] !== 0) {
+                continue;
+            }
+            $poolErps = array_fill_keys($poolGroup['erp_ids'], true);
+            $poolBanks = array_fill_keys($poolGroup['bank_ids'], true);
+            foreach ($this->proposals as $idx => $p) {
+                if ($p === $poolGroup || $p['delta'] !== 0 || ! empty($p['payment_ids'])) {
+                    continue;
+                }
+                $erpInside = ! array_diff_key(array_fill_keys($p['erp_ids'], true), $poolErps);
+                $bankInside = ! array_diff_key(array_fill_keys($p['bank_ids'], true), $poolBanks);
+                if ($erpInside && $bankInside) {
                     unset($this->proposals[$idx]);
                 }
             }
@@ -1448,6 +1545,7 @@ abstract class AutoBrsRuleEngine
                 fn ($bm) => abs($bm['day'] - $em['day']) <= max($tolerance, 15)
             ));
 
+            $reason ??= $this->referenceDiscrepancy($em, $tolerance);
             if ($reason === null) {
                 if ($em['failed_h2h'] || $em['unpaid_h2h']) {
                     $reason = 'h2h_rejection_conflict';
@@ -1466,10 +1564,16 @@ abstract class AutoBrsRuleEngine
             }
 
             // Build clean 1:1 / 1:N suggested candidates for Side-by-Side Manual Match UI
-            if (! $candIds && $reason !== 'h2h_rejection_conflict' && $reason !== 'source_balance_break') {
+            if ($existingCand && isset($this->bankMeta[$existingCand])
+                && (isset($this->blockedBankReasons[$existingCand]) || $this->referenceConflict($em, $this->bankMeta[$existingCand]))) {
+                $candIds = [];
+                $suggRule = null;
+            }
+            if (! $candIds && !in_array($reason, ['h2h_rejection_conflict', 'source_balance_break', 'amount_mismatch', 'date_mismatch'], true)) {
                 $primarySame = array_values(array_filter(
                     $sameAmtCands,
-                    fn ($bm) => ! isset($this->blockedBankReasons[$bm['id']]) && abs($bm['day'] - $em['day']) <= $tolerance
+                    fn ($bm) => !isset($this->blockedBankReasons[$bm['id']]) && !$this->referenceConflict($em, $bm)
+                        && abs($bm['day'] - $em['day']) <= $tolerance
                 ));
                 if (count($primarySame) === 1) {
                     $candIds = [$primarySame[0]['id']];

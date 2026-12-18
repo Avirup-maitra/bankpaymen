@@ -219,4 +219,9 @@
     </section>
     @endif
 </div>
+@if($statements->getCollection()->contains(fn ($s) => in_array($s->status, ['queued', 'running'], true)))
+<script>
+setTimeout(() => { window.location.reload(); }, 8000);
+</script>
+@endif
 </x-app-layout>

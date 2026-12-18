@@ -515,12 +515,12 @@
                     <div id="brs-mm-erp-days" class="brs-mm-day-strip" aria-label="Filter ERP by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-erp-table">
-                            <thead><tr><th class="brs-mm-check-col"></th><th>Date / Row</th><th>Party & Ref</th><th class="num">Dir / Amount</th></tr></thead>
+                            <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>Date / Row</th><th>Party & Ref</th><th class="num">Dir / Amount</th></tr></thead>
                             <tbody>
                             @forelse($erpRows as $erp)
                                 @php $erpPaise = \App\Services\BankStatementParser::paise((string)$erp->amount) * ($erp->bank_direction === 'DR' ? 1 : -1); @endphp
                                 <tr data-mm-row="erp-{{ $erp->id }}" data-mm-date="{{ $erp->entry_date->format('Y-m-d') }}" data-mm-date-label="{{ $erp->entry_date->format('d M') }}" class="brs-mm-clickable-row">
-                                    <td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="erp" data-id="{{ $erp->id }}" data-paise="{{ $erpPaise }}" data-label="Row {{ $erp->source_row }} ({{ \App\Support\Money::format($erp->amount) }})"></td>
+                                    @can('reconciliation.approve')<td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="erp" data-id="{{ $erp->id }}" data-paise="{{ $erpPaise }}" data-label="Row {{ $erp->source_row }} ({{ \App\Support\Money::format($erp->amount) }})"></td>@endcan
                                     <td><strong>{{ $erp->entry_date->format('d M Y') }}</strong><small>Row {{ $erp->source_row }} · {{ $erpStatuses[$erp->brs_status] ?? $erp->brs_status }}</small></td>
                                     <td>
                                         <div><strong>{{ $erp->vendor_name ?: '—' }}</strong></div>
@@ -543,7 +543,7 @@
                                     </td>
                                 </tr>
                             @empty
-                                <tr><td colspan="4" class="empty-results">No open ERP rows match this filter.</td></tr>
+                                <tr><td colspan="@can('reconciliation.approve') 4 @else 3 @endcan" class="empty-results">No open ERP rows match this filter.</td></tr>
                             @endforelse
                             </tbody>
                         </table>
@@ -576,7 +576,7 @@
                     <div id="brs-mm-bank-days" class="brs-mm-day-strip" aria-label="Filter Bank by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-bank-table">
-                            <thead><tr><th class="brs-mm-check-col"></th><th>Date / Row</th><th>Narration & ID</th><th class="num">Dir / Amount</th></tr></thead>
+                            <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>Date / Row</th><th>Narration & ID</th><th class="num">Dir / Amount</th></tr></thead>
                             <tbody>
                             @forelse($stmtRows as $stState)
                                 @php
@@ -585,7 +585,7 @@
                                 @endphp
                                 @if($sl)
                                 <tr data-mm-row="bank-{{ $sl->id }}" data-mm-date="{{ $sl->value_date->format('Y-m-d') }}" data-mm-date-label="{{ $sl->value_date->format('d M') }}" class="brs-mm-clickable-row">
-                                    <td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="bank" data-id="{{ $sl->id }}" data-paise="{{ $bankPaise }}" data-label="Row {{ $sl->source_row }} ({{ \App\Support\Money::format($sl->amount) }})"></td>
+                                    @can('reconciliation.approve')<td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="bank" data-id="{{ $sl->id }}" data-paise="{{ $bankPaise }}" data-label="Row {{ $sl->source_row }} ({{ \App\Support\Money::format($sl->amount) }})"></td>@endcan
                                     <td><strong>{{ $sl->value_date->format('d M Y') }}</strong><small>Row {{ $sl->source_row }}</small></td>
                                     <td>
                                         <small>{{ $sl->statement_transaction_id ?: 'No ID' }}</small>
@@ -599,7 +599,7 @@
                                 </tr>
                                 @endif
                             @empty
-                                <tr><td colspan="4" class="empty-results">No open Bank rows match this filter.</td></tr>
+                                <tr><td colspan="@can('reconciliation.approve') 4 @else 3 @endcan" class="empty-results">No open Bank rows match this filter.</td></tr>
                             @endforelse
                             </tbody>
                         </table>

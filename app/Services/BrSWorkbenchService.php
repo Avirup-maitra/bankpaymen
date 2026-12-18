@@ -180,7 +180,7 @@ class BrSWorkbenchService
         // Account continuity peers for this statement
         $peers = BankStatement::where('user_id', $statement->user_id)
             ->where('bank_type', $statement->bank_type)
-            ->where('account_number', $statement->account_number)
+            ->whereIn('account_number', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
             ->where('status', '<>', 'superseded')
             ->orderBy('date_from')
             ->orderBy('id')
@@ -244,13 +244,12 @@ class BrSWorkbenchService
     {
         $statements = BankStatement::visible($user)
             ->where('status', '<>', 'superseded')
-            ->orderBy('account_number')
             ->orderBy('date_from')
             ->orderBy('id')
             ->get();
 
         $chains = [];
-        foreach ($statements->groupBy(fn (BankStatement $s) => $s->user_id.'|'.$s->bank_type.'|'.$s->account_number) as $items) {
+        foreach ($statements->groupBy(fn (BankStatement $s) => $this->accountKey($s->user_id, $s->bank_type, $s->account_number)) as $items) {
             $nodes = [];
             $prev = null;
             foreach ($items as $curr) {
@@ -279,6 +278,70 @@ class BrSWorkbenchService
         }
 
         return $chains;
+    }
+
+    private function accountKey(int $owner, string $bank, string $account): string
+    {
+        $numbers = DirectBrsPaymentBridge::accountNumbersForBank($bank, $account);
+        sort($numbers, SORT_STRING);
+
+        return $owner.'|'.$bank.'|'.($numbers[0] ?? $account);
+    }
+
+    /** Only mutually unique clearances may reduce outstanding amounts in either report. */
+    private function statementClearances(iterable $payments, iterable $lines, int $tolerance, ?BankStatement $statement = null): array
+    {
+        $index = $unique = $contested = [];
+        foreach ($payments as $p) {
+            if (!$p->debit_account_no || !$p->bank_type || !$p->expected_date || !$p->reference) {
+                continue;
+            }
+            $key = $this->accountKey($p->user_id, $p->bank_type, $p->debit_account_no).'|'.$p->amount.'|';
+            $reference = strtoupper(trim($p->reference));
+            if (preg_match('/^(CMS|UTR|INFT|GIB|BIL)[ \/:#-]*([A-Z0-9]{5,35})$/D', $reference, $parts)) {
+                $reference = $parts[1].':'.$parts[2];
+            }
+            $index[$key.$reference][$p->id] = $p;
+        }
+        if (!$index) {
+            return [];
+        }
+        foreach ($lines as $line) {
+            $stmt = $statement ?? $line->statement;
+            if (!$stmt || !$line->value_date || in_array($line->status, ['duplicate', 'return_review', 'payment_status', 'ambiguous', 'review'], true)
+                || in_array($line->source_row, $stmt->controls['balance_review_rows'] ?? [], true)) {
+                continue;
+            }
+            $key = $this->accountKey($stmt->user_id, $stmt->bank_type, $stmt->account_number).'|'.$line->amount.'|';
+            $eligible = [];
+            foreach ($line->references ?? [] as $ref) {
+                $value = strtoupper(trim((string) ($ref['value'] ?? '')));
+                $type = $ref['type'] ?? '';
+                if ($value === '' || $type === 'BANK_SERVICE') {
+                    continue;
+                }
+                $keys = [$type.':'.$value, $value];
+                if ($type === 'CMS' && strlen(ltrim($value, '0')) >= 5) {
+                    $keys[] = ltrim($value, '0');
+                }
+                foreach ($keys as $refKey) {
+                    foreach ($index[$key.$refKey] ?? [] as $p) {
+                        if (abs($line->value_date->diffInDays($p->expected_date)) <= $tolerance) {
+                            $eligible[$p->id] = $p;
+                        }
+                    }
+                }
+            }
+            foreach ($eligible as $id => $p) {
+                if (count($eligible) !== 1 || isset($unique[$id]) || !in_array($p->status, ['pending', 'unmatched'], true)) {
+                    $contested[$id] = true;
+                    continue;
+                }
+                $unique[$id] = $line;
+            }
+        }
+
+        return array_diff_key($unique, $contested);
     }
 
     /**
@@ -325,76 +388,37 @@ class BrSWorkbenchService
                 $buckets[$bucketKey]['paise'] += $paise;
 
                 if ($p->debit_account_no) {
-                    $neededAccounts[$p->debit_account_no] = true;
-                }
-            }
-        }
-
-        // Index active BankStatementLine debits by owner|account|normalized-ref for read-only 3-way verification
-        $stmtRefIndex = [];
-        if ($neededAccounts) {
-            $stmtLines = BankStatementLine::whereNull('duplicate_of_id')
-                ->where('direction', 'DR')
-                ->whereHas('statement', fn ($q) => $q
-                    ->when(! $user->canViewAllData(), fn ($s) => $s->where('user_id', $user->id))
-                    ->where('status', '<>', 'superseded')
-                    ->whereIn('account_number', array_keys($neededAccounts)))
-                ->with('statement:id,user_id,bank_type,account_number,original_filename')
-                ->select(['id', 'bank_statement_id', 'source_row', 'value_date', 'amount', 'references', 'status'])
-                ->get();
-
-            foreach ($stmtLines as $line) {
-                $stmt = $line->statement;
-                if (! $stmt) {
-                    continue;
-                }
-                foreach ($line->references ?? [] as $ref) {
-                    $val = strtoupper(trim((string) ($ref['value'] ?? '')));
-                    if ($val === '' || ($ref['type'] ?? '') === 'BANK_SERVICE') {
-                        continue;
-                    }
-                    $keys = [$val];
-                    if (($ref['type'] ?? '') === 'CMS') {
-                        $trimmed = ltrim($val, '0');
-                        if (strlen($trimmed) >= 5) {
-                            $keys[] = $trimmed;
-                        }
-                    }
-                    foreach ($keys as $k) {
-                        $stmtRefIndex[$stmt->user_id.'|'.$stmt->account_number.'|'.$k][] = $line;
+                    foreach (DirectBrsPaymentBridge::accountNumbersForBank((string) $p->bank_type, $p->debit_account_no) as $account) {
+                        $neededAccounts[$account] = true;
                     }
                 }
             }
         }
 
         $statementHints = [];
-        $clearedInStmtOnlyCount = 0;
         $clearedInStmtOnlyPaise = 0;
-
-        foreach ($payments as $p) {
-            if ($p->status === 'matched' || ! $p->debit_account_no) {
-                continue;
-            }
-            $refUpper = strtoupper(trim((string) $p->reference));
-            $candidates = $stmtRefIndex[$p->user_id.'|'.$p->debit_account_no.'|'.$refUpper] ?? [];
-            if (! $candidates && preg_match('/^(?:CMS|UTR|INFT|GIB|BIL)[\/:#-]?([A-Z0-9]{5,35})$/', $refUpper, $m)) {
-                $candidates = $stmtRefIndex[$p->user_id.'|'.$p->debit_account_no.'|'.$m[1]] ?? [];
-            }
-            foreach ($candidates as $cand) {
-                if ($cand->amount === $p->amount && abs($cand->value_date->diffInDays($p->expected_date)) <= $tolerance) {
-                    $statementHints[$p->id] = [
-                        'statement_id' => $cand->bank_statement_id,
-                        'line_id' => $cand->id,
-                        'source_row' => $cand->source_row,
-                        'value_date' => $cand->value_date->format('d M Y'),
-                        'statement_file' => $cand->statement?->original_filename,
-                    ];
-                    $clearedInStmtOnlyCount++;
-                    $clearedInStmtOnlyPaise += BankStatementParser::paise($p->amount);
-                    break;
-                }
+        if ($neededAccounts) {
+            $stmtLines = BankStatementLine::whereNull('duplicate_of_id')
+                ->where('direction', 'DR')
+                ->whereHas('statement', fn ($q) => $q
+                    ->when(! $user->canViewAllData(), fn ($s) => $s->where('user_id', $user->id))
+                    ->where('status', '<>', 'superseded')
+                    ->whereIn('account_number', array_map('strval', array_keys($neededAccounts))))
+                ->with('statement:id,user_id,bank_type,account_number,original_filename,controls')
+                ->select(['id', 'bank_statement_id', 'source_row', 'value_date', 'amount', 'references', 'status'])
+                ->lazyById(500);
+            foreach ($this->statementClearances($payments, $stmtLines, $tolerance) as $id => $line) {
+                $statementHints[$id] = [
+                    'statement_id' => $line->bank_statement_id,
+                    'line_id' => $line->id,
+                    'source_row' => $line->source_row,
+                    'value_date' => $line->value_date->format('d M Y'),
+                    'statement_file' => $line->statement->original_filename,
+                ];
+                $clearedInStmtOnlyPaise += BankStatementParser::paise($line->amount);
             }
         }
+        $clearedInStmtOnlyCount = count($statementHints);
 
         $chains = $this->accountContinuityChains($user);
 
@@ -485,23 +509,12 @@ class BrSWorkbenchService
             ->where('bank_type', $statement->bank_type)
             ->whereIn('debit_account_no', DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number))
             ->whereDate('expected_date', '<=', $statement->date_to->toDateString())
-            ->select(['id', 'reference', 'amount', 'expected_date', 'status'])
+            ->select(['id', 'user_id', 'bank_type', 'debit_account_no', 'reference', 'amount', 'expected_date', 'status'])
             ->get();
 
-        // Build statement debit lookup for this statement specifically
-        $stmtRefLookup = [];
-        foreach ($statement->lines()->whereNull('duplicate_of_id')->where('direction', 'DR')->select(['id', 'value_date', 'amount', 'references'])->cursor() as $sl) {
-            foreach ($sl->references ?? [] as $ref) {
-                $val = strtoupper(trim((string) ($ref['value'] ?? '')));
-                if ($val === '' || ($ref['type'] ?? '') === 'BANK_SERVICE') {
-                    continue;
-                }
-                $stmtRefLookup[$val][] = $sl;
-                if (($ref['type'] ?? '') === 'CMS' && strlen(ltrim($val, '0')) >= 5) {
-                    $stmtRefLookup[ltrim($val, '0')][] = $sl;
-                }
-            }
-        }
+        $lines = $statement->lines()->whereNull('duplicate_of_id')->where('direction', 'DR')
+            ->select(['id', 'source_row', 'status', 'value_date', 'amount', 'references'])->cursor();
+        $clearances = $this->statementClearances($erpRows, $lines, $tolerance, $statement);
 
         foreach ($erpRows as $erp) {
             $p = BankStatementParser::paise($erp->amount);
@@ -509,19 +522,7 @@ class BrSWorkbenchService
                 $erpMatchedPaise += $p;
                 continue;
             }
-            $refUpper = strtoupper(trim((string) $erp->reference));
-            $cands = $stmtRefLookup[$refUpper] ?? [];
-            if (! $cands && preg_match('/^(?:CMS|UTR|INFT|GIB|BIL)[\/:#-]?([A-Z0-9]{5,35})$/', $refUpper, $m)) {
-                $cands = $stmtRefLookup[$m[1]] ?? [];
-            }
-            $clearedInStmt = false;
-            foreach ($cands as $c) {
-                if ($c->amount === $erp->amount && abs($c->value_date->diffInDays($erp->expected_date)) <= $tolerance) {
-                    $clearedInStmt = true;
-                    break;
-                }
-            }
-            if ($clearedInStmt) {
+            if (isset($clearances[$erp->id])) {
                 $erpClearedStmtOnlyCount++;
                 $erpClearedStmtOnlyPaise += $p;
             } else {

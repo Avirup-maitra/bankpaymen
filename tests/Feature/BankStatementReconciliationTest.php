@@ -773,4 +773,60 @@ class BankStatementReconciliationTest extends TestCase
             \Illuminate\Support\Facades\File::deleteDirectory($tmpRoot);
         }
     }
+
+    public function test_statement_matches_sbi_cbs_padding_without_reusing_it_as_a_new_account(): void
+    {
+        $s = $this->statement();
+        $s->update(['bank_type' => 'SBI', 'account_number' => '00000010945133624']);
+        $payment = $this->payment(['debit_account_no' => '10945133624']);
+        $payment->file->update(['bank_type' => 'SBI']);
+        $this->assertSame('matched', $this->runStatement($s)->status);
+        $s->update(['account_number' => '10945133624']);
+        $this->assertSame('matched', $this->runStatement($s)->status);
+        $this->assertSame(1, DB::table('statement_payment_claims')->count());
+    }
+
+    public function test_later_rejection_cannot_disappear_when_the_payment_reference_or_date_changes(): void
+    {
+        $s = $this->statement();
+        $identity = str_repeat('d', 64);
+        $this->payment(['payment_identity' => $identity]);
+        $this->payment(['payment_identity' => $identity, 'payment_ref_no' => 'CMS008888888888',
+            'liquidation_date' => '2026-05-20', 'bank_status' => 'FAIL']);
+        $line = $this->runStatement($s);
+        $this->assertSame('payment_status', $line->status);
+        $this->assertNull($line->bank_transaction_id);
+        $this->assertDatabaseCount('statement_payment_claims', 0);
+    }
+
+    public function test_one_debit_cannot_clear_two_erp_instructions_or_another_bank_in_workbench_totals(): void
+    {
+        $s = $this->statement();
+        $service = app(\App\Services\BrSWorkbenchService::class);
+        $row = ['user_id' => $this->owner->id, 'batch_id' => 'verify', 'reference' => 'CMS001234567890',
+            'bank_type' => 'SBI', 'debit_account_no' => '00012345', 'amount' => '1250.00',
+            'beneficiary_name' => 'Example Supplier', 'beneficiary_account_no' => '', 'expected_date' => '2026-05-02', 'status' => 'unmatched'];
+        $first = \App\Models\ExpectedPayment::create($row);
+        $this->assertSame(0, $service->erpCashBookAnalytics($this->owner)['cleared_stmt_only_count']);
+        $first->update(['bank_type' => 'ICICI']);
+        $this->assertSame(1, $service->erpCashBookAnalytics($this->owner)['cleared_stmt_only_count']);
+        \App\Models\ExpectedPayment::create(array_replace($row, ['bank_type' => 'ICICI', 'batch_id' => 'another', 'reference' => 'CMS/001234567890']));
+        $this->assertSame(0, $service->erpCashBookAnalytics($this->owner)['cleared_stmt_only_count']);
+        $this->assertSame(2, $service->buildFormalBrsProof($s)['erp_unpresented_count']);
+    }
+
+    public function test_statement_rerun_preserves_parser_balance_break_neighbours_in_posting_order(): void
+    {
+        $s = $this->statement([
+            ['1', 'S1', '02/05/2026', '', '-', 'CMS/001234567890/EXAMPLE', 'DR', '1250', '8750'],
+            ['2', 'S2', '02/05/2026', '', '-', 'OTHER', 'DR', '250', '8500'],
+            ['3', 'S3', '02/05/2026', '', '-', 'OTHER', 'DR', '100', '8400'],
+        ]);
+        $s->update(['controls' => array_replace($s->controls, [
+            'balance_break_rows' => [5], 'balance_review_rows' => [5, 3], 'order_basis' => 'posted_timestamp',
+        ])]);
+        $this->payment();
+        $this->assertSame('review', $this->runStatement($s)->status);
+        $this->assertEqualsCanonicalizing([3, 5], $s->fresh()->controls['balance_review_rows']);
+    }
 }

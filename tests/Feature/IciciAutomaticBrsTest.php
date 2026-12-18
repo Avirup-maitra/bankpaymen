@@ -635,4 +635,54 @@ class IciciAutomaticBrsTest extends TestCase
         $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
         $this->assertSame('manual_action', ErpCashBookEntry::forBrsSession($run)->where('invoice_num', 'COM-ROUND')->firstOrFail()->brs_status);
     }
+
+    public function test_cms_in_erp_description_blocks_conflicting_party_match(): void
+    {
+        $run = $this->reconcile([['description' => 'Settlement CMS/001111111111']], [[]]);
+        $this->assertSame(0, $run->matched_count);
+        $entry = ErpCashBookEntry::forBrsSession($run)->firstOrFail();
+        $this->assertNull($entry->matched_statement_line_id);
+        $this->assertEmpty($entry->match_evidence['candidate_bank_line_ids'] ?? []);
+    }
+
+    public function test_manual_allocation_cannot_reseal_an_altered_session(): void
+    {
+        $this->owner->forceFill(['permission_overrides' => ['reconciliation.approve' => true]])->save();
+        $run = $this->reconcile([['party' => 'ERP UNKNOWN']], [['narration' => 'BANK UNKNOWN']]);
+        $entry = $run->cashBook->entries()->firstOrFail();
+        $line = $run->statement->lines()->firstOrFail();
+        $run->lineStates()->update(['match_rule' => 'unexpected_change']);
+        $this->actingAs($this->owner)->post(route('brs.manual-match', $run), [
+            'erp_entry_ids' => [$entry->id], 'bank_line_ids' => [$line->id], 'manual_note' => 'Checked remittance advice',
+        ])->assertSessionHasErrors('manual_match');
+        $this->assertSame(0, $run->fresh()->matched_count);
+    }
+
+    public function test_verified_reference_with_wrong_amount_is_not_a_missing_bank_payment(): void
+    {
+        $run = $this->reconcile([['ref' => 'CMS/009900001234']], [['amount' => '101.01']]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('amount_mismatch', ErpCashBookEntry::forBrsSession($run)->firstOrFail()->discrepancy_type);
+    }
+
+    public function test_exact_reference_cannot_be_displaced_by_an_unreferenced_equal_amount(): void
+    {
+        $run = $this->reconcile([['ref' => 'CMS/009900001234']], [
+            ['amount' => '150.00'],
+            ['narration' => 'ALPHA ENGINEERING LIMITED'],
+        ]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('amount_mismatch', ErpCashBookEntry::forBrsSession($run)->firstOrFail()->discrepancy_type);
+    }
+
+    public function test_latest_rejection_follows_the_original_invoice_even_after_rekeying(): void
+    {
+        $identity = str_repeat('e', 64);
+        $this->response(['payment_identity' => $identity, 'invoice_id' => 'INV-1', 'payment_ref_no' => 'CMS009900001234']);
+        $this->response(['payment_identity' => $identity, 'bank_status' => 'FAIL', 'instrument_no' => 'CORRECTED',
+            'invoice_id' => 'REVISED', 'payment_ref_no' => 'CMS004444555566', 'liquidation_date' => '2026-06-20']);
+        $run = $this->reconcile([[]], [[]]);
+        $this->assertSame(0, $run->matched_count);
+        $this->assertSame('h2h_rejection_conflict', ErpCashBookEntry::forBrsSession($run)->firstOrFail()->discrepancy_type);
+    }
 }

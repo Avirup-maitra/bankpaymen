@@ -77,8 +77,7 @@ class StatementReconciliationService
                 }
                 // Reruns upgrade old imports from retained source narration without changing the source hash.
                 $wanted = [];
-                $affected = [];
-                $previous = null;
+                $affected = $statement->controls['balance_review_rows'] ?? [];
                 $breaks = array_fill_keys($statement->controls['balance_break_rows'] ?? [], true);
                 foreach ($lines as $line) {
                     $line->references = StatementReferences::extract($line->narration);
@@ -87,13 +86,21 @@ class StatementReconciliationService
                             $wanted[$key] = true;
                         }
                     }
-                    if (isset($breaks[$line->source_row])) {
-                        $affected[] = $line->source_row;
-                        if ($previous !== null) {
-                            $affected[] = $previous;
+                }
+                // File order can differ from posting order. Preserve the parser's exact
+                // neighbours, reconstructing them only for older statement controls.
+                if ($breaks && !$affected) {
+                    $duplicates = array_fill_keys(array_column($statement->controls['in_file_duplicate_rows'] ?? [], 'row'), true);
+                    $previous = null;
+                    foreach (BankStatementOrder::orderLines($lines, $duplicates)['lines'] as $ordered) {
+                        if (isset($breaks[$ordered->source_row])) {
+                            $affected[] = $ordered->source_row;
+                            if ($previous !== null) {
+                                $affected[] = $previous;
+                            }
                         }
+                        $previous = $ordered->source_row;
                     }
-                    $previous = $line->source_row;
                 }
                 $statement->controls = array_replace($statement->controls, ['balance_review_rows' => array_values(array_unique($affected)), 'matching_rule_version' => StatementReferences::VERSION]);
                 $index = [];
@@ -102,12 +109,14 @@ class StatementReconciliationService
                 $start = $statement->date_from->copy()->subDays($tolerance)->startOfDay();
                 $end = $statement->date_to->copy()->addDays($tolerance + 1)->startOfDay();
                 // Owner, bank and exact debit account constrain SQL before references are considered.
-                BankTransaction::where('debit_account_no', $statement->account_number)
+                $accounts = DirectBrsPaymentBridge::accountNumbersForBank($statement->bank_type, $statement->account_number);
+                $history = BankTransaction::whereIn('debit_account_no', $accounts)
                     ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome');
+                (clone $history)
                     ->whereRaw('COALESCE(liquidation_date, transaction_date) >= ?', [$start->toDateString()])
                     ->whereRaw('COALESCE(liquidation_date, transaction_date) < ?', [$end->toDateString()])
-                    ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                     ->chunkById(1000, function ($rows) use (&$index, &$candidates, &$candidateLookups, $wanted, $statement) {
                         foreach ($rows as $payment) {
                             // Freeze v1 allocation identity so existing claims remain effective after this upgrade.
@@ -130,8 +139,40 @@ class StatementReconciliationService
                             $candidates[$key] = $payment;
                         }
                     });
+                // The most recent response can change its date or lose the exact
+                // reference. Never let that resurrect an earlier paid outcome.
+                $identities = [];
+                foreach ($candidates as $candidate) {
+                    if ($candidate->payment_identity) {
+                        $identities[$candidate->payment_identity] = true;
+                    }
+                }
+                $latest = [];
+                foreach (array_chunk(array_keys($identities), 400) as $chunk) {
+                    (clone $history)->whereIn('payment_identity', $chunk)
+                        ->chunkById(500, function ($rows) use (&$latest) {
+                            foreach ($rows as $row) {
+                                $latest[$row->payment_identity] = $row;
+                            }
+                        });
+                }
+                foreach ($candidates as $key => $candidate) {
+                    $newest = $latest[$candidate->payment_identity] ?? null;
+                    if (!$newest || $newest->id <= $candidate->id) {
+                        continue;
+                    }
+                    if ($newest->outcome !== 'paid') {
+                        $candidate->outcome = $newest->outcome;
+                        $candidate->superseding_id = $newest->id;
+                    } elseif ($candidate->invoice_id === $newest->invoice_id) {
+                        foreach ($candidateLookups[$key] as $lookup) {
+                            unset($index[$lookup][$key]);
+                        }
+                        unset($candidates[$key]);
+                    }
+                }
                 $returns = [];
-                BankStatementLine::whereHas('statement', fn ($q) => $q->where('user_id', $statement->user_id)->where('bank_type', $statement->bank_type)->where('account_number', $statement->account_number)->where('status', '<>', 'superseded'))
+                BankStatementLine::whereHas('statement', fn ($q) => $q->where('user_id', $statement->user_id)->where('bank_type', $statement->bank_type)->whereIn('account_number', $accounts)->where('status', '<>', 'superseded'))
                     ->whereBetween('value_date', [$start->toDateString(), $end->copy()->subDay()->toDateString()])
                     ->where(fn ($q) => $q->where('direction', 'CR')->orWhere('status', 'return_review'))
                     ->chunkById(1000, function ($rows) use (&$returns) {
@@ -326,6 +367,9 @@ class StatementReconciliationService
         }
         $key = array_key_first($exact);
         $payment = $exact[$key];
+        if ($payment->superseding_id) {
+            $evidence['latest_response_id'] = $payment->superseding_id;
+        }
         if ($payment->outcome !== 'paid') {
             return $this->result('payment_status', 'Reference and amount agree, but the payment response is not successful. Current outcome: '.$payment->outcome.'.', $evidence);
         }

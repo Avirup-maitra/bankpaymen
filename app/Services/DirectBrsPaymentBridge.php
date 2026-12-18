@@ -48,6 +48,7 @@ class DirectBrsPaymentBridge
             app(BrsResponseReferenceIndex::class)->pending($acctNo);
         }
         $history = [];
+        $linkedRows = [];
         // Run per-column indexed queries (debit_account_no, col) so production MySQL uses B-tree range scans across large H2H archives.
         foreach (['invoice_id', 'transaction_id', 'instrument_no', 'payment_ref_no', 'customer_ref_no'] as $col) {
             foreach (array_chunk(array_keys($wanted), 250) as $keys) {
@@ -56,9 +57,12 @@ class DirectBrsPaymentBridge
                         ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
                     ->whereIn($col, $keys)
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
-                    ->chunkById(500, function ($rows) use (&$history, $statement) {
+                    ->chunkById(500, function ($rows) use (&$history, &$linkedRows, $statement) {
                         foreach ($rows as $payment) {
                             $identity = $payment->payment_identity ?: PaymentHistory::identity($payment, $statement->bank_type) ?: 'row:'.$payment->id;
+                            if ($payment->payment_identity) {
+                                $linkedRows[$payment->id] = $payment;
+                            }
                             if (! isset($history[$identity]) || $history[$identity]->id < $payment->id) {
                                 $history[$identity] = $payment;
                             }
@@ -75,9 +79,12 @@ class DirectBrsPaymentBridge
                         ->select('bank_transaction_id')->whereIn('account_number', $accountNumbers)
                         ->whereIn('reference_key', $bKeys))
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
-                    ->chunkById(200, function ($rows) use (&$history, $statement) {
+                    ->chunkById(200, function ($rows) use (&$history, &$linkedRows, $statement) {
                         foreach ($rows as $payment) {
                             $identity = $payment->payment_identity ?: PaymentHistory::identity($payment, $statement->bank_type) ?: 'row:'.$payment->id;
+                            if ($payment->payment_identity) {
+                                $linkedRows[$payment->id] = $payment;
+                            }
                             if (! isset($history[$identity]) || $history[$identity]->id < $payment->id) {
                                 $history[$identity] = $payment;
                             }
@@ -102,8 +109,21 @@ class DirectBrsPaymentBridge
                 });
         }
 
+        // A failed correction may replace every searchable field as well as its
+        // clearing date. Keep the earlier keys as negative evidence only. The
+        // decision and audit ID always belong to the latest response.
+        $superseded = [];
+        foreach ($linkedRows as $id => $original) {
+            $latest = $history[$original->payment_identity] ?? null;
+            if ($latest && $latest->id > $id && $latest->outcome !== 'paid') {
+                $superseded[$id] = $latest;
+            } else {
+                unset($linkedRows[$id]);
+            }
+        }
         $byInvoice = $byCheck = $failedByRef = [];
-        foreach ($history as $payment) {
+        foreach (array_merge(array_values($history), array_values($linkedRows)) as $payment) {
+            $decision = $superseded[$payment->id] ?? $payment;
             if ($payment->invoice_id) {
                 $byInvoice[$this->key($payment->invoice_id)][$payment->id] = $payment;
             }
@@ -112,16 +132,17 @@ class DirectBrsPaymentBridge
                     $byCheck[$this->key($payment->$field)][$payment->id] = $payment;
                 }
             }
-            if ($payment->outcome !== 'paid') {
+            if ($decision->outcome !== 'paid') {
                 foreach (StatementReferences::paymentLookups($payment) as $refKey => $meta) {
                     if (str_starts_with($refKey, 'REF:') || str_starts_with($refKey, 'CMS_PAD:')) {
                         continue;
                     }
                     $failedByRef[$refKey][$payment->id] = [
-                        'payment_id' => $payment->id,
+                        'payment_id' => $decision->id,
+                        'reference_source_id' => $payment->id,
                         'invoice_id' => $payment->invoice_id,
                         'beneficiary_name' => $payment->beneficiary_name,
-                        'outcome' => $payment->outcome,
+                        'outcome' => $decision->outcome,
                         'amount' => $payment->amount,
                         'date' => ($payment->liquidation_date ?? $payment->transaction_date)?->toDateString(),
                     ];
@@ -159,11 +180,12 @@ class DirectBrsPaymentBridge
                 $invMatches = $invoiceKey !== '' && $payment->invoice_id && $this->key($payment->invoice_id) === $invoiceKey;
                 $benVerified = $this->beneficiaryMatches((string) $entry->vendor_name, (string) $payment->beneficiary_name, (string) $entry->invoice_num, false);
 
-                if ($payment->outcome !== 'paid') {
+                $decision = $superseded[$payment->id] ?? $payment;
+                if ($decision->outcome !== 'paid') {
                     if ($invMatches || ($checkKey !== '' && $benVerified)) {
                         $unpaidConflict = true;
-                        $unpaidEntries[$entry->id][] = ['payment_id' => $payment->id, 'invoice_id' => $payment->invoice_id,
-                            'outcome' => $payment->outcome, 'amount' => $payment->amount, 'date' => $date->toDateString(),
+                        $unpaidEntries[$entry->id][] = ['payment_id' => $decision->id, 'reference_source_id' => $payment->id, 'invoice_id' => $payment->invoice_id,
+                            'outcome' => $decision->outcome, 'amount' => $payment->amount, 'date' => $date->toDateString(),
                             'link' => $invMatches ? 'invoice_id' : 'check_and_beneficiary'];
                     }
                     continue;

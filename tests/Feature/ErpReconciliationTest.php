@@ -241,4 +241,31 @@ class ErpReconciliationTest extends TestCase
         $this->assertSame([1, 3], collect($rows)->where('included', true)->pluck('session.id')->values()->all());
         $this->assertSame(1, collect($rows)->firstWhere('included', false)['overlap_run']);
     }
+
+    public function test_erp_rechecks_latest_response_even_if_reference_and_date_change(): void
+    {
+        $owner = $this->owner();
+        $payment = $this->expected($owner);
+        $key = str_repeat('c', 64);
+        $this->responseRow($owner, ['payment_identity' => $key]);
+        $this->responseRow($owner, ['payment_identity' => $key, 'bank_status' => 'FAIL',
+            'payment_ref_no' => 'CORRECTION-22', 'liquidation_date' => '2026-11-30']);
+        app(ReconciliationService::class)->run($owner);
+        $this->assertSame('rejected', $payment->fresh()->status);
+    }
+
+    public function test_global_run_does_not_share_payment_claims_across_owners(): void
+    {
+        $admin = User::factory()->create(['role' => 'ADMIN', 'is_active' => true]);
+        $other = $this->owner();
+        $one = $this->expected($admin);
+        $two = $this->expected($other);
+        $first = $this->responseRow($admin, ['payment_identity' => str_repeat('b', 64)]);
+        $second = $this->responseRow($other, ['payment_identity' => str_repeat('b', 64)]);
+        app(ReconciliationService::class)->run($admin);
+        $this->assertSame($first->id, $one->fresh()->bank_transaction_id);
+        $this->assertSame($second->id, $two->fresh()->bank_transaction_id);
+        app(ReconciliationService::class)->run($other);
+        $this->assertSame('matched', $two->fresh()->status);
+    }
 }
