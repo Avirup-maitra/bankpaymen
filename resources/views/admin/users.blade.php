@@ -7,7 +7,7 @@
 @if(time() - $pwdConfirmedAt > $pwdTimeout)
     <div class="notice" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px;">
         <span>Sensitive actions (rights edits, profiles, bulk user import, 2FA reset, delete user) require recent password confirmation (valid {{ intdiv($pwdTimeout, 60) }} min).</span>
-        <a class="button secondary" href="{{ route('password.confirm') }}">Confirm password now</a>
+        <a class="button secondary" href="{{ route('password.confirm', ['next' => route('admin.users', [], false)]) }}">Confirm password now</a>
     </div>
 @endif
 
@@ -54,20 +54,26 @@
     </section>
 @endif
 
-<details class="report-panel" @if($errors->has('file') || $errors->has('default_password')) open @endif>
+<details class="report-panel" @if($errors->has('file') || $errors->has('default_password') || $errors->has('access_profile_id') || $errors->has('generate_unique_passwords') || $errors->has('must_change_password')) open @endif>
     <summary><strong>Bulk upload users (Employee No + Default password)</strong></summary>
-    <p class="muted" style="margin:10px 0;">Upload a <strong>CSV, XLSX, or XLS</strong> list with column <code>employee_no</code> (required) and optional columns <code>name</code>, <code>email</code>, <code>password</code>. Rows without a password use the default password below. Format <code>employee_no</code> as Text in Excel to preserve leading zeros. Users log in with their employee number (or email), password, and captcha. Duplicate employee numbers/emails are skipped safely.</p>
+    @if(time() - $pwdConfirmedAt > $pwdTimeout)
+        <div class="notice" style="margin:10px 0;border-left:4px solid #d97706;background:#fffbeb;color:#78350f;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <span><strong>Step 1 required:</strong> Confirm your password before uploading so your file isn't lost.</span>
+            <a class="button primary" href="{{ route('password.confirm', ['next' => route('admin.users', [], false)]) }}">Confirm password now</a>
+        </div>
+    @endif
+    <p class="muted" style="margin:10px 0;">Upload a <strong>CSV, XLSX, or XLS</strong> list with column <code>employee_no</code> (required; also accepts <code>emp_no</code>, <code>emp_code</code>, <code>emp_id</code>) and optional columns <code>name</code>, <code>email</code>, <code>password</code>. Rows without a password use the default password below. Format <code>employee_no</code> as Text in Excel to preserve leading zeros. Users log in with their employee number (or email), password, and captcha. Duplicate employee numbers/emails are skipped safely.</p>
     <div style="margin-bottom:12px;"><a class="text-link" href="{{ route('admin.users.bulk-template') }}">Download sample CSV template ↓</a></div>
     <form method="POST" action="{{ route('admin.users.bulk-import') }}" enctype="multipart/form-data">
         @csrf
         <div class="transaction-filter-grid">
             <label>User list file (CSV / XLSX / XLS)<input type="file" name="file" accept=".csv,.txt,.xlsx,.xls" required></label>
-            <label>Default password (optional if auto-generating unique passwords)<input type="password" name="default_password" minlength="10" maxlength="255" autocomplete="new-password" placeholder="Min 10 chars, upper/lower/digit"></label>
+            <label>Default password (optional if auto-generating unique passwords)<input type="password" name="default_password" id="bulk-default-password" minlength="10" maxlength="255" autocomplete="new-password" placeholder="Min 10 chars: A-Z, a-z, 0-9 &amp; symbol"></label>
             <label>Default access profile<select name="access_profile_id">@foreach($profiles as $profile)<option value="{{ $profile->id }}" @selected($profile->is_default)>{{ $profile->name }}{{ $profile->is_default ? ' (Default)' : '' }}</option>@endforeach @if($profiles->isEmpty())<option value="">VIEWER role default</option>@endif</select></label>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
             <label style="display:inline-flex;align-items:center;gap:8px;">
-                <input type="checkbox" name="generate_unique_passwords" value="1">
+                <input type="checkbox" name="generate_unique_passwords" id="bulk-gen-unique-pw" value="1">
                 <span><strong>Recommended:</strong> Generate a unique random temporary password for each user (one-time CSV download)</span>
             </label>
             <label style="display:inline-flex;align-items:center;gap:8px;">
@@ -79,7 +85,7 @@
     </form>
 </details>
 
-<details class="report-panel"><summary>Create single user</summary><form method="POST" action="{{ route('admin.users.store') }}">@csrf<div class="transaction-filter-grid"><label>Name<input name="name" required maxlength="255"></label><label>Employee No (optional)<input name="employee_no" maxlength="50" placeholder="e.g. 001234 or EMP001"></label><label>Email (optional if Employee No given)<input type="email" name="email" maxlength="255"></label><label>Initial password<input type="password" name="password" required minlength="10" autocomplete="new-password" placeholder="Min 10 chars, upper/lower/digit"></label>
+<details class="report-panel"><summary>Create single user</summary><form method="POST" action="{{ route('admin.users.store') }}">@csrf<div class="transaction-filter-grid"><label>Name<input name="name" required maxlength="255"></label><label>Employee No (optional)<input name="employee_no" maxlength="50" placeholder="e.g. 001234 or EMP001"></label><label>Email (optional if Employee No given)<input type="email" name="email" maxlength="255"></label><label>Initial password<input type="password" name="password" required minlength="10" autocomplete="new-password" placeholder="Min 10 chars: A-Z, a-z, 0-9 &amp; symbol"></label>
 <label>Default profile<select name="access_profile_id" id="create-user-profile"><option value="">Use role preset only</option>@foreach($profiles as $profile)<option value="{{ $profile->id }}" data-role="{{ $profile->base_role }}" data-landing="{{ $profile->landing_route ?? '' }}" @selected($profile->is_default)>{{ $profile->name }}{{ $profile->is_default ? ' (Default)' : '' }}</option>@endforeach</select></label>
 <label>Role preset<select name="role" id="create-user-role">@foreach($roles as $role)<option @selected($role==='VIEWER')>{{ $role }}</option>@endforeach</select></label>
 <label>Landing page (optional)<select name="landing_route" id="create-user-landing"><option value="">Use profile / first allowed menu</option>@foreach($landingOptions as $routeKey => $routeLabel)<option value="{{ $routeKey }}">{{ $routeLabel }}</option>@endforeach</select></label></div>
@@ -109,6 +115,18 @@
         }
     });
     sync();
+})();
+(() => {
+    const genCb = document.getElementById('bulk-gen-unique-pw');
+    const defPw = document.getElementById('bulk-default-password');
+    if (!genCb || !defPw) return;
+    const syncPw = () => {
+        defPw.disabled = genCb.checked;
+        if (genCb.checked) defPw.value = '';
+        defPw.placeholder = genCb.checked ? 'Auto-generating unique password per user' : 'Min 10 chars: A-Z, a-z, 0-9 & symbol';
+    };
+    genCb.addEventListener('change', syncPw);
+    syncPw();
 })();
 </script>
 @endcan

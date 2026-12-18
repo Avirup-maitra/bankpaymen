@@ -161,7 +161,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/admin/users', [AdminController::class, 'storeUser'])->name('admin.users.store');
         Route::get('/admin/users/bulk-template', [AdminController::class, 'bulkTemplate'])->name('admin.users.bulk-template');
         Route::get('/admin/users/bulk-credentials/{token}', [AdminController::class, 'downloadBulkCredentials'])->name('admin.users.bulk-credentials');
-        Route::post('/admin/users/bulk-import', [AdminController::class, 'bulkImport'])->middleware('password.confirm')->name('admin.users.bulk-import');
+        Route::post('/admin/users/bulk-import', [AdminController::class, 'bulkImport'])->name('admin.users.bulk-import');
         Route::put('/admin/users/{user}', [AdminController::class, 'updateUser'])->name('admin.users.update');
         Route::delete('/admin/users/{user}', [AdminController::class, 'destroyUser'])->middleware('password.confirm')->name('admin.users.destroy');
     });

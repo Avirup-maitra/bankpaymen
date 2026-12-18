@@ -5,6 +5,9 @@
 
     <form method="POST" action="{{ route('password.confirm') }}">
         @csrf
+        @if(request()->filled('next'))
+            <input type="hidden" name="next" value="{{ request('next') }}">
+        @endif
 
         <!-- Password -->
         <div>
