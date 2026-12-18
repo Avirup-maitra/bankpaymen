@@ -55,6 +55,38 @@ class ConfirmablePasswordController extends Controller
             'ip_address' => $request->ip(),
         ]);
 
-        return redirect()->intended(route(AccessRights::landing($user), absolute: false));
+        $next = trim((string) $request->input('next', ''));
+        if ($next !== '' && str_starts_with($next, '/') && ! str_starts_with($next, '//') && $this->isGetRoutable($next)) {
+            $request->session()->forget('url.intended');
+
+            return redirect($next);
+        }
+
+        $intended = (string) $request->session()->pull('url.intended', '');
+        if ($intended !== '' && $this->isGetRoutable($intended)) {
+            return redirect()->to($intended);
+        }
+
+        // Fall back to Users & Access Rights if an admin action POST/PUT/DELETE URL was interrupted.
+        if ($intended !== '' && str_contains($intended, '/admin/')) {
+            return redirect()->route('admin.users')->with('status', 'Password confirmed. Please retry your admin action.');
+        }
+
+        return redirect(route(AccessRights::landing($user), absolute: false));
+    }
+
+    private function isGetRoutable(string $url): bool
+    {
+        $path = parse_url($url, PHP_URL_PATH);
+        if (! is_string($path) || $path === '') {
+            return false;
+        }
+        try {
+            app('router')->getRoutes()->match(\Illuminate\Http\Request::create($path, 'GET'));
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }

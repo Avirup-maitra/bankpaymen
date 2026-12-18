@@ -21,11 +21,8 @@ class BrsBankDashboardService
      */
     public function build(User $user): array
     {
-        $mappings = BankAccountMapping::where(function ($q) use ($user) {
-            if (! $user->canViewAllData()) {
-                $q->where('user_id', $user->id);
-            }
-        })->orderBy('bank_type')->orderBy('erp_bank_name')->get();
+        $mappings = BankAccountMapping::visible($user)
+            ->orderBy('bank_type')->orderBy('erp_bank_name')->get();
 
         $books = ErpCashBook::visible($user)
             ->orderByDesc('date_to')
@@ -48,18 +45,20 @@ class BrsBankDashboardService
             ->orderByDesc('id')
             ->get();
 
-        $bankKeyFn = static function (int $ownerId, string $bankType, ?string $account, ?string $erpName = null): string {
+        $shareAccounts = $user->canViewAllData();
+        $bankKeyFn = static function (int $ownerId, string $bankType, ?string $account, ?string $erpName = null) use ($shareAccounts): string {
             $bankType = strtoupper(trim($bankType));
             $account = trim((string) $account);
+            $prefix = $shareAccounts ? 'ORG' : (string) $ownerId;
             if ($account !== '') {
                 $variants = DirectBrsPaymentBridge::accountNumbersForBank($bankType, $account);
                 sort($variants);
                 $canonical = $variants[0] ?? $account;
 
-                return $ownerId.'|'.$bankType.'|'.$canonical;
+                return $prefix.'|'.$bankType.'|'.$canonical;
             }
 
-            return $ownerId.'|'.$bankType.'|NAME:'.strtoupper(trim((string) $erpName));
+            return $prefix.'|'.$bankType.'|NAME:'.BankAccountMapping::normalizeLedgerKey($erpName);
         };
 
         $banks = [];

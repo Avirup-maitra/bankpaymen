@@ -7,12 +7,14 @@ use App\Models\AuditLog;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password;
 
 class BulkUserImportService
 {
     private const HEADER_MAP = [
-        'employee_no' => ['employeeno', 'empno', 'employeeid', 'empid', 'employeenumber', 'empnumber', 'staffid', 'staffno'],
+        'employee_no' => ['employeeno', 'empno', 'employeeid', 'empid', 'employeenumber', 'empnumber', 'staffid', 'staffno', 'empcode', 'employeecode'],
         'name' => ['name', 'fullname', 'employeename', 'empname', 'username'],
         'email' => ['email', 'emailid', 'emailaddress', 'mail'],
         'password' => ['password', 'defaultpassword', 'initialpassword', 'pass'],
@@ -80,6 +82,44 @@ class BulkUserImportService
     }
 
     /**
+     * Find the header row (scanning up to the first 15 rows to tolerate title/blank rows).
+     *
+     * @param  array<int, array<int, mixed>>  $rows
+     * @return array{index: int, columns: array<string, int>}|null
+     */
+    public static function locateHeader(array $rows): ?array
+    {
+        foreach (array_slice($rows, 0, 15, true) as $idx => $row) {
+            $cols = self::mapHeaders($row);
+            if (isset($cols['employee_no'])) {
+                return ['index' => (int) $idx, 'columns' => $cols];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Convert Excel numeric employee numbers without `.0` or scientific notation.
+     */
+    public static function normalizeEmployeeNo(mixed $raw): string
+    {
+        if (is_int($raw)) {
+            return (string) $raw;
+        }
+        if (is_float($raw) && is_finite($raw) && floor($raw) === $raw && abs($raw) < 1e15) {
+            return number_format($raw, 0, '', '');
+        }
+
+        $str = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) ($raw ?? '')));
+        if (preg_match('/^([0-9]+)\.0+$/', $str, $m)) {
+            return $m[1];
+        }
+
+        return $str;
+    }
+
+    /**
      * Parse, validate, and import users from CSV/XLSX/XLS.
      * Never stores or logs plaintext passwords.
      *
@@ -87,16 +127,20 @@ class BulkUserImportService
      */
     public function import(UploadedFile $file, ?string $defaultPassword, ?AccessProfile $profile, User $actor, bool $mustChangePassword = false, bool $generateUniquePasswords = false): array
     {
+        @set_time_limit(180);
+
         $rows = $this->workbook->rows($file);
         if (empty($rows)) {
             throw new \RuntimeException('The uploaded file is empty.');
         }
 
-        $headerRow = array_shift($rows);
-        $columns = self::mapHeaders($headerRow);
-        if (! isset($columns['employee_no'])) {
+        $located = self::locateHeader($rows);
+        if (! $located) {
             throw new \RuntimeException('Missing required column: employee_no (accepted headers: employee_no, emp_no, employee_id, emp_id, staff_id).');
         }
+        $headerIdx = $located['index'];
+        $columns = $located['columns'];
+        $dataRows = array_slice($rows, $headerIdx + 1, null, true);
 
         $existingEmpNos = User::whereNotNull('employee_no')
             ->pluck('employee_no')
@@ -118,16 +162,16 @@ class BulkUserImportService
             $mustChangePassword = true;
         }
 
-        foreach ($rows as $offset => $row) {
-            $rowNumber = $offset + 2; // 1-based including header row
+        foreach ($dataRows as $originalIdx => $row) {
+            $rowNumber = ((int) $originalIdx) + 1; // 1-based Excel row number
             $isBlank = empty(array_filter($row, fn ($v) => trim((string) ($v ?? '')) !== ''));
             if ($isBlank) {
                 continue;
             }
 
-            $employeeNo = trim((string) ($row[$columns['employee_no']] ?? ''));
-            $name = isset($columns['name']) ? trim((string) ($row[$columns['name']] ?? '')) : '';
-            $email = isset($columns['email']) ? Str::lower(trim((string) ($row[$columns['email']] ?? ''))) : '';
+            $employeeNo = self::normalizeEmployeeNo($row[$columns['employee_no']] ?? '');
+            $name = isset($columns['name']) ? trim(preg_replace('/[\s\x{00A0}]+/u', ' ', (string) ($row[$columns['name']] ?? ''))) : '';
+            $email = isset($columns['email']) ? Str::lower(trim(preg_replace('/[\s\x{00A0}]+/u', '', (string) ($row[$columns['email']] ?? '')))) : '';
             $rowPassword = isset($columns['password']) ? trim((string) ($row[$columns['password']] ?? '')) : '';
 
             if ($employeeNo === '') {
@@ -175,17 +219,9 @@ class BulkUserImportService
                 $effectivePassword = (string) ($defaultPassword ?? '');
             }
 
-            if ($rowPassword !== '') {
-                $pwdCheck = \Illuminate\Support\Facades\Validator::make(
-                    ['password' => $effectivePassword],
-                    ['password' => [\Illuminate\Validation\Rules\Password::defaults()]]
-                );
-                if ($pwdCheck->fails()) {
-                    $skippedRows[] = ['row' => $rowNumber, 'employee_no' => $employeeNo, 'reason' => $pwdCheck->errors()->first('password')];
-                    continue;
-                }
-            } elseif (strlen($effectivePassword) < 10) {
-                $skippedRows[] = ['row' => $rowNumber, 'employee_no' => $employeeNo, 'reason' => 'Password must be at least 10 characters.'];
+            $pwCheck = Validator::make(['password' => $effectivePassword], ['password' => ['required', 'string', Password::defaults()]]);
+            if ($pwCheck->fails()) {
+                $skippedRows[] = ['row' => $rowNumber, 'employee_no' => $employeeNo, 'reason' => $pwCheck->errors()->first('password')];
                 continue;
             }
 

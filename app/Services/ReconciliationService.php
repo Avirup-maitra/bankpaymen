@@ -41,9 +41,19 @@ class ReconciliationService
                 return 0;
             }
 
-            $mappings = BankAccountMapping::whereIn('user_id', $payments->pluck('user_id')->unique())
-                ->get()
-                ->keyBy(fn ($m) => $m->user_id.'|'.$m->erp_bank_name);
+            $ownerIds = $payments->pluck('user_id')->unique();
+            $ownersById = \App\Models\User::whereIn('id', $ownerIds)->get()->keyBy('id');
+            $mappings = collect();
+            foreach ($ownersById as $ownerId => $ownerUser) {
+                $maps = BankAccountMapping::lookupMapsForUser($ownerUser);
+                foreach ($maps['exact'] as $name => $map) {
+                    $nKey = BankAccountMapping::normalizeLedgerKey($name);
+                    if (empty($maps['conflicts'][$nKey])) {
+                        $mappings->put($ownerId.'|'.$name, $map);
+                        $mappings->put($ownerId.'|NORM:'.$nKey, $map);
+                    }
+                }
+            }
 
             // Phase 1: Collect candidate proposals without mutating claim state greedily.
             $proposals = [];
@@ -140,7 +150,9 @@ class ReconciliationService
     private function propose(ExpectedPayment $p, Collection $mappings, int $tolerance, array &$indexedAccounts): array
     {
         if ($p->erp_bank_name) {
-            $mapping = $mappings[$p->user_id.'|'.$p->erp_bank_name] ?? null;
+            $mapping = $mappings[$p->user_id.'|'.$p->erp_bank_name]
+                ?? $mappings[$p->user_id.'|NORM:'.BankAccountMapping::normalizeLedgerKey($p->erp_bank_name)]
+                ?? null;
             if (! $mapping) {
                 return $this->proposal('missing_mapping', 'No master mapping exists for this ERP bank name and owner.');
             }

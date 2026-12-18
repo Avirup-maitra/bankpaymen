@@ -47,14 +47,23 @@ class DirectBrsPaymentBridge
         foreach ($accountNumbers as $acctNo) {
             app(BrsResponseReferenceIndex::class)->pending($acctNo);
         }
+        $owner = \App\Models\User::find($statement->user_id);
+        $shareH2hFiles = (bool) $owner?->canViewAllData();
+        $fileScope = static function ($q) use ($statement, $shareH2hFiles): void {
+            if (! $shareH2hFiles) {
+                $q->where('created_by', $statement->user_id);
+            }
+            $q->where('bank_type', $statement->bank_type)
+                ->where(fn ($sq) => $sq->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO'));
+        };
+
         $history = [];
         $linkedRows = [];
         // Run per-column indexed queries (debit_account_no, col) so production MySQL uses B-tree range scans across large H2H archives.
         foreach (['invoice_id', 'transaction_id', 'instrument_no', 'payment_ref_no', 'customer_ref_no'] as $col) {
             foreach (array_chunk(array_keys($wanted), 250) as $keys) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
-                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereHas('file', $fileScope)
                     ->whereIn($col, $keys)
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                     ->chunkById(500, function ($rows) use (&$history, &$linkedRows, $statement) {
@@ -73,8 +82,7 @@ class DirectBrsPaymentBridge
         if ($settlementRefs) {
             foreach (array_chunk(array_keys($settlementRefs), 200) as $bKeys) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
-                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereHas('file', $fileScope)
                     ->whereIn('id', \Illuminate\Support\Facades\DB::table('bank_transaction_references')
                         ->select('bank_transaction_id')->whereIn('account_number', $accountNumbers)
                         ->whereIn('reference_key', $bKeys))
@@ -97,8 +105,7 @@ class DirectBrsPaymentBridge
         $identities = array_values(array_filter(array_map(fn ($p) => $p->payment_identity, $history)));
         foreach (array_chunk(array_unique($identities), 500) as $keys) {
             BankTransaction::whereIn('debit_account_no', $accountNumbers)->whereIn('payment_identity', $keys)
-                ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
-                    ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                ->whereHas('file', $fileScope)
                 ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                 ->chunkById(500, function ($rows) use (&$history) {
                     foreach ($rows as $payment) {
@@ -262,8 +269,7 @@ class DirectBrsPaymentBridge
                             $q->orWhereBetween('amount', [BankStatementParser::decimal(max(0, $p - $limit)), BankStatementParser::decimal($p + $limit)]);
                         }
                     })
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
-                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereHas('file', $fileScope)
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                     ->chunkById(500, function ($rows) use (&$byAmt) {
                         foreach ($rows as $payment) {
@@ -283,8 +289,7 @@ class DirectBrsPaymentBridge
             foreach (array_chunk(array_keys($corrIdentities), 500) as $idKeys) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
                     ->whereIn('payment_identity', $idKeys)
-                    ->whereHas('file', fn ($q) => $q->where('created_by', $statement->user_id)->where('bank_type', $statement->bank_type)
-                        ->where(fn ($q) => $q->whereNull('source_type')->orWhere('source_type', '<>', 'DEMO')))
+                    ->whereHas('file', $fileScope)
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                     ->chunkById(500, function ($rows) use (&$byAmt, &$corrIdentities) {
                         foreach ($rows as $latest) {

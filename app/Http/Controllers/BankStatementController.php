@@ -21,7 +21,7 @@ class BankStatementController extends Controller
     public function index(Request $request, BrSWorkbenchService $brs)
     {
         $request->validate(['replace' => 'nullable|integer|min:1']);
-        $replacement = $request->filled('replace') ? BankStatement::where('user_id', $request->user()->id)->findOrFail($request->integer('replace')) : null;
+        $replacement = $request->filled('replace') ? BankStatement::visible($request->user())->findOrFail($request->integer('replace')) : null;
 
         $statements = BankStatement::visible($request->user())->latest('id')->paginate(20);
         $pageIds = $statements->getCollection()->pluck('id')->all();
@@ -41,9 +41,11 @@ class BankStatementController extends Controller
             ->whereNotNull('date_to')
             ->orderBy('id')
             ->get(['id', 'user_id', 'bank_type', 'account_number', 'date_from', 'date_to']);
+        $sharePeriods = $request->user()->canViewAllData();
         $periodGroups = [];
         foreach ($activePeers as $peer) {
-            $key = $peer->user_id.'|'.$peer->bank_type.'|'.$peer->account_number.'|'.$peer->date_from->toDateString().'|'.$peer->date_to->toDateString();
+            $ownerKey = $sharePeriods ? 'ORG' : (string) $peer->user_id;
+            $key = $ownerKey.'|'.$peer->bank_type.'|'.$peer->account_number.'|'.$peer->date_from->toDateString().'|'.$peer->date_to->toDateString();
             $periodGroups[$key][] = (int) $peer->id;
         }
         $duplicatePeriods = [];
@@ -51,7 +53,8 @@ class BankStatementController extends Controller
             if ($stmt->status === 'superseded' || ! $stmt->date_from || ! $stmt->date_to) {
                 continue;
             }
-            $key = $stmt->user_id.'|'.$stmt->bank_type.'|'.$stmt->account_number.'|'.$stmt->date_from->toDateString().'|'.$stmt->date_to->toDateString();
+            $ownerKey = $sharePeriods ? 'ORG' : (string) $stmt->user_id;
+            $key = $ownerKey.'|'.$stmt->bank_type.'|'.$stmt->account_number.'|'.$stmt->date_from->toDateString().'|'.$stmt->date_to->toDateString();
             $others = array_values(array_filter($periodGroups[$key] ?? [], fn (int $id) => $id !== (int) $stmt->id));
             if ($others) {
                 $duplicatePeriods[$stmt->id] = $others;

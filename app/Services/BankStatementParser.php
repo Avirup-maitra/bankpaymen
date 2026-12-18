@@ -17,21 +17,21 @@ class BankStatementParser
         $aliases = [
             'no' => 'sequence', 'sno' => 'sequence', 'srno' => 'sequence', 'srlno' => 'sequence',
             'transactionid' => 'id', 'tranid' => 'id', 'txnid' => 'id',
-            'refnochequeno' => 'ref_col', 'chequeno' => 'ref_col', 'refno' => 'ref_col', 'referenceno' => 'ref_col', 'utrno' => 'ref_col', 'instno' => 'ref_col', 'instrumentno' => 'ref_col',
+            'refnochequeno' => 'ref_col', 'chequeno' => 'ref_col', 'chequenumber' => 'ref_col', 'chqno' => 'ref_col', 'chqrefno' => 'ref_col', 'refno' => 'ref_col', 'referenceno' => 'ref_col', 'utrno' => 'ref_col', 'instno' => 'ref_col', 'instrumentno' => 'ref_col',
             'valuedate' => 'date', 'txndate' => 'fallback_date', 'trandate' => 'fallback_date', 'transactiondate' => 'fallback_date',
             'txnposteddate' => 'posted', 'posteddate' => 'posted', 'postdate' => 'posted',
-            'description' => 'narration', 'narration' => 'narration', 'particulars' => 'narration', 'transactionparticulars' => 'narration', 'remarks' => 'narration', 'transactionremarks' => 'narration',
+            'description' => 'narration', 'narration' => 'narration', 'particulars' => 'narration', 'transactionparticulars' => 'narration', 'remarks' => 'narration', 'transactionremarks' => 'narration', 'details' => 'narration',
             'crdr' => 'direction', 'drcr' => 'direction',
             'transactionamountinr' => 'amount', 'transactionamount' => 'amount', 'amountinr' => 'amount', 'amount' => 'amount',
             'debit' => 'debit', 'debitinr' => 'debit', 'debitamount' => 'debit', 'withdrawalamtinr' => 'debit', 'withdrawalamountinr' => 'debit', 'withdrawal' => 'debit',
             'credit' => 'credit', 'creditinr' => 'credit', 'creditamount' => 'credit', 'depositamtinr' => 'credit', 'depositamountinr' => 'credit', 'deposit' => 'credit',
-            'availablebalanceinr' => 'balance', 'availablebalance' => 'balance', 'balanceinr' => 'balance', 'balance' => 'balance', 'closingbalance' => 'balance',
+            'availablebalanceinr' => 'balance', 'availablebalance' => 'balance', 'runningbalance' => 'balance', 'balanceinr' => 'balance', 'balance' => 'balance', 'closingbalance' => 'balance', 'closingbal' => 'balance',
         ];
         foreach (array_slice($rows, 0, 50, true) as $index => $row) {
             $cells = array_values(array_map(fn ($v) => trim((string) $v), $row));
             foreach ($cells as $cIdx => $text) {
                 if (preg_match('/Transactions List.*?\(INR\)\s*-\s*[\'"_\s\x{00A0}]*([0-9]{5,50})\s*$/iu', $text, $m)
-                    || preg_match('/^(?:Account(?:\s*(?:Number|No\.?))?|A\/C(?:\s*No\.?)?)\s*[:#-]\s*[\'"_\s\x{00A0}]*([0-9]{5,50})\b/iu', $text, $m)) {
+                    || preg_match('/(?:Account(?:\s*(?:Number|No\.?))?|A\/C(?:\s*No\.?)?)\s*[:#-]\s*[\'"_\s\x{00A0}]*([0-9]{5,50})\b/iu', $text, $m)) {
                     $accounts[] = $m[1];
                 } elseif (preg_match('/^(?:Account\s*(?:Number|No\.?)|A\/C(?:\s*No\.?)?)\s*[:#-]?$/i', $text)) {
                     for ($next = $cIdx + 1; $next < count($cells) && $next <= $cIdx + 3; $next++) {
@@ -107,9 +107,23 @@ class BankStatementParser
             }
             $cell = fn ($key) => isset($columns[$key]) ? ($row[$columns[$key]] ?? null) : null;
             $sourceRow = $index + 1;
+            // Skip obvious bank-portal summary/footer/separator rows (never skip rows with a valid transaction date & amount).
+            $dateCellStr = trim((string) $cell('date'));
+            $narCellStr = trim((string) $cell('narration'));
+            $rowJoin = trim(implode(' ', array_map(fn ($v) => trim((string) $v), $row)));
+            if (preg_match('/^[-=*_\s]{4,}$/', $rowJoin)
+                || ($dateCellStr === '' && preg_match('/^(?:opening\s+balance|closing\s+balance|brought\s+forward|carried\s+forward|grand\s+total|total|statement\s+summary|end\s+of\s+statement|page\s+\d+|generated\s+on|\*+\s*end|\*+\s*this\s+is\s+a\s+computer)/i', ltrim($narCellStr !== '' ? $narCellStr : $rowJoin)))
+                || preg_match('/^(?:\*+\s*end\s+of\s+statement|\*+\s*this\s+is\s+a\s+computer|statement\s+summary\b)/i', $rowJoin)) {
+                continue;
+            }
             try {
                 if (isset($columns['direction'], $columns['amount'])) {
-                    $direction = strtoupper(trim((string) $cell('direction')));
+                    $rawDir = rtrim(strtoupper(trim((string) $cell('direction'))), '.');
+                    $direction = match ($rawDir) {
+                        'DR', 'DEBIT', 'DEB' => 'DR',
+                        'CR', 'CREDIT', 'CRE' => 'CR',
+                        default => $rawDir,
+                    };
                     if (! in_array($direction, ['DR', 'CR'], true)) {
                         throw new \RuntimeException('Cr/Dr must be DR or CR. Totals, repeated headers and other layouts must be removed.');
                     }

@@ -219,6 +219,16 @@ class AdminController extends Controller
     {
         abort_unless(auth()->user()->hasAccess('users.create'), 403);
 
+        // Enforce recent password confirmation here instead of `password.confirm` middleware,
+        // because redirecting a multipart POST to /confirm-password drops the file and causes 405.
+        $confirmedAt = (int) $request->session()->get('auth.password_confirmed_at', 0);
+        $timeout = (int) config('auth.password_timeout', 900);
+        if (time() - $confirmedAt > $timeout) {
+            throw ValidationException::withMessages([
+                'file' => 'Please confirm your password first (click "Confirm password now" at the top of this page), then upload your file again.',
+            ]);
+        }
+
         $data = $request->validate([
             'file' => 'required|file|mimes:csv,txt,xlsx,xls|max:10240',
             'default_password' => ['nullable', 'required_without:generate_unique_passwords', 'string', Password::defaults(), 'max:255'],
