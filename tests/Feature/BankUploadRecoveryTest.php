@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\CollectBulkUploadStats;
 use App\Jobs\ProcessBulkFiles;
 use App\Models\BankFile;
+use App\Models\BankTransaction;
 use App\Models\User;
 use App\Services\BankFileService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -78,5 +79,50 @@ class BankUploadRecoveryTest extends TestCase
         $this->artisan($command)->expectsOutputToContain('Held #')->assertFailed();
         $this->assertSame('FAILED', $file->refresh()->status);
         $this->assertSame(0, $file->transactions()->count());
+    }
+
+    public function test_automatic_recovery_covers_multiple_months_and_scheduled_files_without_replaying_history(): void
+    {
+        $file = $this->upload(...self::banks()[0]);
+        $path = 'bank_uploads/2024/03/original.xls';
+        Storage::move($file->stored_path, $path);
+        $file->update(['stored_path' => $path, 'status' => 'FAILED', 'error_summary' => 'Stored source directory is not readable']);
+        $sbi = app(BankFileService::class)->handleUpload(
+            UploadedFile::fake()->createWithContent('scheduled.txt', self::banks()[1][2]), null, 'AUTO', 'SBI'
+        );
+        $autoPath = 'bank_uploads/2025/08/automatic.txt';
+        Storage::move($sbi->stored_path, $autoPath);
+        $sbi->update(['stored_path' => $autoPath, 'status' => 'FAILED', 'error_summary' => 'Temporary processing failure']);
+        $command = 'bank-files:retry-unreadable all --all-failed';
+        $this->artisan($command.' --count-failed')->expectsOutput('2')->assertSuccessful();
+        $this->artisan($command.' --list-months')
+            ->expectsOutput(json_encode([date('Y/m'), '2024/03', '2025/08'], JSON_UNESCAPED_SLASHES))
+            ->assertSuccessful();
+        $this->assertSame(0, BankTransaction::count());
+        $this->artisan($command.' --apply')->expectsOutputToContain('processed 2')->assertSuccessful();
+        $this->assertSame('COMPLETED', $file->fresh()->bulkUploadSession->status);
+        $this->assertSame('PROCESSED', $sbi->refresh()->status);
+        $this->artisan($command.' --count-failed')->expectsOutput('0')->assertSuccessful();
+        $this->artisan($command.' --apply')->expectsOutputToContain('Checked 0')->assertSuccessful();
+        $this->assertSame(2, BankTransaction::count());
+
+        $sbi->update(['status' => 'FAILED', 'total_rows' => 0, 'success_rows' => 0]);
+        $this->artisan($command.' --apply')->expectsOutputToContain('Existing rows')->assertFailed();
+        $this->assertSame(2, BankTransaction::count());
+    }
+
+    public function test_bad_paths_are_held_and_do_not_block_other_eligible_uploads(): void
+    {
+        $file = $this->upload(...self::banks()[0]);
+        $bad = $file->replicate();
+        $bad->fill(['status' => 'FAILED', 'stored_path' => 'bank_uploads/2025/01/../private.xls',
+            'file_hash' => hash('sha256', 'bad')])->save();
+        $file->update(['status' => 'FAILED']);
+        $command = 'bank-files:retry-unreadable all --all-failed';
+        $this->artisan($command.' --list-months --apply')->assertExitCode(2);
+        $this->artisan($command.' --apply')->expectsOutputToContain('Invalid private upload path')
+            ->expectsOutputToContain('processed 1, held for review 1')->assertFailed();
+        $this->assertSame('PROCESSED', $file->refresh()->status);
+        $this->assertSame('FAILED', $bad->refresh()->status);
     }
 }

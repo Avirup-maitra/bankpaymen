@@ -2,7 +2,24 @@
 
 The web process saves a file and a separate queue worker reads it. Private files use mode 0660. If the worker has no matching owner, group or access control list (ACL) entry, a stored file can fail before parsing. Keep payment data private. Do not grant access to all server users.
 
-## Restore access
+## Automatic recovery after git pull
+
+From the trusted application checkout on the Linux queue host, run this command once.
+
+~~~bash
+sudo python3 -I deploy/recover-bank-uploads.py
+~~~
+
+The command requires Python 3.8+, Bash, util-linux, the Linux acl package and a filesystem with POSIX ACL support. It expects the normal private local disk, a worker that can read the normal .env or bootstrap/cache/config.php file, and a running PHP `artisan queue:work` or `queue:listen` process. No database migration is required.
+
+1. The script identifies this checkout by the resolved artisan path. Multiple workers may share one non-root account, group and PHP binary. It stops on missing or conflicting configurations and requires a root-owned PHP binary without group or public write access.
+2. It asks Laravel for all failed ICICI and SBI upload months and includes the current month. The existing ACL helper repairs access for the worker and tests inheritance. Missing months are never created as root.
+3. It invokes Laravel as that worker to synchronously retry **all eligible FAILED ICICI and SBI files**, including scheduled imports and failures unrelated to permissions. The original path and SHA-256 must verify. It holds files with existing rows, processing errors, missing sources or links. It leaves PROCESSED, PARTIAL, REJECTED, RECEIVED and PROCESSING files alone.
+4. It checks the database again. Success requires zero remaining FAILED files and no held or unsuccessful imports. A nonzero exit requires checking the printed IDs and processing history. Fix those causes before rerunning. Completed imports will be skipped.
+
+The script does not install packages, restart services, replay the failed job queue or require another upload. ACL changes take effect immediately. Use the normal deployment process to reload long-lived workers when PHP code changes. On Debian or Ubuntu, if the host reports missing setfacl, the administrator can install it with `sudo apt-get install -y acl`.
+
+## Manual alternative for a single month of unreadable bulk failures
 
 Deploy the patch to the application. Keep the existing environment, database and storage. No migration is needed. On the Linux host, identify the queue process for this application. Confirm its working directory if the host runs multiple Laravel sites.
 
