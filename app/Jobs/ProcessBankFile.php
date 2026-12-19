@@ -32,6 +32,11 @@ class ProcessBankFile implements ShouldQueue
      */
     public function handle(BankFileService $service): void
     {
-        $service->processFile($this->bankFile);
+        try {
+            $service->processFile($this->bankFile);
+        } finally {
+            // Individual retries must update the same bulk summary as the original job.
+            $this->bankFile->bulkUploadSession?->refreshStats();
+        }
     }
 }

@@ -92,7 +92,10 @@ class ImportAutoBankFiles extends Command
                 
                 // Copy to internal storage
                 $internalPath = 'bank_uploads/' . date('Y/m') . '/' . $filename . '_' . time() . '.' . $ext;
-                Storage::put($internalPath, File::get($file->getPathname()));
+                if (!Storage::put($internalPath, File::get($file->getPathname()))) {
+                    throw new \RuntimeException('Upload could not be stored.');
+                }
+                BankFileService::ensureReadablePermissions($internalPath);
                 
                 $bankFile = BankFile::create([
                     'original_filename' => $filename,

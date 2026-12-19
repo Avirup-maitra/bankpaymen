@@ -64,8 +64,9 @@ class BankFileStoragePermissionsTest extends TestCase
             $this->assertTrue(is_writable($yearDir));
             return;
         }
-        $this->assertSame(0770, fileperms($yearDir) & 0777);
-        $this->assertSame(0770, fileperms($monthDir) & 0777);
+        $this->assertSame(02770, fileperms(dirname($yearDir)) & 02777);
+        $this->assertSame(02770, fileperms($yearDir) & 02777);
+        $this->assertSame(02770, fileperms($monthDir) & 02777);
         $this->assertSame(0660, fileperms($fullPath) & 0777);
     }
 

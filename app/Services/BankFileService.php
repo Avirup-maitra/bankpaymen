@@ -21,8 +21,8 @@ class BankFileService {
         $older = BankFile::where('bank_type',$bankType)->where('original_filename',$filename)->latest('id')->first();
         $path = $file->storeAs('bank_uploads/'.date('Y/m'), Str::uuid().'.'.$file->getClientOriginalExtension());
         if (!$path || !Storage::exists($path)) throw new \RuntimeException('Upload could not be stored.');
-        self::ensureReadablePermissions($path);
         try {
+            self::ensureReadablePermissions($path);
             return DB::transaction(function() use ($same,$older,$path,$filename,$sourceType,$bankType,$hash,$user,$bulkUploadSession) {
                 if ($same) {
                     // Restore missing bytes without deleting payment history or changing ownership.
@@ -102,18 +102,38 @@ class BankFileService {
      */
     public static function ensureReadablePermissions(string $relativePath): void
     {
-        $fullPath = Storage::disk('local')->path($relativePath);
-        $yearMonthDir = dirname($fullPath);
-        $yearDir = dirname($yearMonthDir);
-
-        foreach ([$yearDir, $yearMonthDir] as $dir) {
-            if (PHP_OS_FAMILY !== 'Windows' && is_dir($dir) && (fileperms($dir) & 0777) !== 0770) {
-                @chmod($dir, 0770);
-            }
+        if (!preg_match('~\Abank_uploads/\d{4}/(?:0[1-9]|1[0-2])/[^/\\\\]+\z~D', $relativePath)) {
+            throw new \InvalidArgumentException('Invalid bank upload path.');
         }
 
-        if (PHP_OS_FAMILY !== 'Windows' && is_file($fullPath) && (fileperms($fullPath) & 0777) !== 0660) {
-            @chmod($fullPath, 0660);
+        $disk = Storage::disk('local');
+        $fullPath = $disk->path($relativePath);
+        $month = dirname($fullPath);
+        $year = dirname($month);
+        if (PHP_OS_FAMILY !== 'Windows') {
+            // Retain the shared group on rollover even under a restrictive web umask.
+            // chmod also sets the effective mask of inherited named worker ACLs.
+            foreach ([$disk->path('bank_uploads'), $year, $month] as $dir) {
+                if (!is_dir($dir) || is_link($dir)) {
+                    throw new \RuntimeException('Invalid private bank upload directory.');
+                }
+                $mode = fileperms($dir) & 02777;
+                if ($mode !== 02770 && !@chmod($dir, 02770)) {
+                    // An administrator may own the parent. Do not reject working
+                    // access through a named ACL just because chmod is forbidden.
+                    Log::warning('Bank upload directory permissions are managed externally.', ['directory' => $dir]);
+                }
+            }
+            if (!is_file($fullPath) || is_link($fullPath)) {
+                throw new \RuntimeException('Invalid private bank upload file.');
+            }
+            if ((fileperms($fullPath) & 0777) !== 0660 && !@chmod($fullPath, 0660)) {
+                throw new \RuntimeException('Cannot set private bank upload permissions. Check the upload owner and worker ACL.');
+            }
+        }
+        clearstatcache(true, $fullPath);
+        if (!is_file($fullPath) || !is_readable($fullPath)) {
+            throw new \RuntimeException('The saved bank upload could not be read by the uploader.');
         }
     }
 
@@ -186,10 +206,22 @@ class BankFileService {
 
         if ($storedPath && $storedPath !== '0' && $storedPath !== 0) {
             $fullPath = Storage::path($storedPath);
+            // Queue workers are long lived. Probe the actual open after a permissions
+            // repair instead of relying on cached filesystem metadata.
+            clearstatcache(true, $fullPath);
             if (is_file($fullPath)) {
-                if (!is_readable($fullPath)) {
-                    throw new \RuntimeException("Stored source file is not readable: {$fullPath}");
+                $stream = @fopen($fullPath, 'rb');
+                if ($stream === false) {
+                    Log::error('Bank upload read denied.', [
+                        'file_id' => $bankFile->id,
+                        'worker_uid' => function_exists('posix_geteuid') ? posix_geteuid() : null,
+                        'file_uid' => @fileowner($fullPath),
+                        'file_gid' => @filegroup($fullPath),
+                        'mode' => sprintf('%04o', fileperms($fullPath) & 07777),
+                    ]);
+                    throw new \RuntimeException('Stored source file is not readable. Repair the queue worker access to private bank uploads and retry this file.');
                 }
+                fclose($stream);
 
                 return;
             }
