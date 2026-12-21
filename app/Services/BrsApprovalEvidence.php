@@ -25,7 +25,7 @@ class BrsApprovalEvidence
             hash_update($hash, (string) (int) config('bankfiles.'.strtolower($statement->bank_type).'_automatic_brs', true));
         }
         foreach ([DirectBrsReconciliationService::class, DirectBrsPeriod::class, DirectBrsPaymentBridge::class, StatementReferences::class,
-            StatementTaxonomy::class, BankStatementParser::class, BankStatementOrder::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, AutoBrsRuleEngine::class, BrsAmountTolerance::class, PaymentReport::class, PaymentHistory::class, BrsPolicyRegistry::class] as $class) {
+            StatementTaxonomy::class, BankStatementParser::class, BankStatementOrder::class, \App\Support\Money::class, BrsResponseReferenceIndex::class, AutoBrsRuleEngine::class, BrsAmountTolerance::class, PaymentReport::class, PaymentHistory::class, PaymentSettlementIndex::class, BrsPolicyRegistry::class] as $class) {
             hash_update($hash, hash_file('sha256', (new \ReflectionClass($class))->getFileName()));
         }
         hash_update($hash, json_encode(['rounding_limit_paise' => BrsAmountTolerance::limit()], JSON_THROW_ON_ERROR));
@@ -43,7 +43,7 @@ class BrsApprovalEvidence
             ->where('f.bank_type', $statement->bank_type)
             ->select(['p.id', 'p.bank_file_id', 'p.debit_account_no', 'p.invoice_id', 'p.transaction_id', 'p.payment_ref_no', 'p.customer_ref_no',
                 'p.instrument_no', 'p.utr_bank_remarks', 'p.beneficiary_account_no', 'p.beneficiary_name', 'p.amount', 'p.transaction_date', 'p.liquidation_date',
-                'p.bank_status', 'p.import_status', 'p.payment_identity', 'p.deleted_at', 'f.source_type', 'f.file_hash', 'f.status']);
+                'p.bank_status', 'p.import_status', 'p.payment_identity', 'p.distinct_settlement', 'p.deleted_at', 'f.source_type', 'f.file_hash', 'f.status']);
         $queries = [
             DB::table('erp_cash_book_entries')->where('erp_cash_book_id', $book->id)
                 ->select(['id', 'source_row', 'entry_date', 'invoice_num', 'vendor_name', 'reference', 'references', 'description', 'bank_direction', 'amount']),
@@ -64,24 +64,81 @@ class BrsApprovalEvidence
         return hash_final($hash);
     }
 
-    public function states(DirectBrsSession $session): string
+    // JSON object order is not stable across a MySQL round trip. Use the
+    // original reconciliation writer's order for new evidence on every driver.
+    private const STATE_FIELDS = [
+        'maker_id', 'period_from', 'period_to', 'opening_difference', 'statement_breaks_total',
+        'adjusted_proof_difference', 'source_checks', 'unresolved_totals', 'siso_sweeps',
+    ];
+
+    private function orderedFields(array $values, array $fields): array
+    {
+        $ordered = [];
+        foreach ($fields as $field) {
+            if (array_key_exists($field, $values)) {
+                $ordered[$field] = $values[$field];
+            }
+        }
+
+        return $ordered;
+    }
+
+    private function stateHeader(array $totals, array $summary): \HashContext
     {
         $hash = hash_init('sha256');
-        hash_update($hash, json_encode([
-            $session->only(['date_tolerance', 'matched_count', 'matched_amount', 'proof_difference', 'variance_amount', 'bank_closing_balance', 'erp_closing_balance']),
-            array_intersect_key($session->summary ?? [], array_flip(['period_from', 'period_to', 'maker_id', 'unresolved_totals', 'opening_difference',
-                'statement_breaks_total', 'adjusted_proof_difference', 'source_checks', 'siso_sweeps'])),
-        ], JSON_THROW_ON_ERROR));
+        hash_update($hash, json_encode([$totals, $summary], JSON_THROW_ON_ERROR));
+
+        return $hash;
+    }
+
+    public function states(DirectBrsSession $session): string
+    {
+        $totals = $session->only(['date_tolerance', 'matched_count', 'matched_amount', 'proof_difference',
+            'variance_amount', 'bank_closing_balance', 'erp_closing_balance']);
+        $summary = $this->orderedFields($session->summary ?? [], self::STATE_FIELDS);
+        foreach ([
+            'unresolved_totals' => ['erp_dr', 'erp_cr', 'bank_dr', 'bank_cr'],
+            'siso_sweeps' => ['count', 'dr', 'cr', 'net'],
+        ] as $key => $fields) {
+            if (is_array($summary[$key] ?? null)) {
+                // Keep unexpected members in the evidence. Never discard a changed value.
+                $summary[$key] = $this->orderedFields($summary[$key], $fields) + $summary[$key];
+            }
+        }
+
+        $hash = $this->stateHeader($totals, $summary);
+        $saved = $session->summary['approval_state_hash'] ?? '';
+        $legacy = null;
+        if (is_string($saved) && strlen($saved) === 64) {
+            // Earlier manual edits loaded the outer object in MySQL key order
+            // and rebuilt the two nested totals in PHP. Verify that exact layout too.
+            $legacy = $this->stateHeader($totals, $this->orderedFields($summary, [
+                'maker_id', 'period_to', 'period_from', 'siso_sweeps', 'source_checks',
+                'unresolved_totals', 'opening_difference', 'statement_breaks_total', 'adjusted_proof_difference',
+            ]));
+        }
         foreach (['direct_brs_erp_states', 'direct_brs_line_states'] as $table) {
-            DB::table($table)->where('direct_brs_session_id', $session->id)->orderBy('id')->chunkById(500, function ($rows) use ($hash) {
+            DB::table($table)->where('direct_brs_session_id', $session->id)->orderBy('id')->chunkById(500, function ($rows) use ($hash, $legacy) {
                 foreach ($rows as $row) {
                     // Reviewer comments can change without changing the proposed accounting allocation.
                     unset($row->review_note, $row->resolution_status, $row->updated_at, $row->created_at);
-                    hash_update($hash, json_encode($row, JSON_THROW_ON_ERROR)."\n");
+                    $data = json_encode($row, JSON_THROW_ON_ERROR)."\n";
+                    hash_update($hash, $data);
+                    if ($legacy !== null) {
+                        hash_update($legacy, $data);
+                    }
                 }
             });
         }
-        return hash_final($hash);
+        $current = hash_final($hash);
+        if ($legacy !== null && !hash_equals($saved, $current)) {
+            $previous = hash_final($legacy);
+            if (hash_equals($saved, $previous)) {
+                return $previous;
+            }
+        }
+
+        return $current;
     }
 
     public function token(DirectBrsSession $session): string

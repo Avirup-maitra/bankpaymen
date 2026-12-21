@@ -67,12 +67,31 @@
             @if(in_array($tab, ['summary', 'pack'], true))
                 <a class="btn" href="{{ route('brs.print', [$session, 'tab' => 'sheet']) }}">1-Page BRS Sheet</a>
             @endif
+        @if(auth()->user()->canUseAdvancedBrs())
             <a class="btn" href="{{ route('brs.export', in_array($tab, ['summary', 'pack'], true) ? $session : (['session'=>$session,'tab'=>$tab] + request()->except(['session','tab']))) }}">{{ in_array($tab, ['summary', 'pack'], true) ? 'Download Full CSV Pack ↓' : 'Download Section CSV ↓' }}</a>
+        @endif
             <button type="button" class="btn primary" onclick="window.print()">Print / Save as PDF</button>
         </div>
     </div>
 
     <main class="report-sheet">
+    @if($tab === 'pack')
+        @php $approvedPack = \App\Services\BrsReviewPack::closed($session); @endphp
+        @unless($approvedPack)
+            <div aria-hidden="true" style="position:fixed;top:45%;left:10%;transform:rotate(-25deg);opacity:.10;font-size:32pt;font-weight:bold;pointer-events:none;z-index:2">DRAFT · {{ $reviewPack['code'] }}</div>
+        @endunless
+        <div class="pack-stats-bar">
+            <strong>{{ $approvedPack ? 'APPROVED' : 'DRAFT · PENDING APPROVAL' }}</strong>
+            <span>Report {{ $reviewPack['code'] }}</span>
+            @if($approvedPack)
+                <span>Approved by {{ $approvedName ?: '#'.$session->approved_by }}</span>
+                @if($reviewedCode)<span>Reviewed draft {{ $reviewedCode }}</span>@endif
+            @else
+                <span>{{ $reviewPack['current'] ? 'Submitted for review' : 'Awaiting submission' }}</span>
+                <span>{{ $reviewPack['pending']->count() }} saved proposals</span>
+            @endif
+        </div>
+    @endif
     <header class="report-header">
         <div>
             <p class="eyebrow">TWO-BOOK BANK RECONCILIATION REPORT · SESSION #{{ $session->id }}</p>
@@ -286,6 +305,9 @@
     <p class="meta">Scope note: Out-of-period ERP rows excluded: {{ number_format($cov['erp_outside_count']) }} · Duplicate / out-of-period bank rows excluded: {{ number_format($cov['bank_excluded_count']) }} · SISO facility sweeps isolated: {{ number_format($cov['bank_siso_count']) }}@if(($session->summary['bank_order_basis'] ?? 'source_row') !== 'source_row') · Bank order restored via {{ str_replace('_', ' ', $session->summary['bank_order_basis']) }} (original row numbers kept)@endif.</p>
     @endif
 
+    @if($tab === 'pack')
+        @include('operations.brs-print-review')
+    @endif
     @if(in_array($tab, ['manual_matched', 'pack'], true))
     @if($tab === 'pack')
     <div class="pack-break"></div>
@@ -372,7 +394,7 @@
     </div>
     @endif
     @if($erpRows->isNotEmpty())
-    <h2>ERP Cash Book Entries ({{ number_format($erpTotal) }}@if($erpTotal > $erpRows->count()) · showing first {{ $erpRows->count() }}@endif)</h2>
+    <h2>ERP Cash Book Entries ({{ number_format($erpTotal) }}@if($tab !== 'pack' && $erpTotal > $erpRows->count()) · showing first {{ $erpRows->count() }}@endif)</h2>
     <table>
         <thead>
             <tr>
@@ -405,7 +427,7 @@
     @endif
 
     @if($stmtRows->isNotEmpty())
-    <h2>Bank Statement Entries ({{ number_format($stmtTotal) }}@if($stmtTotal > $stmtRows->count()) · showing first {{ $stmtRows->count() }}@endif)</h2>
+    <h2>Bank Statement Entries ({{ number_format($stmtTotal) }}@if($tab !== 'pack' && $stmtTotal > $stmtRows->count()) · showing first {{ $stmtRows->count() }}@endif)</h2>
     <table>
         <thead>
             <tr>

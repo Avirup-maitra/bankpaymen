@@ -14,6 +14,12 @@ use Carbon\Carbon;
 class BrsAuditTrailService
 {
     public const ACTION_LABELS = [
+        'brs_pack_submitted' => ['label' => 'Report Submitted for Approval', 'tone' => 'info'],
+        'brs_pack_checked' => ['label' => 'Report Checked', 'tone' => 'info'],
+        'brs_pack_approved' => ['label' => 'Report and Period Approved', 'tone' => 'ok'],
+        'brs_proposals_submitted' => ['label' => 'Proposals Saved', 'tone' => 'info'],
+        'brs_proposals_confirmed' => ['label' => 'Proposals Confirmed', 'tone' => 'ok'],
+        'brs_proposals_withdrawn' => ['label' => 'Proposals Withdrawn', 'tone' => 'warn'],
         'direct_brs_erp_imported' => ['label' => 'ERP Cash Book Imported', 'tone' => 'info'],
         'statement_imported' => ['label' => 'Bank Statement Imported', 'tone' => 'info'],
         'statement_superseded' => ['label' => 'Statement Superseded', 'tone' => 'warn'],
@@ -134,6 +140,8 @@ class BrsAuditTrailService
                 count($meta['bank_ids'] ?? []),
                 ! empty($meta['note']) ? ' — '.$meta['note'] : ''
             )),
+            'brs_pack_submitted', 'brs_pack_checked', 'brs_pack_approved' => 'Report '.($meta['code'] ?? '—').' · '.count($meta['proposal_ids'] ?? []).' proposals',
+            'brs_proposals_submitted', 'brs_proposals_confirmed', 'brs_proposals_withdrawn' => count($meta['ids'] ?? []).' proposals',
             'direct_brs_close_status_changed' => trim(sprintf(
                 '%s → %s%s%s',
                 (string) ($meta['from'] ?? '—'),

@@ -18,6 +18,39 @@ class BrSWorkbenchService
 {
     public const OPEN_ERP_STATUSES = ['unmatched', 'pending', 'review', 'missing_mapping', 'account_mismatch', 'amount_mismatch', 'ambiguous'];
 
+    // Legacy ICICI imports used physical file order. Correct reporting only when
+    // every printed sequence and paise movement verifies. Never alter signed evidence.
+    private function verifiedSequenceOpening(BankStatement $statement, $lines): ?string
+    {
+        $controls = $statement->controls ?? [];
+        if ($statement->bank_type !== 'ICICI' || isset($controls['order_basis'])
+            || empty($controls['unexplained_balance_break_rows']) || !empty($controls['in_file_duplicate_rows'])
+            || $lines->count() !== (int) $statement->row_count || $lines->isEmpty()) {
+            return null;
+        }
+        $ordered = BankStatementOrder::orderLines($lines);
+        if ($ordered['basis'] !== 'source_sequence') {
+            return null;
+        }
+        $previous = $opening = null;
+        foreach ($ordered['lines'] as $index => $line) {
+            if (!ctype_digit((string) $line->source_sequence) || (int) $line->source_sequence !== $index + 1
+                || $line->balance === null || !in_array($line->direction, ['CR', 'DR'], true)) {
+                return null;
+            }
+            $balance = BankStatementParser::paise($line->balance);
+            $before = $balance - BankStatementParser::paise($line->amount) * ($line->direction === 'CR' ? 1 : -1);
+            if ($previous !== null && $before !== $previous) {
+                return null;
+            }
+            $opening ??= $before;
+            $previous = $balance;
+        }
+
+        return BankStatementParser::decimal($previous) === ($controls['closing_balance'] ?? null)
+            ? BankStatementParser::decimal($opening) : null;
+    }
+
     /**
      * Build Finance Manager & Treasury analytics for one bank statement.
      */
@@ -55,7 +88,7 @@ class BrSWorkbenchService
         $poolAccounts = [];
 
         $lines = $statement->lines()
-            ->select(['id', 'source_row', 'statement_transaction_id', 'value_date', 'narration', 'direction', 'amount', 'balance', 'references', 'status', 'duplicate_of_id', 'bank_transaction_id'])
+            ->select(['id', 'source_row', 'source_sequence', 'posted_at_text', 'statement_transaction_id', 'value_date', 'narration', 'direction', 'amount', 'balance', 'references', 'status', 'duplicate_of_id', 'bank_transaction_id'])
             ->orderBy('source_row')
             ->get();
 
@@ -196,7 +229,10 @@ class BrSWorkbenchService
             }
         }
 
+        $sequenceOpening = $this->verifiedSequenceOpening($statement, $lines);
+
         return [
+            'sequence_opening' => $sequenceOpening,
             'unique_count' => $uniqueCount,
             'duplicate_count' => $dupCount,
             'unique_debit' => BankStatementParser::decimal($uniqueDebitPaise),
@@ -232,7 +268,7 @@ class BrSWorkbenchService
                 'next' => $nextPeer ? $this->chainLink($statement, $nextPeer) : null,
             ],
             'in_file_duplicate_rows' => $controls['in_file_duplicate_rows'] ?? [],
-            'unexplained_balance_break_rows' => $controls['unexplained_balance_break_rows'] ?? ($controls['balance_break_rows'] ?? []),
+            'unexplained_balance_break_rows' => $sequenceOpening !== null ? [] : $controls['unexplained_balance_break_rows'] ?? ($controls['balance_break_rows'] ?? []),
             'spillover_dates' => $controls['spillover_dates'] ?? [],
         ];
     }
@@ -446,7 +482,7 @@ class BrSWorkbenchService
         $analysis = $this->analyzeStatement($statement);
         $controls = $statement->controls ?? [];
 
-        $openingStr = $controls['derived_opening_balance'] ?? null;
+        $openingStr = $analysis['sequence_opening'] ?? $controls['derived_opening_balance'] ?? null;
         $closingStr = $controls['closing_balance'] ?? null;
         $openingPaise = $openingStr !== null ? BankStatementParser::paise((string) $openingStr) : null;
         $closingPaise = $closingStr !== null ? BankStatementParser::paise((string) $closingStr) : null;
@@ -552,6 +588,10 @@ class BrSWorkbenchService
             $gate = 'EXCEPTION_REVIEW';
             $findings[] = 'Certification withheld. A current, fully balanced two-book run covering this statement is required.';
         }
+        if ($analysis['sequence_opening'] !== null) {
+            $gate = 'EXCEPTION_REVIEW';
+            $findings[] = 'Bank sequence verifies all running balances. Legacy file order differs. Review the recalculated opening before certification.';
+        }
         if (!$erpRows->contains(fn ($r) => $r->expected_date->toDateString() >= $statement->date_from->toDateString())) {
             $gate = 'CRITICAL_BREAK';
             $findings[] = 'No ERP payment register for this bank, account and period. Certification withheld.';
@@ -559,7 +599,7 @@ class BrSWorkbenchService
 
         if (! empty($analysis['continuity']['prev']) && $analysis['continuity']['prev']['status'] === 'gap') {
             $gate = 'CRITICAL_BREAK';
-            $findings[] = 'Continuity gap vs prior month: diff ₹'.\App\Support\Money::format($analysis['continuity']['prev']['difference'] ?? '0.00');
+            $findings[] = 'Continuity gap vs previous available statement: diff ₹'.\App\Support\Money::format($analysis['continuity']['prev']['difference'] ?? '0.00');
         }
         if (count($analysis['unexplained_balance_break_rows']) > 0) {
             $gate = 'CRITICAL_BREAK';

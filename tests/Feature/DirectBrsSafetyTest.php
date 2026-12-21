@@ -11,6 +11,9 @@ use App\Models\ErpCashBookEntry;
 use App\Models\User;
 use App\Services\BankStatementImport;
 use App\Services\BankStatementParser;
+use App\Services\DirectBrsPaymentBridge;
+use App\Services\PaymentHistory;
+use App\Services\PaymentSettlementIndex;
 use App\Services\DirectBrsReconciliationService;
 use App\Services\ErpCashBookImportService;
 use App\Support\Money;
@@ -90,6 +93,58 @@ class DirectBrsSafetyTest extends TestCase
             'beneficiary_account_no' => '9999999', 'beneficiary_name' => 'SUPPLIER', 'payment_ref_no' => 'CMS'.self::REF,
             'instrument_no' => 'CHECK99', 'transaction_date' => '2026-05-02', 'amount' => '100.00',
             'invoice_id' => 'INV-1', 'bank_status' => 'Paid', 'import_status' => 'OK'], $attributes));
+    }
+
+    private function settlementBatch(): BankFile
+    {
+        $first = $this->response(['transaction_id' => 'BATCH-77', 'utr_bank_remarks' => 'ICIC123456789001',
+            'payment_ref_no' => 'CMS000000000001']);
+        foreach ([2, 3] as $n) {
+            $row = $first->replicate();
+            $row->fill(['row_number' => $n, 'invoice_id' => 'INV-'.$n, 'payment_ref_no' => 'CMS00000000000'.$n,
+                'utr_bank_remarks' => 'ICIC12345678900'.$n])->save();
+        }
+        PaymentHistory::indexFile($first->file);
+
+        return $first->file;
+    }
+
+    public function test_independent_settlements_keep_one_correction_history_and_never_reuse_a_payment(): void
+    {
+        $file = $this->settlementBatch();
+        $this->assertSame(1, $file->transactions()->distinct()->count('payment_identity'));
+        $this->assertSame(3, $file->transactions()->where('distinct_settlement', true)->count());
+        $latest = BankTransaction::query();
+        PaymentHistory::latest($latest);
+        $this->assertSame(3, $latest->count());
+        $this->assertSame(0, app(PaymentSettlementIndex::class)->scan(null, true)['changes']);
+        $book = $this->book(array_map(fn ($n) => ['INV-'.$n, '2026-05-02', 'SUPPLIER', 'CHECK99', '100', '', ''], [1, 2, 3]));
+        $statement = $this->statement();
+        $bridge = app(DirectBrsPaymentBridge::class);
+        $result = $bridge->build($statement, $book->entries, 3);
+        $this->assertSame(3, $result['linked_erp_rows']);
+        $this->assertCount(3, array_unique(array_column($result['entries'], 'payment_id')));
+        $this->assertSame(30000, array_sum(array_map(fn ($row) => BankStatementParser::paise($row['amount']), $result['entries'])));
+
+        $rejected = $this->response(['transaction_id' => 'BATCH-77', 'invoice_id' => 'CHANGED',
+            'instrument_no' => 'CHANGED', 'payment_ref_no' => 'CHANGED', 'bank_status' => 'Rejected']);
+        PaymentHistory::indexFile($rejected->file);
+        $this->assertSame([$rejected->id], $latest->pluck('id')->all());
+        $result = $bridge->build($statement, $book->entries, 3);
+        $this->assertSame([], $result['entries']);
+        $this->assertCount(3, $result['unpaid_entries']);
+    }
+
+    public function test_repeated_utr_or_unpaid_member_cannot_split_history(): void
+    {
+        $file = $this->settlementBatch();
+        $row = $file->transactions()->latest('id')->first();
+        $row->update(['utr_bank_remarks' => 'ICIC123456789001']);
+        PaymentHistory::indexFile($file);
+        $this->assertFalse($file->transactions()->where('distinct_settlement', true)->exists());
+        $row->update(['utr_bank_remarks' => 'ICIC123456789003', 'bank_status' => 'Pending']);
+        PaymentHistory::indexFile($file);
+        $this->assertFalse($file->transactions()->where('distinct_settlement', true)->exists());
     }
 
     public function test_missing_account_master_cannot_infer_mapping_from_selected_statement(): void
@@ -194,6 +249,7 @@ class DirectBrsSafetyTest extends TestCase
         $this->assertSame('matched', ErpCashBookEntry::forBrsSession($first)->first()->brs_status);
         $this->assertSame('First run reviewed', ErpCashBookEntry::forBrsSession($first)->first()->review_note);
         $this->assertSame('unpresented', ErpCashBookEntry::forBrsSession($second)->first()->brs_status);
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         $this->actingAs($this->owner)->get(route('brs.show', [$first, 'tab' => 'matched']))->assertOk()->assertSee('First run reviewed');
         $csv = $this->get(route('brs.export', $first))->assertOk()->streamedContent();
         $this->assertStringContainsString('First run reviewed', $csv);
@@ -553,6 +609,7 @@ class DirectBrsSafetyTest extends TestCase
         ];
         $run->update(['summary' => $summary]);
 
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         $this->actingAs($this->owner)
             ->get(route('brs.show', $run))
             ->assertOk()
@@ -576,7 +633,7 @@ class DirectBrsSafetyTest extends TestCase
         $this->actingAs($this->owner)
             ->get(route('brs.print', [$run, 'tab' => 'pack']))
             ->assertOk()
-            ->assertSee('Final Management Reconciliation Pack')
+            ->assertSee('Draft Management Reconciliation Pack')->assertSee('PENDING APPROVAL')
             ->assertSee('Part 1 · Executive Summary')
             ->assertSee('Part 2 · Manual Match Audit')
             ->assertSee('Part 3 · Open Exceptions Appendix')
@@ -591,6 +648,134 @@ class DirectBrsSafetyTest extends TestCase
             ->assertSee('TOTAL B)')
             ->assertSee('TOTAL C)')
             ->assertSee('TOTAL D)');
+    }
+
+    public function test_print_submit_and_approve_one_version_of_a_tallied_bank_period(): void
+    {
+        $this->owner->forceFill(['role' => 'ADMIN'])->save();
+        config(['bankfiles.icici_automatic_brs' => true, 'bankfiles.brs_require_maker_checker' => true]);
+        $run = $this->runBrs($this->book(), $this->statement());
+        $checker = $this->checker();
+        $packs = app(\App\Services\BrsReviewPack::class);
+        $dashboard = app(\App\Services\BrsBankDashboardService::class);
+        $draft = $packs->snapshot($run);
+        $print = route('brs.print', [$run, 'tab' => 'pack']);
+        $this->actingAs($this->owner)->get(route('brs.banks'))->assertOk()->assertSee('Continue work')
+            ->assertSeeInOrder(['Runs &amp; reports', 'Pending approval', 'My work', 'Search accounts', 'Account totals'], false)
+            ->assertSee('More actions for')->assertSee('Reconciliation guide')->assertSee('Draft report')
+            ->assertSee(route('brs.run'), false)->assertDontSee('Quick status filters');
+        $this->get($print)->assertOk()->assertSee('PENDING APPROVAL')
+            ->assertSee($draft['code'])->assertSee('Automatic matches');
+        $this->post(route('brs.submit-pack', $run), ['version' => $draft['version']])->assertRedirect()->assertSessionHasNoErrors();
+        $submitted = $packs->snapshot($run->refresh());
+        $this->assertTrue($submitted['current']);
+        $this->assertSame(1, $dashboard->build($checker)['summary']['periods_review']);
+        $decision = ['version' => $draft['version'], 'submission' => $submitted['submission']->id, 'verified' => 1];
+        $confirm = route('brs.confirm-pack', $run);
+        $this->post($confirm, $decision)->assertForbidden();
+        $this->get(route('brs.banks', ['status' => 'review']))->assertOk()->assertDontSee('Review submission');
+        $this->actingAs($checker)->get(route('brs.banks', ['status' => 'review']))->assertOk()->assertSee('Review submission');
+        $this->post($confirm, ['version' => str_repeat('0', 64)] + $decision)->assertSessionHasErrors('pack');
+        $this->post($confirm, ['verified' => 0] + $decision)->assertSessionHasErrors('verified');
+        $this->assertSame('REVIEW', $run->fresh()->close_status);
+        $this->post($confirm, $decision)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('APPROVED', $run->refresh()->close_status);
+        $this->assertSame($checker->id, $run->approved_by);
+        $this->assertSame(1, $dashboard->build($checker)['summary']['periods_approved']);
+        $this->get($print)->assertOk()->assertSee('Final Management Reconciliation Pack')
+            ->assertSee('Reviewed draft '.$draft['code'])->assertDontSee('PENDING APPROVAL');
+        $this->post($confirm, $decision)->assertSessionHasErrors('pack');
+    }
+
+    public function test_staff_workspace_keeps_print_and_submission_but_excludes_advanced_reports(): void
+    {
+        config(['bankfiles.icici_automatic_brs' => true, 'bankfiles.brs_require_maker_checker' => true]);
+        $run = $this->runBrs($this->book(), $this->statement());
+        $url = route('brs.show', [$run, 'tab'=>'all', 'advanced'=>1, 'guide_erp'=>1]);
+        foreach (['UPLOADER', 'CORPORATE'] as $role) {
+            $this->owner->forceFill(['role' => $role])->save();
+            $this->actingAs($this->owner)->get(route('brs.banks'))->assertOk()
+                ->assertSee('Continue reconciliation')->assertDontSee('More actions for')->assertDontSee('Advanced tools')->assertDontSee('Recheck</button>', false);
+            $this->get(route('brs.index'))->assertOk()->assertSee('Start Reconciliation')
+                ->assertSee('Previous reports')->assertDontSee('CSV ↓');
+            $this->get($url)->assertOk()->assertViewHas('tab', 'manual_match')
+                ->assertViewHas('guide', null)->assertSee('Print draft')->assertSee('Submit for approval')
+                ->assertDontSee('Advanced details')->assertDontSee('Reconciliation guide')
+                ->assertDontSee('Period &amp; source validation', false)->assertDontSee('Discrepancy & Match Explorer');
+            $this->get(route('brs.export', $run))->assertForbidden();
+            $this->get(route('brs.export-sheet', $run))->assertForbidden();
+            $this->get(route('brs.print', [$run, 'tab'=>'all']))->assertForbidden();
+            $this->get(route('brs.print', [$run, 'tab'=>'pack']))->assertOk()->assertDontSee('Download Full CSV');
+        }
+        foreach (['ADMIN', 'SUPERUSER'] as $role) {
+            $this->owner->forceFill(['role' => $role])->save();
+            $this->actingAs($this->owner)->get(route('brs.show', $run))->assertOk()
+                ->assertSee('Advanced details')->assertSee('Reconciliation guide');
+            $this->get(route('brs.banks', ['bank_type'=>'ICICI', 'q'=>'00012345']))->assertOk()
+                ->assertSee('Search accounts')->assertSee('More actions for')->assertSee('Open latest');
+            $this->get(route('brs.banks', ['simple'=>1]))->assertOk()
+                ->assertSee('Advanced tools')->assertDontSee('More actions for');
+        }
+        $this->assertSame('0.00', $run->fresh()->summary['adjusted_proof_difference']);
+        $this->assertDatabaseCount('brs_match_proposals', 0);
+    }
+
+    public function test_guide_keeps_matched_rows_out_of_scope_and_does_not_modify_the_run(): void
+    {
+        config(['bankfiles.icici_automatic_brs' => true]);
+        $book = $this->book([
+            ['INV-1', '2026-05-02', 'SUPPLIER', self::REF, '100.00', '', ''],
+            ['INV-2', '2026-05-02', 'UNPAID VENDOR', '99998', '30.00', '', ''],
+        ]);
+        $run = $this->runBrs($book, $this->statement());
+        $query = ['session' => $run, 'tab' => 'manual_match'];
+        $open = $book->entries()->where('invoice_num', 'INV-2')->firstOrFail();
+        $matched = $book->entries()->where('invoice_num', 'INV-1')->firstOrFail();
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
+        $this->actingAs($this->owner)->get(route('brs.index'))->assertOk()->assertSee('#brs-guide-start');
+        $this->get(route('brs.banks'))->assertOk()->assertSee('#brs-guide-start');
+        $this->get(route('brs.show', [$run, 'tab'=>'exceptions']))->assertOk()->assertSee('#brs-guide-start');
+        $start = route('brs.show', $query + ['include_saved'=>1, 'guide_erp'=>$open->id]);
+        $this->get(route('brs.show', $query))->assertOk()->assertSee('Guide me through ERP row')
+            ->assertSeeInOrder(['Start guided review', 'Review remaining rows'])
+            ->assertSee($start.'#brs-mm-workbench');
+        $this->get($start)->assertOk()->assertSee('Go to active guide')
+            ->assertViewHas('guide', fn ($guide) => $guide['row']->id === $open->id);
+        $this->get(route('brs.show', $query + ['guide_erp' => $open->id, 'compare' => 'dates']))
+            ->assertOk()->assertSee('No bank entry was confirmed')->assertSee('No open counterpart')
+            ->assertViewHas('stmtRows', fn ($rows) => $rows->total() === 0);
+        $this->get(route('brs.show', $query + ['guide_erp' => $matched->id]))
+            ->assertOk()->assertSee('This row is no longer available');
+        $this->get(route('brs.show', $query + ['guide_erp' => $open->id, 'guide_bank' => 1]))
+            ->assertSessionHasErrors('guide_erp');
+        $this->assertSame(1, $run->fresh()->matched_count);
+        $this->assertSame('0.00', $run->fresh()->summary['adjusted_proof_difference']);
+        $this->assertDatabaseCount('brs_match_proposals', 0);
+    }
+
+    public function test_work_review_compares_only_the_same_period_and_filters_only_erp_rows(): void
+    {
+        config(['bankfiles.icici_automatic_brs' => true]);
+        $book = $this->book([
+            ['INV-1', '2026-05-02', 'SUPPLIER', self::REF, '100.00', '', ''],
+            ['INV-2', '2026-05-02', 'UNPAID VENDOR', '99998', '30.00', '', ''],
+        ]);
+        $statement = $this->statement();
+        $first = $this->runBrs($book, $statement, 3, '2026-05-01', '2026-05-31');
+        $otherPeriod = $this->runBrs($book, $statement, 3, '2026-05-02', '2026-05-02');
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
+        $this->actingAs($this->owner)->get(route('brs.show', $otherPeriod))->assertOk()
+            ->assertViewHas('workReview', fn ($review) => $review['previous'] === null);
+        $run = $this->runBrs($book, $statement, 3, '2026-05-01', '2026-05-31');
+        $url = ['session' => $run, 'tab' => 'manual_match', 'erp_reason' => 'no_bank_counterpart'];
+        $this->get(route('brs.show', $url))->assertOk()
+            ->assertViewHas('workReview', fn ($review) => $review['previous'] === $first->id)
+            ->assertViewHas('erpRows', fn ($rows) => $rows->total() === 1 && $rows->first()->invoice_num === 'INV-2');
+        $this->get(route('brs.show', $url + ['reopened' => 1]))->assertOk()
+            ->assertViewHas('erpRows', fn ($rows) => $rows->total() === 0);
+        $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
+        $this->assertSame(1, $run->matched_count);
+        $this->assertSame(0, $run->lineStates()->where('brs_status', 'review')->count());
     }
 
     public function test_close_requires_an_independent_checker_current_evidence_and_an_exclusive_period(): void

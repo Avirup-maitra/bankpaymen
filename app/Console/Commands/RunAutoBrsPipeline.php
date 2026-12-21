@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\BankStatement;
 use App\Models\DirectBrsSession;
 use App\Services\BrsApprovalEvidence;
+use App\Services\BrsExceptionReport;
 use App\Services\BrsOverlapDetector;
 use App\Services\DirectBrsPaymentBridge;
 use App\Models\ErpCashBook;
@@ -134,6 +135,7 @@ class RunAutoBrsPipeline extends Command
                     ->orderByDesc('id')
                     ->first();
                 $directSession = null;
+                $blockedReason = null;
                 if ($matchingCashBook) {
                     $from = $stmt->date_from->toDateString();
                     $to = $stmt->date_to->toDateString();
@@ -158,32 +160,39 @@ class RunAutoBrsPipeline extends Command
                         && hash_equals($previous->summary['approval_source_hash'] ?? '', $evidence->sources($matchingCashBook, $stmt))) {
                         $directSession = $previous;
                     } elseif ($previous && $this->hasFinanceWork($previous)) {
-                        $hasCritical = true;
-                        $this->error("Statement #{$stmt->id} has a changed input or period and existing Finance decisions. Certification withheld.");
-                        continue;
+                        $blockedReason = 'Changed input or period with existing Finance decisions. Review the prior run.';
                     } else {
                         $directSession = $directBrs->reconcile($matchingCashBook, $stmt, $owner, $tolerance, $from, $to);
                     }
                 }
                 $proof = $brs->buildFormalBrsProof($stmt, $tolerance);
                 $exportedPath = null;
+                $exceptionPath = null;
                 if (!$directSession || $proof['gate'] === 'CRITICAL_BREAK') {
                     $hasCritical = true;
+                    $blockedReason ??= !$directSession ? 'No matching two-book session.' : 'Critical statement checks failed.';
                     $this->error("Statement #{$stmt->id} requires reconciliation. Certification withheld.");
-                    continue;
-                }
-                if ($directSession->status === 'CRITICAL_VARIANCE') {
-                    $hasCritical = true;
-                    $this->warn("Statement #{$stmt->id} has a critical variance. Only an exception report may be exported.");
-                }
-                if ($this->option('export')) {
-                    $pack = $brs->writeOutboxBrsPack($stmt, $outDir, $tolerance);
-                    $exportedPath = $pack['path'];
+                    if ($this->option('export')) {
+                        $findings = array_merge([$blockedReason], array_filter($proof['findings'],
+                            fn ($finding) => !str_starts_with($finding, 'Zero balance breaks')));
+                        $exceptionPath = app(BrsExceptionReport::class)->write($stmt, $outDir, $findings);
+                    }
+                } else {
+                    if ($directSession->status === 'CRITICAL_VARIANCE') {
+                        $hasCritical = true;
+                        $this->warn("Statement #{$stmt->id} has a critical variance. Only an exception report may be exported.");
+                    }
+                    if ($this->option('export')) {
+                        $pack = $brs->writeOutboxBrsPack($stmt, $outDir, $tolerance);
+                        $exportedPath = $pack['path'];
+                    }
                 }
                 $summary[] = [
                     'statement_id' => $stmt->id,
                     'account_number' => $stmt->account_number,
-                    'gate' => $proof['gate'],
+                    'gate' => $blockedReason ? 'CRITICAL_BREAK' : $proof['gate'],
+                    'withheld_reason' => $blockedReason,
+                    'exception_file' => $exceptionPath ? basename($exceptionPath) : null,
                     'direct_brs_session_id' => $directSession?->id,
                     'direct_brs_status' => $directSession?->status ?? 'NOT_AVAILABLE',
                     'direct_brs_proof_difference' => $directSession?->proof_difference,
@@ -196,7 +205,7 @@ class RunAutoBrsPipeline extends Command
                 $this->line(sprintf(
                     '  Account %s | Gate=%s | Bank Close=%s | Implied Book=%s | Bounces=%d | Open Vendor Dr=%d%s',
                     $stmt->account_number,
-                    $proof['gate'],
+                    $blockedReason ? 'CRITICAL_BREAK' : $proof['gate'],
                     $proof['bank_closing'] ?? 'N/A',
                     $proof['implied_erp_book_balance'] ?? 'N/A',
                     $proof['bounce_count'],

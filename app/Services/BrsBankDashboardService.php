@@ -84,6 +84,8 @@ class BrsBankDashboardService
                     'bank_matched' => 0,
                     'bank_open' => 0,
                     'periods_done' => 0,
+                    'periods_approved' => 0,
+                    'periods_review' => 0,
                     'periods_all_matched' => 0,
                     'periods_pending_run' => 0,
                     'statement_ids_covered' => [],
@@ -282,6 +284,8 @@ class BrsBankDashboardService
                     $adjDiff = $sess->summary['adjusted_proof_difference'] ?? null;
                     $adjParsed = $adjDiff !== null ? \App\Support\Money::parse((string) $adjDiff) : null;
                     $isMathBalanced = $adjParsed !== null && BankStatementParser::paise($adjParsed) === 0;
+                    $approved = BrsReviewPack::closed($sess);
+                    $inReview = $sess->close_status === 'REVIEW';
                     $isComplete = $sess->status === 'TALLIED' && $isMathBalanced && $es['open'] === 0 && $bs['open'] === 0 && empty($sess->summary['source_checks']);
 
                     $makerId = (int) ($sess->summary['maker_id'] ?? $sess->user_id);
@@ -303,12 +307,19 @@ class BrsBankDashboardService
                         'bank_open' => $bs['open'],
                         'adj_diff' => $adjDiff,
                         'is_math_balanced' => $isMathBalanced,
-                        'is_complete' => $isComplete,
+                        'is_complete' => $approved,
+                        'is_tallied' => $isComplete,
                         'source_checks_count' => count($sess->summary['source_checks'] ?? []),
                         'balance_breaks_count' => count($sess->summary['balance_breaks'] ?? []),
                         'close_status' => strtoupper((string) ($sess->close_status ?: 'OPEN')),
-                        'status_label' => $isComplete ? 'All Matched' : ($isMathBalanced ? 'In Progress' : 'Needs Check'),
-                        'status_tone' => $isComplete ? 'ok' : ($isMathBalanced ? 'warn' : 'critical'),
+                        'status_label' => match (true) {
+                            $approved => 'Completed & Approved',
+                            $inReview => 'Pending Approval',
+                            $isComplete => 'Ready for review',
+                            !$isMathBalanced || $sess->status === 'CRITICAL_VARIANCE' => 'Needs Check',
+                            default => 'In Progress',
+                        },
+                        'status_tone' => $approved ? 'ok' : ($inReview || ($isMathBalanced && $sess->status !== 'CRITICAL_VARIANCE') ? 'warn' : 'critical'),
                     ];
 
                     if (!$p['included']) {
@@ -317,6 +328,8 @@ class BrsBankDashboardService
                         continue;
                     }
                     $bank['periods_done']++;
+                    $bank['periods_approved'] += (int) $approved;
+                    $bank['periods_review'] += (int) $inReview;
                     if ($isComplete) {
                         $bank['periods_all_matched']++;
                     }
@@ -368,7 +381,10 @@ class BrsBankDashboardService
             } elseif ($bank['periods_done'] === 0) {
                 $bank['headline_status'] = 'No BRS Yet';
                 $bank['headline_tone'] = 'muted';
-            } elseif ($bank['erp_open'] === 0 && $bank['bank_open'] === 0 && $bank['periods_pending_run'] === 0 && $bank['periods_all_matched'] === $bank['periods_done']) {
+            } elseif ($bank['periods_review'] > 0) {
+                $bank['headline_status'] = 'Pending Approval';
+                $bank['headline_tone'] = 'warn';
+            } elseif ($bank['periods_pending_run'] === 0 && $bank['periods_approved'] === $bank['periods_done']) {
                 $bank['headline_status'] = 'Up to Date';
                 $bank['headline_tone'] = 'ok';
             } else {
@@ -400,6 +416,8 @@ class BrsBankDashboardService
                 'icici_count' => $iciciCount,
                 'sbi_count' => $sbiCount,
                 'periods_done' => $totalPeriodsDone,
+                'periods_approved' => array_sum(array_column($finalBanks, 'periods_approved')),
+                'periods_review' => array_sum(array_column($finalBanks, 'periods_review')),
                 'periods_all_matched' => $totalPeriodsAllMatched,
                 'periods_pending_run' => $totalPeriodsPending,
                 'erp_total' => $totalErp,

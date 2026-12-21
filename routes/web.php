@@ -65,6 +65,11 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/reconciliation/brs/run', [\App\Http\Controllers\DirectBrsController::class, 'runPair'])->name('brs.run');
     Route::get('/reconciliation/brs/{session}', [\App\Http\Controllers\DirectBrsController::class, 'show'])->name('brs.show');
     Route::post('/reconciliation/brs/{session}/resolve', [\App\Http\Controllers\DirectBrsController::class, 'resolve'])->name('brs.resolve');
+    Route::post('/reconciliation/brs/{session}/submit-pack', [\App\Http\Controllers\DirectBrsController::class, 'submitPack'])->name('brs.submit-pack');
+    Route::post('/reconciliation/brs/{session}/confirm-pack', [\App\Http\Controllers\DirectBrsController::class, 'confirmPack'])->name('brs.confirm-pack');
+    Route::post('/reconciliation/brs/{session}/propose', [\App\Http\Controllers\DirectBrsController::class, 'proposeMatches'])->name('brs.propose');
+    Route::post('/reconciliation/brs/{session}/withdraw-proposals', [\App\Http\Controllers\DirectBrsController::class, 'withdrawProposals'])->name('brs.withdraw-proposals');
+    Route::post('/reconciliation/brs/{session}/confirm-proposals', [\App\Http\Controllers\DirectBrsController::class, 'confirmProposals'])->name('brs.confirm-proposals');
     Route::post('/reconciliation/brs/{session}/manual-match', [\App\Http\Controllers\DirectBrsController::class, 'manualMatch'])->name('brs.manual-match');
     Route::post('/reconciliation/brs/{session}/manual-match-batch', [\App\Http\Controllers\DirectBrsController::class, 'manualMatchBatch'])->name('brs.manual-match-batch');
     Route::post('/reconciliation/brs/{session}/carry-forward-manual', [\App\Http\Controllers\DirectBrsController::class, 'carryForwardManual'])->name('brs.carry-forward');

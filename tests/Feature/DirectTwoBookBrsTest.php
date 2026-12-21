@@ -129,6 +129,7 @@ class DirectTwoBookBrsTest extends TestCase
         $this->assertDatabaseHas('direct_brs_line_states', ['direct_brs_session_id' => $session->id, 'brs_status' => 'unbooked_charge_gst']);
         $this->assertDatabaseHas('direct_brs_line_states', ['direct_brs_session_id' => $session->id, 'brs_status' => 'unbooked_bounce']);
 
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         // UI pages render cleanly across all tabs
         $this->get(route('brs.index'))->assertOk()->assertSee('erp_cashbook.xls');
         $this->get(route('brs.show', [$session, 'tab' => 'unpresented']))->assertOk()->assertSee('INV-106');
@@ -159,7 +160,7 @@ class DirectTwoBookBrsTest extends TestCase
         ])->assertForbidden();
     }
 
-    public function test_siso_sweeps_are_separated_into_dedicated_tab_and_excluded_from_ops_totals(): void
+    private function repeatUploadFiles(): array
     {
         BankAccountMapping::create([
             'user_id' => $this->owner->id,
@@ -185,6 +186,61 @@ class DirectTwoBookBrsTest extends TestCase
         rewind($h);
         $stmtCsv = stream_get_contents($h);
         fclose($h);
+
+        return [$erpHtml, $stmtCsv];
+    }
+
+    public function test_repeat_upload_resumes_visible_current_work_and_protects_reviewed_statements(): void
+    {
+        [$erp, $csv] = $this->repeatUploadFiles();
+        $files = static fn ($bank) => [
+            'bank_type' => 'ICICI', 'payment_side' => 'debit', 'date_tolerance' => 3,
+            'erp_file' => UploadedFile::fake()->createWithContent('renamed.xls', $erp),
+            'statement_file' => UploadedFile::fake()->createWithContent('copy.csv', $bank),
+        ];
+        $upload = route('brs.upload-run');
+        $preview = route('brs.preflight');
+        $first = ['bank_type' => 'AUTO'] + $files($csv);
+        $this->actingAs($this->owner)->postJson($preview, ['bank_type' => 'AUTO'] + $files($csv))
+            ->assertOk()->assertJsonPath('bank_type', 'ICICI');
+        $first['erp_file'] = UploadedFile::fake()->createWithContent('original.xls', $erp);
+        $this->actingAs($this->owner)->post($upload, $first)->assertSessionHasNoErrors();
+        $run = DirectBrsSession::sole();
+        $this->postJson($preview, $files($csv))->assertOk()->assertJsonPath('history.url', route('brs.show', $run, false));
+        $this->post($upload, $files($csv))->assertRedirect(route('brs.show', $run))->assertSessionHasNoErrors();
+        $this->assertSame(1, DirectBrsSession::count());
+        $this->assertSame(1, ErpCashBook::count());
+        $this->assertSame(4, BankStatementLine::count());
+        $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
+        $this->postJson($preview, ['date_tolerance' => 2] + $files($csv))->assertJsonPath('history.url', null);
+        $this->postJson($preview, ['period_to' => '2026-05-03'] + $files($csv))->assertJsonPath('history.url', null);
+        $other = User::factory()->create(['role' => 'UPLOADER', 'is_active' => true]);
+        $this->actingAs($other)->postJson($preview, $files($csv))->assertOk()->assertJsonPath('history.message', '');
+        $summary = $run->summary;
+        $run->update(['summary' => ['approval_source_hash' => 'stale'] + $summary]);
+        $this->actingAs($this->owner)->postJson($preview, $files($csv))->assertJsonPath('history.url', null);
+        $run->update(['summary' => $summary]);
+        $this->actingAs($this->owner)->post($upload, ['fresh_run' => 1] + $files($csv))->assertSessionHasNoErrors();
+        $this->assertSame(2, DirectBrsSession::count());
+        $changed = str_replace('APRIL', 'MARCH', $csv);
+        $this->postJson($preview, $files($changed))->assertJsonPath('history.url', null)->assertSee('Bank statement differs');
+        foreach (['REVIEW', 'APPROVED'] as $status) {
+            $run->update(['close_status' => $status]);
+            $this->postJson($preview, $files($changed))->assertJsonPath('history.protected', true)
+                ->assertJsonPath('history.url', route('brs.show', $run, false));
+            $this->post($upload, ['replace_existing_statement' => 1] + $files($changed))
+                ->assertSessionHasErrors(['erp_file' => 'This statement is under review or already approved. The original is unchanged. Open the bank dashboard to review the period with Finance.']);
+            $this->assertNotSame('superseded', $run->statement->fresh()->status);
+            $this->assertSame(2, DirectBrsSession::count());
+        }
+        $run->update(['close_status' => 'OPEN']);
+        $this->post($upload, ['replace_existing_statement' => 1] + $files($changed))->assertSessionHasNoErrors();
+        $this->assertSame('superseded', $run->statement->fresh()->status);
+    }
+
+    public function test_siso_sweeps_are_separated_into_dedicated_tab_and_excluded_from_ops_totals(): void
+    {
+        [$erpHtml, $stmtCsv] = $this->repeatUploadFiles();
 
         // Balmer Lawrie batch check + invoice BALMER/... bridges to H2H BALMER LAWRIE & corroborates CMS/0019... statement pair into payment_response_review
         $balmerFile = \App\Models\BankFile::create([
@@ -221,6 +277,7 @@ class DirectTwoBookBrsTest extends TestCase
         $this->assertSame('0.00', $session->summary['siso_sweeps']['net']);
 
         // Unbooked Ops tab shows Bank Charge (100) and NOT REVERSAL OF SI / TRANSFER FROM; Sweeps tab shows both SISO lines
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         $this->get(route('brs.show', [$session, 'tab' => 'unbooked']))
             ->assertOk()
             ->assertSee('SISO CHARGES FOR APRIL 2026')

@@ -293,6 +293,7 @@ class IciciAutomaticBrsTest extends TestCase
     public function test_automatic_ui_and_export_have_no_confirmation_workflow(): void
     {
         $run = $this->reconcile([[], ['party' => 'MISSING PARTY', 'amount' => '55']], [[]]);
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         $this->actingAs($this->owner)->get(route('brs.show', $run))->assertOk()
             ->assertSee('Auto-Reconciled')->assertSee('Non-Reconciled')->assertDontSee('Ready to Confirm')
             ->assertDontSee('brs-approve-all')->assertSee('MISSING PARTY');
@@ -368,6 +369,7 @@ class IciciAutomaticBrsTest extends TestCase
         $bankManual = $run->lineStates()->whereNotIn('brs_status', ['matched', 'batch_matched', 'duplicate', 'out_of_period', 'unbooked_sweep'])->with('statementLine')->firstOrFail();
         $this->assertCount(2, $erpManual);
 
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         // UI displays Side-by-Side Manual Match tab right alongside Non-Reconciled & Section Export/Print buttons
         $this->actingAs($this->owner->fresh())->get(route('brs.show', [$run, 'tab' => 'manual_match']))
             ->assertOk()
@@ -530,6 +532,7 @@ class IciciAutomaticBrsTest extends TestCase
         $run=$this->reconcile([['invoice'=>'ROUND-ONE'],['invoice'=>'EXACT-TWO','amount'=>'250']],
             [['amount'=>'100.25'],['amount'=>'250']]);
         $params=['tab'=>'matched','method'=>'rounding','from'=>'2026-05-02','to'=>'2026-05-02','dir'=>'DR','amount_min'=>'50','amount_max'=>'200','sort'=>'amount','order'=>'desc'];
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         $this->actingAs($this->owner)->get(route('brs.show',[$run]+$params))->assertOk()
             ->assertViewHas('erpRows',fn($rows)=>$rows->total()===1&&$rows->first()->invoice_num==='ROUND-ONE')
             ->assertSee('Rounding adjustments');
@@ -609,6 +612,7 @@ class IciciAutomaticBrsTest extends TestCase
         $this->assertSame('manual_side_by_side', $matchedErp->match_rule);
         $this->assertSame(1, $matchedErp->match_evidence['manual_variance_paise']);
 
+        $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
         // Manually Reconciled tab & Management Print Report show authorized ₹0.01 variance criteria
         $this->get(route('brs.show', [$run, 'tab' => 'manual_matched']))
             ->assertOk()

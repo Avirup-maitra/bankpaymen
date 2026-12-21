@@ -115,6 +115,12 @@ class BrsCloseWorkflow
         if ($to === 'APPROVED' && (int) ($summary['maker_id'] ?? $session->user_id) === (int) $actor->id) {
             $deny('A different Finance checker must approve period close.');
         }
+        if ($to === 'APPROVED' && BrsReviewPack::submission($session)) {
+            $deny('Use the submitted report to confirm this period or return it to Open for corrections.');
+        }
+        if ($to === 'APPROVED' && app(BrsMatchProposals::class)->review($session)->isNotEmpty()) {
+            $deny('Confirm or withdraw pending proposals before closing this period.');
+        }
         $evidence = app(BrsApprovalEvidence::class);
         if (! hash_equals($summary['approval_state_hash'] ?? '', $evidence->states($session))
             || ! hash_equals($summary['approval_source_hash'] ?? '', $evidence->sources($session->cashBook, $session->statement, true))) {

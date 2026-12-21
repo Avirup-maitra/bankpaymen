@@ -120,6 +120,11 @@ class User extends Authenticatable
         return $this->is_active && $this->role === Role::SUPERUSER;
     }
 
+    public function canUseAdvancedBrs(): bool
+    {
+        return $this->isAdmin() || $this->isSuperUser();
+    }
+
     public function isCorporate(): bool
     {
         return $this->is_active && $this->role === Role::CORPORATE;

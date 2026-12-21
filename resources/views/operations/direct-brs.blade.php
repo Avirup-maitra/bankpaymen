@@ -1,4 +1,7 @@
 <x-app-layout>
+@php
+    $advanced = auth()->user()->canUseAdvancedBrs();
+@endphp
 <div class="payment-overview reconciliation-workspace">
     <div class="overview-heading">
         <div>
@@ -6,19 +9,24 @@
             <h1>Compare Books &amp; Bank Statement</h1>
             <p class="muted">Upload your ERP Book and Bank Statement. The system matches payments automatically and shows what is still pending.</p>
         </div>
+        <a class="button secondary" href="{{ route('brs.banks') }}">Bank dashboard</a>
+        @if($advanced)
         @can('reconciliation.view')
             <a class="button secondary" href="{{ route('reconciliation.index') }}">Bank Account List</a>
         @endcan
+        @endif
     </div>
     @include('operations.messages')
+    @if($advanced)
     <nav class="statement-tabs" aria-label="Reconciliation workflows">
         <a class="active" aria-current="page" href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a>
         <a href="{{ route('reconciliation.index') }}">Bank Account Master &amp; H2H</a>
         <a href="{{ route('statements.index') }}">Bank statements &amp; invoices</a>
         <a href="{{ route('brs.banks') }}">Bank Dashboard</a>
     </nav>
+    @endif
 
-    <div class="statement-intro">
+    <div class="statement-intro" @unless($advanced) style="grid-template-columns:minmax(0,1fr)" @endunless>
         <section class="report-panel" id="brs-upload-card">
             <p class="eyebrow">STEP 1 · NEW RECONCILIATION</p>
             <h2>Upload ERP Book &amp; Bank Statement</h2>
@@ -46,8 +54,13 @@
             @endcan
             @can('reconciliation.run')
             <form class="statement-upload" method="POST" enctype="multipart/form-data" action="{{ route('brs.upload-run') }}">@csrf
+                @unless($advanced)
+                    <details @if($errors->any() || old('payment_side') === 'credit' || array_filter($prefill)) open @endif>
+                        <summary>Bank, payment column and date settings</summary>
+                @endunless
                 <label>Bank
                     <select name="bank_type" id="brs-upload-bank-type" required>
+                        <option value="AUTO" @selected(old('bank_type', $prefill['bank_type'] ?? 'AUTO')==='AUTO')>Detect from ERP account mapping</option>
                         <option value="ICICI" @selected(old('bank_type', $prefill['bank_type'] ?? null)==='ICICI')>ICICI</option>
                         <option value="SBI" @selected(old('bank_type', $prefill['bank_type'] ?? null)==='SBI')>SBI</option>
                     </select>
@@ -68,6 +81,9 @@
                         @endforeach
                     </select>
                 </label>
+                @unless($advanced)
+                    </details>
+                @endunless
                 <label>1. ERP Cash / Bank Book (.xls, .xlsx, .csv)
                     <input type="file" name="erp_file" accept=".xls,.xlsx,.csv,.doc,.rtf" required>
                 </label>
@@ -75,11 +91,16 @@
                     <input type="file" name="statement_file" accept=".xls,.xlsx,.csv" required>
                 </label>
                 @include('operations.brs-period-fields', ['prefillFrom' => $prefill['period_from'] ?? '', 'prefillTo' => $prefill['period_to'] ?? ''])
+                <p class="muted">Already uploaded these files? Start Reconciliation opens your saved work when both files, settings and checks still match.</p>
+                <label class="brs-replace-opt">
+                    <input type="checkbox" name="fresh_run" value="1" @checked(old('fresh_run'))>
+                    <span>Run again even if nothing changed<small>Creates a separate run and keeps the earlier one in history.</small></span>
+                </label>
                 <label class="brs-replace-opt">
                     <input type="checkbox" name="replace_existing_statement" value="1" @checked($errors->any() ? (bool) old('replace_existing_statement') : true)>
                     <span>
-                        Replace previous active statement if re-uploading a corrected file for the same bank, account &amp; period
-                        <small>Re-uploading the exact same files safely reuses them and creates a fresh recheck run (history is always preserved). Corrected balance-continuous statements supersede the older copy cleanly.</small>
+                        Replace the earlier statement if this is a correction
+                        <small>Only for the same bank, account and exact dates. Statements under review or already approved stay protected.</small>
                     </span>
                 </label>
                 <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
@@ -95,6 +116,11 @@
                 const form = btn?.closest('form');
                 if (!btn || !out || !form) return;
                 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+                let revision = 0;
+                form.addEventListener('input', () => {
+                    revision++;
+                    out.style.display = 'none';
+                });
                 btn.addEventListener('click', async () => {
                     const erpInput = form.querySelector('input[name="erp_file"]');
                     const stmtInput = form.querySelector('input[name="statement_file"]');
@@ -104,20 +130,23 @@
                         out.innerHTML = '<strong>Choose both files first:</strong> select your ERP Cash Book and Bank Statement before verifying.';
                         return;
                     }
-                    const fd = new FormData();
-                    fd.append('_token', form.querySelector('input[name="_token"]')?.value || '');
-                    fd.append('bank_type', form.querySelector('[name="bank_type"]')?.value || '');
-                    fd.append('account_number', form.querySelector('[name="account_number"]')?.value || '');
-                    fd.append('erp_file', erpInput.files[0]);
-                    fd.append('statement_file', stmtInput.files[0]);
+                    const fd = new FormData(form);
+                    const checkedRevision = revision;
+                    out.style.display = 'none';
+                    out.style.borderLeft = '';
                     btn.disabled = true;
                     const oldTxt = btn.textContent;
                     btn.textContent = 'Checking…';
                     try {
                         const res = await fetch(@js(route('brs.preflight')), { method: 'POST', body: fd, headers: { 'Accept': 'application/json' } });
                         const d = await res.json();
+                        if (checkedRevision !== revision) return;
                         out.style.display = 'block';
-                        if (res.ok && d.ok && !(d.issues && d.issues.length)) {
+                        if (d.history?.protected && !d.issues?.length) {
+                            out.className = 'notice';
+                            out.style.borderLeft = '4px solid #d97706';
+                            out.innerHTML = '<strong>Existing statement protected</strong>';
+                        } else if (res.ok && d.ok && !(d.issues && d.issues.length)) {
                             out.className = 'notice';
                             out.innerHTML = '<strong>Files look ready:</strong> ' + esc(d.bank_type) + ' · A/c <code>' + esc(d.account_number) + '</code> (' + esc(d.erp_bank_name) + ') · Period ' + esc(d.period_from) + ' to ' + esc(d.period_to) + ' · ' + esc(d.statement_rows) + ' bank row(s), ' + esc(d.duplicates) + ' duplicate(s), 0 balance breaks.';
                         } else {
@@ -129,7 +158,20 @@
                             out.style.borderLeft = d.ok ? '4px solid #d97706' : '4px solid #dc2626';
                             out.innerHTML = summary + (list ? '<ul style="margin:6px 0 0;padding-left:18px">' + list + '</ul>' : '');
                         }
+                        if (d.history?.message) {
+                            const info = document.createElement('p');
+                            info.textContent = d.history.message;
+                            out.append(info);
+                            if (d.history.url) {
+                                const link = document.createElement('a');
+                                link.className = 'button secondary';
+                                link.href = d.history.url;
+                                link.textContent = 'Open saved reconciliation';
+                                out.append(link);
+                            }
+                        }
                     } catch (e) {
+                        if (checkedRevision !== revision) return;
                         out.style.display = 'block';
                         out.className = 'notice';
                         out.innerHTML = '<strong>Could not verify files right now.</strong> Please try again or start reconciliation directly.';
@@ -143,8 +185,12 @@
             @endcan
         </section>
 
+        @unless($advanced)
+        <details @if($errors->hasAny(['erp_cash_book_id','bank_statement_id'])) open @endif>
+            <summary>Use files already uploaded</summary>
+        @endunless
         <section class="report-panel">
-            <p class="eyebrow">STEP 2 · RE-RUN UPLOADED FILES</p>
+            @if($advanced)<p class="eyebrow">STEP 2 · RE-RUN UPLOADED FILES</p>@endif
             <h2>Match files you already uploaded</h2>
             <p class="muted">Pick one ERP Book ({{ $cashBooks->count() }}) and one Bank Statement ({{ $statements->count() }}) to run again without re-uploading.</p>
             @can('reconciliation.run')
@@ -175,12 +221,16 @@
                 <button class="button secondary">Re-run Matching</button>
             </form>
             @else
-                <p class="notice">Upload an ERP Book and a Bank Statement on the left to run your first reconciliation.</p>
+                <p class="notice">Upload an ERP Book and a Bank Statement to run your first reconciliation.</p>
             @endif
             @endcan
         </section>
+        @unless($advanced)
+        </details>
+        @endunless
     </div>
 
+    @if($advanced)
     <section class="report-panel">
         <div class="panel-heading">
             <div>
@@ -260,6 +310,7 @@
                             @endif
                             <div class="brs-session-actions">
                                 <a class="button primary brs-btn-sm" href="{{ route('brs.show', $sess) }}">Open Report</a>
+                                <a class="button secondary brs-btn-sm" href="{{ route('brs.show', [$sess, 'tab'=>'manual_match']) }}#brs-guide-start">Reconciliation guide</a>
                                 @can('reconciliation.export')
                                     <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$sess, 'tab' => 'sheet']) }}">BRS Sheet</a>
                                     <a class="button secondary brs-btn-sm" target="_blank" rel="noopener" href="{{ route('brs.print', [$sess, 'tab' => 'summary']) }}">Summary</a>
@@ -277,5 +328,14 @@
         </div>
         <div class="pagination-bar">{{ $sessions->links() }}</div>
     </section>
+    @else
+    <details id="brs-history" class="report-panel" @if(request()->hasAny(['page','history'])) open @endif>
+        <summary>Previous reports</summary>
+        @foreach($sessions as $report)
+            <p><a href="{{ route('brs.show', $report) }}">{{ $report->cashBook->erp_bank_name }} · {{ $report->statement->account_number }} · {{ $report->summary['period_from'] ?? $report->statement->date_from->toDateString() }} – {{ $report->summary['period_to'] ?? $report->statement->date_to->toDateString() }} · #{{ $report->id }}</a></p>
+        @endforeach
+        {{ $sessions->links() }}
+    </details>
+    @endif
 </div>
 </x-app-layout>

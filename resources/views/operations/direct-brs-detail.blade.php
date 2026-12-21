@@ -1,5 +1,68 @@
 <x-app-layout>
 <div class="payment-overview reconciliation-workspace{{ $tab === 'manual_match' ? ' brs-manual-wide' : '' }}">
+    @include('operations.messages')
+    @php
+        $isManualMaker = config('bankfiles.brs_require_maker_checker', false)
+            && (int) ($session->summary['maker_id'] ?? $session->user_id) === (int) auth()->id();
+        $canEditManual = !$isManualMaker && auth()->user()->can('reconciliation.approve');
+        $canConfirm = !$isAutomatic && ($session->summary['engine_version'] ?? 0) >= 4
+            && !empty($session->summary['maker_id']) && (int)$session->summary['maker_id'] !== (int)auth()->id();
+        $canSelectManual = !$approvalSourceStale && empty($guide['blocked']) && ($canEditManual || ($isManualMaker && auth()->user()->can('reconciliation.run')))
+            && in_array($session->close_status ?: 'OPEN', ['OPEN', 'REVIEW'], true);
+        $reviewToken = $canConfirm ? app(\App\Services\BrsApprovalEvidence::class)->token($session) : null;
+        $proofTotals = $session->summary['unresolved_totals'] ?? [
+            'erp_dr' => $session->unpresented_erp_dr_amount, 'erp_cr' => $session->uncredited_erp_cr_amount,
+            'bank_dr' => $session->unbooked_bank_dr_amount, 'bank_cr' => $session->unbooked_bank_cr_amount,
+        ];
+        $sourceIssues = $execSummary['source_issues'] ?? \App\Services\BrsSessionSummaryService::buildSourceIssues($session->summary ?? []);
+        $hasCriticalIssue = collect($sourceIssues['items'])->contains(fn ($item) => ($item['severity'] ?? 'warn') === 'critical');
+        $metaNotes = [];
+        if ($newerSession) {
+            $metaNotes[] = 'newer';
+        }
+        if (!$isAutomatic && ($session->summary['engine_version'] ?? 0) < 4) {
+            $metaNotes[] = 'legacy_engine';
+        } elseif (!$isAutomatic && !$canConfirm) {
+            $metaNotes[] = 'maker_checker';
+        }
+        $ovData = is_array($session->summary['overlap_warnings'] ?? null) ? $session->summary['overlap_warnings'] : [];
+        $ovStmts = is_array($ovData['overlapping_statements'] ?? null) ? $ovData['overlapping_statements'] : [];
+        $breaksList = is_array($session->summary['balance_breaks'] ?? null) ? $session->summary['balance_breaks'] : [];
+        $bounceCount = (int) ($session->summary['bounce_count'] ?? 0);
+        $closeStatus = $session->close_status ?: 'OPEN';
+        $openClosePanel = $bounceCount > 0 || $closeStatus !== 'OPEN';
+        $finished = \App\Services\BrsReviewPack::closed($session);
+        $retryBatch = !old('staff_pair') && old('manual_form') === 'batch';
+        $showPair = !$retryBatch && old('manual_form') !== 'single' && !$advanced && !$approvalSourceStale && $isManualMaker && $canSelectManual
+            && !$reviewPack['current'] && count($batchSuggestions) && !session('restored_selections')
+            && !request()->hasAny(['erp_q','bank_q','dir','erp_page','stmt_page','include_saved']);
+    @endphp
+    @if($tab === 'manual_match')
+        @if(session('refresh_counts'))
+            <div class="notice" style="background:#fffbef;color:#683807" role="status">
+                Matched ERP entries before refresh <strong>{{ session('refresh_counts.before') }}</strong> · After refresh <strong>{{ session('refresh_counts.after') }}</strong>
+                @if(session('refresh_skipped'))
+                    <p>These ERP rows were left unticked after the new checks.</p>
+                    <ul>
+                        @foreach(session('refresh_skipped') as $skipped)
+                            <li>Row {{ $skipped['row'] }} · {{ $skipped['reason'] }}</li>
+                        @endforeach
+                    </ul>
+                @endif
+            </div>
+        @endif
+        @include($advanced ? 'operations.brs-work-summary' : 'operations.brs-staff-summary')
+        @if($approvalSourceStale)
+            @include('operations.brs-refresh-work')
+        @elseif($advanced || $finished || $reviewPack['current'])
+            @include('operations.brs-review-actions')
+        @endif
+        @if($advanced)
+            <details class="report-panel" style="padding:12px 16px">
+                <summary style="cursor:pointer;font-weight:600">Advanced details, files and exports</summary>
+        @endif
+    @endif
+    @if($advanced)
     <div class="overview-heading">
         <div>
             <div class="brs-eyebrow-row">
@@ -30,19 +93,25 @@
         </div>
         <div class="template-links">
             <a class="button secondary" href="{{ route('brs.index') }}">All BRS sessions</a>
+            @if($tab !== 'manual_match')
+                <a class="button primary" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}#brs-guide-start">Reconciliation guide</a>
+                <a class="button secondary" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}#review-pack">Review &amp; approval</a>
+            @endif
             <a class="button secondary" href="{{ route('brs.show', [$session, 'tab' => 'date_diff']) }}">Date Differences ({{ $dateDiffCount }})</a>
             @can('reconciliation.export')
                 <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'sheet']) }}">BRS Sheet (1-Page)</a>
                 <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'summary']) }}">Print Summary</a>
                 <a class="button secondary" target="_blank" rel="noopener" href="{{ route('brs.print', [$session, 'tab' => 'pack']) }}">
                     <svg class="brs-btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7V3h10v4M5 14H3V8h14v6h-2M5 11h10v6H5v-6z"/></svg>
-                    <span>Final Pack PDF</span>
+                    <span>{{ \App\Services\BrsReviewPack::closed($session) ? 'Approved report PDF' : 'Draft report PDF' }}</span>
                 </a>
                 <a class="button primary" href="{{ route('brs.export', $session) }}">Download Discrepancy CSV Pack ↓</a>
             @endcan
         </div>
     </div>
-    @include('operations.messages')
+    @if($tab === 'manual_match')
+        </details>
+    @endif
     @if(!empty($carryForwardPreview))
         <div class="notice" id="brs-carry-forward-bar" style="margin:0 0 14px;border-left:4px solid #1d5fa7;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
             <div>
@@ -56,32 +125,6 @@
             </form>
         </div>
     @endif
-    @php
-        $canConfirm = !$isAutomatic && ($session->summary['engine_version'] ?? 0) >= 4
-            && !empty($session->summary['maker_id']) && (int)$session->summary['maker_id'] !== (int)auth()->id();
-        $reviewToken = $canConfirm ? app(\App\Services\BrsApprovalEvidence::class)->token($session) : null;
-        $proofTotals = $session->summary['unresolved_totals'] ?? [
-            'erp_dr' => $session->unpresented_erp_dr_amount, 'erp_cr' => $session->uncredited_erp_cr_amount,
-            'bank_dr' => $session->unbooked_bank_dr_amount, 'bank_cr' => $session->unbooked_bank_cr_amount,
-        ];
-        $sourceIssues = $execSummary['source_issues'] ?? \App\Services\BrsSessionSummaryService::buildSourceIssues($session->summary ?? []);
-        $hasCriticalIssue = collect($sourceIssues['items'])->contains(fn ($item) => ($item['severity'] ?? 'warn') === 'critical');
-        $metaNotes = [];
-        if ($newerSession) {
-            $metaNotes[] = 'newer';
-        }
-        if (!$isAutomatic && ($session->summary['engine_version'] ?? 0) < 4) {
-            $metaNotes[] = 'legacy_engine';
-        } elseif (!$isAutomatic && !$canConfirm) {
-            $metaNotes[] = 'maker_checker';
-        }
-        $ovData = is_array($session->summary['overlap_warnings'] ?? null) ? $session->summary['overlap_warnings'] : [];
-        $ovStmts = is_array($ovData['overlapping_statements'] ?? null) ? $ovData['overlapping_statements'] : [];
-        $breaksList = is_array($session->summary['balance_breaks'] ?? null) ? $session->summary['balance_breaks'] : [];
-        $bounceCount = (int) ($session->summary['bounce_count'] ?? 0);
-        $closeStatus = $session->close_status ?: 'OPEN';
-        $openClosePanel = $bounceCount > 0 || $closeStatus !== 'OPEN';
-    @endphp
     @if(!empty($metaNotes))
         <div class="brs-meta-strip" role="status">
             @if($newerSession)
@@ -94,6 +137,7 @@
                 <span>Maker–Checker: a different authorized Finance user must confirm this run.</span>
             @endif
         </div>
+    @endif
     @endif
     @if($sourceIssues['has_issues'])
         <details class="brs-issues-bar{{ $hasCriticalIssue ? ' brs-issues-critical' : '' }}" id="brs-issues-bar">
@@ -130,14 +174,21 @@
                         </li>
                     @endforeach
                 </ul>
+                @if($advanced)
                 <div class="brs-issues-foot">
                     <span>Source files are never altered. Matching math remains verified below.</span>
                     <a href="#brs-source-validation" data-open-panel="brs-source-validation">Inspect row breakdown ↓</a>
                 </div>
+                @endif
             </div>
         </details>
     @endif
 
+    @if($advanced)
+    @if($tab === 'manual_match')
+        <details class="report-panel" style="padding:12px 16px">
+            <summary style="cursor:pointer;font-weight:600">Balance proof, matching rules and other reports</summary>
+    @endif
     <nav class="statement-tabs" aria-label="Reconciliation workflows">
         <a class="active" href="{{ route('brs.index') }}">Two-Book BRS (ERP ↔ Statement)</a>
         <a href="{{ route('reconciliation.index') }}">Bank Account Master &amp; H2H</a>
@@ -280,7 +331,17 @@
         </div>
     </details>
 
+    @if($tab === 'manual_match')
+        </details>
+    @endif
+    @endif
+    @if($advanced || (!$approvalSourceStale && !$finished))
     <section class="report-panel">
+        @if($advanced)
+        @if($tab === 'manual_match')
+            <details style="margin-bottom:10px">
+                <summary style="cursor:pointer">All reconciliation tabs and section downloads</summary>
+        @endif
         <div class="panel-heading brs-explorer-head">
             <div><h2>Discrepancy & Match Explorer</h2></div>
             @can('reconciliation.export')
@@ -330,38 +391,28 @@
         @endif
 
         @if($tab === 'manual_match')
-            @if(!empty($approvalSourceStale))
-            <div class="notice" id="brs-mm-stale-notice" role="alert" style="margin:0 0 12px;border-left:4px solid #d97706;background:#fffbeb;color:#78350f;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
-                <div>
-                    <strong>Action required before saving matches:</strong> Sources, account mapping, H2H history, or reconciliation code changed after Run #{{ $session->id }}, so manual saves are locked on this snapshot to protect audit integrity.
-                </div>
-                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-                    @if($newerSession)
-                        <a class="button primary" href="{{ route('brs.show', [$newerSession, 'tab' => 'manual_match']) }}">Open newer Run #{{ $newerSession->id }} →</a>
-                    @endif
-                    @can('reconciliation.run')
-                        <form method="POST" action="{{ route('brs.run') }}" style="margin:0">@csrf
-                            <input type="hidden" name="erp_cash_book_id" value="{{ $session->erp_cash_book_id }}">
-                            <input type="hidden" name="bank_statement_id" value="{{ $session->bank_statement_id }}">
-                            <input type="hidden" name="date_tolerance" value="{{ $session->date_tolerance }}">
-                            <input type="hidden" name="period_from" value="{{ $session->summary['period_from'] ?? '' }}">
-                            <input type="hidden" name="period_to" value="{{ $session->summary['period_to'] ?? '' }}">
-                            <button type="submit" class="button {{ $newerSession ? 'secondary' : 'primary' }}">Refresh / Re-run BRS</button>
-                        </form>
-                    @endcan
-                </div>
+            </details>
+        @endif
+        @if($isManualMaker && $canSelectManual && in_array($tab, ['manual_match', 'manual_matched'], true))
+            <div class="notice" role="status">
+                Select rows and save proposals for review. A different authorized Finance checker must confirm or undo manual matches.
             </div>
-            @endif
+        @endif
+        @endif
+
+        @if($tab === 'manual_match')
             @php
                 $mmInlineErrors = array_values(array_unique(array_merge(
                     $errors->get('manual_match'),
+                    $errors->get('approval'),
                     $errors->get('selected_pairs'),
+                    $errors->get('proposal_ids'),
                     $errors->get('manual_note'),
                     $errors->get('erp_entry_ids'),
                     $errors->get('bank_line_ids')
                 )));
             @endphp
-            @if(!empty($mmInlineErrors))
+            @if($advanced && !$approvalSourceStale && !empty($mmInlineErrors))
             <div class="notice" id="brs-mm-inline-error" role="alert" style="margin:0 0 12px;border-left:4px solid #dc2626;background:#fef2f2;color:#7f1d1d">
                 <strong>Could not save match:</strong>
                 @if(count($mmInlineErrors) === 1)
@@ -371,39 +422,63 @@
                 @endif
             </div>
             @endif
-            @if(!empty($batchSuggestions))
-            <details class="report-panel" open id="brs-suggested-pairs-card">
+            @include('operations.brs-match-proposals')
+            @if($showPair)
+                @include('operations.brs-staff-pair')
+            @endif
+            @if(!$approvalSourceStale && !empty($batchSuggestions))
+            <details class="report-panel" @if(($advanced && !$reviewPack['current']) || session('restored_selections') || (!$advanced && !$isManualMaker && !$reviewPack['current'] && $canSelectManual) || $retryBatch) open @endif id="brs-suggested-pairs-card" >
+            @if($advanced)
                 <summary style="cursor:pointer;font-weight:700">Suggested Exact Counterparts ({{ number_format(count($batchSuggestions)) }} Non-Overlapping Ready Pairs)</summary>
-                <p class="muted" style="margin:6px 0 10px">System-identified unique 1:1 or 1:N signed-paise counterparts that omit counterparty narration on the bank side (e.g. Clearing-GL RTGS/NEFT). Verify advice and confirm selected items atomically, or click <strong>Load Pair</strong> to inspect side-by-side.</p>
-                @can('reconciliation.approve')
-                <form id="brs-suggested-batch-form" method="POST" action="{{ route('brs.manual-match-batch', $session) }}">@csrf
+                <p class="muted" style="margin:6px 0 10px">Amounts and direction agree. Check the payment advice before selecting a pair, or use <strong>Load Pair</strong> to inspect side-by-side.</p>
+            @else
+                <summary style="cursor:pointer;font-weight:700">Review multiple suggestions ({{ count($batchSuggestions) }})</summary>
+                <p>Check the payment advice before selecting entries.</p>
+            @endif
+                @if($canSelectManual)
+                <form id="brs-suggested-batch-form" data-draft-key="brs-ticks-{{ auth()->id() }}-{{ $session->id }}-{{ $reviewPack['version'] }}" method="POST" action="{{ route($isManualMaker ? 'brs.propose' : 'brs.manual-match-batch', $session) }}">@csrf
                     <input type="hidden" name="manual_form" value="batch">
                     <input type="hidden" name="erp_q" value="{{ $erpQ }}">
                     <input type="hidden" name="bank_q" value="{{ $bankQ }}">
                     <input type="hidden" name="dir" value="{{ $dir }}">
                     @foreach($mmFilters ?? [] as $fk => $fv)<input type="hidden" name="{{ $fk }}" value="{{ $fv }}">@endforeach
                     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
-                        <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="brs-sug-select-all"> Select all ({{ count($batchSuggestions) }})</label>
-                        <input type="text" id="brs-sug-note" name="manual_note" maxlength="2000" required value="{{ old('manual_form') === 'batch' ? old('manual_note') : '' }}" placeholder="Enter audit reason for confirming selected pairs..." style="flex:1 1 260px">
-                        <button type="submit" class="button primary">Confirm Selected Suggested Matches</button>
+                        <label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="brs-sug-select-all"> Select visible pairs</label>
+                        <input type="text" id="brs-sug-note" name="manual_note" maxlength="2000" required value="{{ $retryBatch ? old('manual_note') : '' }}" placeholder="One reason for all selected pairs" style="flex:1 1 260px">
+                        <button type="submit" class="button primary">{{ $isManualMaker ? 'Save selected proposals' : 'Confirm Selected Suggested Matches' }}</button>
+                        @if($isManualMaker && !$approvalSourceStale)
+                            <input type="hidden" name="version" value="{{ $reviewPack['version'] }}">
+                            <button class="button secondary" type="submit" name="submit_report" value="1">Save and submit full report</button>
+                        @endif
                     </div>
                     <div class="brs-reason-chips" style="margin-bottom:10px">
-                        <span>Quick reason:</span>
+                        <span>Quick reason</span>
                         <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified Clearing-GL / settlement advice matches">Clearing-GL advice</button>
                         <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified UTR and amount on bank portal">Verified UTR / portal</button>
                         <button type="button" class="brs-reason-chip" data-fill-target="brs-sug-note" data-reason="Verified exact RTGS/NEFT tranche split">Exact tranche split</button>
                     </div>
                 </form>
-                @endcan
+                @endif
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0">
+                    <input type="search" id="brs-pair-search" aria-label="Search suggestions" placeholder="Search party, reference, date or amount" style="flex:1;min-width:200px">
+                    @if($priorMatches)
+                        <label><input type="checkbox" id="brs-prior-only"> Previously confirmed pairs only ({{ count($priorMatches) }})</label>
+                    @endif
+                    <span class="muted" id="brs-pair-count" role="status"></span>
+                    @if($canSelectManual)
+                        <button type="button" class="button secondary" id="brs-chosen-only" aria-pressed="false">Show selected</button>
+                        <button type="button" class="button secondary" id="brs-clear-pairs">Clear selection</button>
+                    @endif
+                </div>
                 <div class="table-scroll" style="max-height:280px">
                     <table class="enterprise-table" id="brs-suggested-pairs-table">
-                        <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>ERP Entry</th><th>Suggested Bank Statement Line(s)</th><th class="num">Amount</th><th>Basis / Action</th></tr></thead>
+                        <thead><tr>@if($canSelectManual)<th class="brs-mm-check-col"></th>@endif<th>ERP Entry</th><th>Suggested Bank Statement Line(s)</th><th class="num">Amount</th><th>Basis / Action</th></tr></thead>
                         <tbody>
                         @foreach($batchSuggestions as $sug)
-                            <tr>
-                                @can('reconciliation.approve')
-                                <td class="brs-mm-check-col"><input type="checkbox" class="brs-sug-cb" form="brs-suggested-batch-form" name="selected_pairs[]" value="{{ $sug['erp_id'].'|'.implode(',', $sug['bank_ids']) }}"></td>
-                                @endcan
+                            <tr data-prior="{{ isset($priorMatches[$sug['erp_id']]) ? '1' : '0' }}">
+                                @if($canSelectManual)
+                                <td class="brs-mm-check-col"><input type="checkbox" class="brs-sug-cb" aria-label="Select ERP row {{ $sug['erp_row'] }}" form="brs-suggested-batch-form" name="selected_pairs[]" @checked($retryBatch && in_array($sug['erp_id'].'|'.implode(',', $sug['bank_ids']), (array) old('selected_pairs', []), true)) value="{{ $sug['erp_id'].'|'.implode(',', $sug['bank_ids']) }}"></td>
+                                @endif
                                 <td>
                                     <strong>Row {{ $sug['erp_row'] }}</strong> · {{ $sug['erp_date'] }}
                                     <div><strong>{{ $sug['erp_vendor'] }}</strong></div>
@@ -417,7 +492,13 @@
                                 <td class="amount no-wrap">₹{{ \App\Support\Money::format($sug['erp_amount']) }}<small>{{ $sug['erp_dir'] }}</small></td>
                                 <td>
                                     <small>{{ \Illuminate\Support\Str::limit($sug['reason'], 85) }}</small>
-                                    <button type="button" class="button secondary brs-load-pair-btn" style="margin-top:4px;padding:3px 8px;font-size:12px" data-pair='@json($sug)'>Load Pair</button>
+                                    @if(isset($priorMatches[$sug['erp_id']]))
+                                        <div><strong>Confirmed in run #{{ $priorMatches[$sug['erp_id']] }}</strong> · Verify again for this run</div>
+                                    @endif
+                                    @if($advanced)
+                                    <a class="button secondary brs-btn-sm" href="{{ route('brs.show', [$session, 'tab'=>'manual_match', 'guide_erp'=>$sug['erp_id'], 'include_saved'=>1]) }}#brs-mm-workbench" aria-label="Guide me through suggestion for ERP row {{ $sug['erp_row'] }}">Guide me</a>
+                                    @endif
+                                    <button type="button" class="button secondary brs-load-pair-btn"  style="margin-top:4px;padding:3px 8px;font-size:12px" data-pair='@json($sug)'>Load Pair</button>
                                 </td>
                             </tr>
                         @endforeach
@@ -426,9 +507,34 @@
                 </div>
             </details>
             @endif
-            <div id="brs-mm-workbench" class="brs-mm-workbench">
-            @can('reconciliation.approve')
-            <form id="brs-manual-match-form" class="brs-match-bar" method="POST" action="{{ route('brs.manual-match', $session) }}">@csrf
+            @unless($advanced)
+            <details id="brs-staff-manual" style="scroll-margin-top:80px;margin:14px 0"
+                @if((!count($batchSuggestions) && !$reviewPack['current'] && ($remainingErp || $remainingBank)) || request()->hasAny(['erp_q','bank_q','dir','erp_page','stmt_page','include_saved']) || old('manual_form') === 'single') open @endif>
+                <summary style="cursor:pointer;font-weight:700">Find and match entries side by side</summary>
+            @endunless
+            @if(!$guide && $pendingProposals->isNotEmpty())
+                <p class="muted">{{ $includeSaved ? 'Showing all open rows.' : 'Saved proposals are listed separately above.' }}
+                    <a href="{{ route('brs.show', ['session'=>$session, 'tab'=>'manual_match', 'include_saved'=>(int)!$includeSaved] + request()->except(['erp_page','stmt_page'])) }}#brs-mm-workbench">{{ $includeSaved ? 'Hide saved rows' : 'Show saved rows' }}</a>
+                </p>
+            @endif
+            <div id="brs-mm-workbench" class="brs-mm-workbench" style="scroll-margin-top:72px">
+            @if($guide)
+                @include('operations.brs-exception-guide')
+            @endif
+            @if($advanced && (request('erp_reason') || request()->boolean('reopened')))
+                <div class="notice" style="padding:10px 14px;margin-bottom:10px">
+                    <strong>ERP filter · {{ request()->boolean('reopened') ? 'Reopened rows' : 'Open rows' }}</strong>
+                    @if(request('erp_reason'))
+                        @php
+                            $focusReason = \App\Services\BrsSessionSummaryService::exceptionMeta(request('erp_reason'));
+                        @endphp
+                        · {{ $focusReason['label'] }} · {{ $focusReason['action'] }}
+                    @endif
+                    <a class="text-link" href="{{ route('brs.show', [$session, 'tab'=>'manual_match']) }}#brs-mm-workbench">Clear filters</a>
+                </div>
+            @endif
+            @if($canSelectManual)
+            <form id="brs-manual-match-form" class="brs-match-bar" method="POST" action="{{ route($isManualMaker ? 'brs.propose' : 'brs.manual-match', $session) }}">@csrf
                 <input type="hidden" name="manual_form" value="single">
                 <input type="hidden" name="erp_q" value="{{ $erpQ }}">
                 <input type="hidden" name="bank_q" value="{{ $bankQ }}">
@@ -439,14 +545,16 @@
                     <div><strong>ERP Selected:</strong> <span id="brs-mm-erp-count">0</span> (<span id="brs-mm-erp-amt">₹0.00</span>)</div>
                     <div><strong>Bank Selected:</strong> <span id="brs-mm-bank-count">0</span> (<span id="brs-mm-bank-amt">₹0.00</span>)</div>
                     <span id="brs-mm-diff" class="brs-diff-badge brs-diff-bad">Diff: ₹0.00</span>
-                    <label id="brs-mm-variance-wrap" class="brs-variance-opt" style="display:none">
+                    @unless($isManualMaker)
+                    <label id="brs-mm-variance-wrap" class="brs-variance-opt" style="display:none!important">
                         <input type="checkbox" name="allow_variance" id="brs-mm-allow-variance" value="1" @checked(old('allow_variance'))>
                         Authorize <span id="brs-mm-variance-amt">₹0.00</span> variance
                     </label>
+                    @endunless
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 360px;justify-content:flex-end">
                     <input type="text" name="manual_note" id="brs-mm-note" value="{{ old('manual_form') === 'single' ? old('manual_note') : '' }}" maxlength="2000" placeholder="Audit reason (or pick a quick chip below)" style="flex:1 1 220px">
-                    <button type="submit" id="brs-mm-submit" class="button primary">Link &amp; Match Selected</button>
+                    <button type="submit" id="brs-mm-submit" class="button primary">@if($isManualMaker)Save proposed match @else Link &amp; Match Selected @endif</button>
                     <button type="button" id="brs-mm-clear" class="button secondary">Clear</button>
                     <button type="button" id="brs-mm-expand-btn" class="button secondary brs-mm-expand-btn" aria-pressed="false" title="Expand side-by-side workspace to full screen (Esc to exit)">
                         <svg class="brs-btn-icon brs-icon-expand" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5"/></svg>
@@ -468,14 +576,14 @@
             </form>
             @else
             <div class="brs-mm-view-bar">
-                <p class="notice" style="margin:0;padding:8px 12px;flex:1">View-only mode: Reconciliation Approval permission is required to save manual matches.</p>
+                <p class="notice" style="margin:0;padding:8px 12px;flex:1">@if(!empty($guide['blocked'])) Resolve the source issue before matching. @elseif($approvalSourceStale) Read-only until refreshed. @elseif($isManualMaker) Review the suggested matches with your checker. @else View-only mode: Reconciliation Approval permission is required to save manual matches. @endif</p>
                 <button type="button" id="brs-mm-expand-btn" class="button secondary brs-mm-expand-btn" aria-pressed="false" title="Expand side-by-side workspace to full screen (Esc to exit)">
                     <svg class="brs-btn-icon brs-icon-expand" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5"/></svg>
                     <svg class="brs-btn-icon brs-icon-collapse" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 3v5H3M17 8h-5V3M12 17v-5h5M3 12h5v5"/></svg>
                     <span class="brs-expand-label">Expand</span>
                 </button>
             </div>
-            @endcan
+            @endif
 
             @php
                 $mmf = $mmFilters ?? ['erp_from'=>'','erp_to'=>'','erp_min'=>'','erp_max'=>'','bank_from'=>'','bank_to'=>'','bank_min'=>'','bank_max'=>''];
@@ -489,6 +597,9 @@
                     <h3>ERP Cash Book — Open ({{ number_format($erpRows->total()) }})</h3>
                     <form id="brs-mm-erp-filter-form" method="GET" action="{{ route('brs.show', $session) }}" style="margin-top:0;gap:8px">
                         <input type="hidden" name="tab" value="manual_match">
+                        @if(request('erp_reason'))<input type="hidden" name="erp_reason" value="{{ request('erp_reason') }}">@endif
+                        @if(request()->boolean('reopened'))<input type="hidden" name="reopened" value="1">@endif
+                        @if($includeSaved)<input type="hidden" name="include_saved" value="1">@endif
                         @foreach($keepBankParams as $pk => $pv)<input type="hidden" name="{{ $pk }}" value="{{ $pv }}">@endforeach
                         <div class="brs-pane-filters" style="display:flex;margin-bottom:0">
                             <select name="dir" style="min-width:85px">
@@ -515,24 +626,30 @@
                     <div id="brs-mm-erp-days" class="brs-mm-day-strip" aria-label="Filter ERP by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-erp-table">
-                            <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>Date / Row</th><th>Party & Ref</th><th class="num">Dir / Amount</th></tr></thead>
+                            <thead><tr>@if($canSelectManual)<th class="brs-mm-check-col"></th>@endif<th>Date / Row</th><th>Party & Ref</th><th class="num">Dir / Amount</th></tr></thead>
                             <tbody>
                             @forelse($erpRows as $erp)
                                 @php $erpPaise = \App\Services\BankStatementParser::paise((string)$erp->amount) * ($erp->bank_direction === 'DR' ? 1 : -1); @endphp
                                 <tr data-mm-row="erp-{{ $erp->id }}" data-mm-date="{{ $erp->entry_date->format('Y-m-d') }}" data-mm-date-label="{{ $erp->entry_date->format('d M') }}" class="brs-mm-clickable-row">
-                                    @can('reconciliation.approve')<td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="erp" data-id="{{ $erp->id }}" data-paise="{{ $erpPaise }}" data-label="Row {{ $erp->source_row }} ({{ \App\Support\Money::format($erp->amount) }})"></td>@endcan
+                                    @if($canSelectManual)<td class="brs-mm-check-col">@if($proposedErp->has($erp->id))<small>Proposed</small>@else<input type="checkbox" class="brs-mm-cb" data-side="erp" data-id="{{ $erp->id }}" data-paise="{{ $erpPaise }}" data-label="Row {{ $erp->source_row }} ({{ \App\Support\Money::format($erp->amount) }})">@endif</td>@endif
                                     <td><strong>{{ $erp->entry_date->format('d M Y') }}</strong><small>Row {{ $erp->source_row }} · {{ $erpStatuses[$erp->brs_status] ?? $erp->brs_status }}</small></td>
                                     <td>
                                         <div><strong>{{ $erp->vendor_name ?: '—' }}</strong></div>
                                         <small>{{ $erp->invoice_num ?: '—' }} {{ $erp->reference ? '· Ref '.$erp->reference : '' }}</small>
                                         @if($erp->description)<small>{{ \Illuminate\Support\Str::limit($erp->description, 65) }}</small>@endif
+                                        @if($advanced && !$approvalSourceStale && !$guide)
+                                            <a class="brs-quick-find" style="font-size:13px;font-weight:700" href="{{ route('brs.show', [$session, 'tab'=>'manual_match','guide_erp'=>$erp->id, 'include_saved'=>1]) }}#brs-mm-workbench" aria-label="Guide me through ERP row {{ $erp->source_row }}">Guide me →</a>
+                                        @endif
+                                        @if($erp->discrepancy_type)
+                                            <small>{{ \App\Services\BrsSessionSummaryService::exceptionMeta($erp->discrepancy_type)['label'] }}</small>
+                                        @endif
                                         @if(isset($erpSuggestions[$erp->id]))
                                             @php $rowSug = $erpSuggestions[$erp->id]; @endphp
                                             <div style="margin-top:4px">
                                                 <small><strong>Suggested:</strong> Bank {{ collect($rowSug['bank_lines'])->map(fn($b)=>'#'.$b['source_row'])->implode(', ') }} (₹{{ \App\Support\Money::format($rowSug['erp_amount']) }})</small>
-                                                @can('reconciliation.approve')
+                                                @if($canSelectManual)
                                                 <button type="button" class="brs-quick-find brs-load-pair-btn" data-pair='@json($rowSug)'>Load Pair →</button>
-                                                @endcan
+                                                @endif
                                             </div>
                                         @endif
                                     </td>
@@ -543,7 +660,7 @@
                                     </td>
                                 </tr>
                             @empty
-                                <tr><td colspan="@can('reconciliation.approve') 4 @else 3 @endcan" class="empty-results">No open ERP rows match this filter.</td></tr>
+                                <tr><td colspan="@if($canSelectManual) 4 @else 3 @endif" class="empty-results">No open ERP rows match this filter.</td></tr>
                             @endforelse
                             </tbody>
                         </table>
@@ -555,6 +672,9 @@
                     <h3>Bank Statement — Open ({{ number_format($stmtRows->total()) }})</h3>
                     <form id="brs-mm-bank-filter-form" method="GET" action="{{ route('brs.show', $session) }}" style="margin-top:0;gap:8px">
                         <input type="hidden" name="tab" value="manual_match">
+                        @if(request('erp_reason'))<input type="hidden" name="erp_reason" value="{{ request('erp_reason') }}">@endif
+                        @if(request()->boolean('reopened'))<input type="hidden" name="reopened" value="1">@endif
+                        @if($includeSaved)<input type="hidden" name="include_saved" value="1">@endif
                         @foreach($keepErpParams as $pk => $pv)<input type="hidden" name="{{ $pk }}" value="{{ $pv }}">@endforeach
                         <div class="brs-pane-filters" style="display:flex;margin-bottom:0">
                             <input id="brs-mm-bank-q-input" name="bank_q" value="{{ $bankQ }}" placeholder="Search narration, UTR or ₹..." maxlength="100">
@@ -576,7 +696,7 @@
                     <div id="brs-mm-bank-days" class="brs-mm-day-strip" aria-label="Filter Bank by visible date"></div>
                     <div class="table-scroll">
                         <table class="enterprise-table" id="brs-mm-bank-table">
-                            <thead><tr>@can('reconciliation.approve')<th class="brs-mm-check-col"></th>@endcan<th>Date / Row</th><th>Narration & ID</th><th class="num">Dir / Amount</th></tr></thead>
+                            <thead><tr>@if($canSelectManual)<th class="brs-mm-check-col"></th>@endif<th>Date / Row</th><th>Narration & ID</th><th class="num">Dir / Amount</th></tr></thead>
                             <tbody>
                             @forelse($stmtRows as $stState)
                                 @php
@@ -585,11 +705,14 @@
                                 @endphp
                                 @if($sl)
                                 <tr data-mm-row="bank-{{ $sl->id }}" data-mm-date="{{ $sl->value_date->format('Y-m-d') }}" data-mm-date-label="{{ $sl->value_date->format('d M') }}" class="brs-mm-clickable-row">
-                                    @can('reconciliation.approve')<td class="brs-mm-check-col"><input type="checkbox" class="brs-mm-cb" data-side="bank" data-id="{{ $sl->id }}" data-paise="{{ $bankPaise }}" data-label="Row {{ $sl->source_row }} ({{ \App\Support\Money::format($sl->amount) }})"></td>@endcan
+                                    @if($canSelectManual)<td class="brs-mm-check-col">@if($proposedBank->has($sl->id))<small>Proposed</small>@else<input type="checkbox" class="brs-mm-cb" data-side="bank" data-id="{{ $sl->id }}" data-paise="{{ $bankPaise }}" data-label="Row {{ $sl->source_row }} ({{ \App\Support\Money::format($sl->amount) }})">@endif</td>@endif
                                     <td><strong>{{ $sl->value_date->format('d M Y') }}</strong><small>Row {{ $sl->source_row }}</small></td>
                                     <td>
                                         <small>{{ $sl->statement_transaction_id ?: 'No ID' }}</small>
                                         <div>{{ $sl->narration }}</div>
+                                        @if($advanced && !$approvalSourceStale && !$guide)
+                                            <a class="brs-quick-find" style="font-size:13px;font-weight:700" href="{{ route('brs.show', [$session, 'tab'=>'manual_match','guide_bank'=>$sl->id, 'include_saved'=>1]) }}#brs-mm-workbench" aria-label="Guide me through bank row {{ $sl->source_row }}">Guide me →</a>
+                                        @endif
                                     </td>
                                     <td class="amount no-wrap">
                                         ₹{{ \App\Support\Money::format($sl->amount) }}
@@ -599,7 +722,7 @@
                                 </tr>
                                 @endif
                             @empty
-                                <tr><td colspan="@can('reconciliation.approve') 4 @else 3 @endcan" class="empty-results">No open Bank rows match this filter.</td></tr>
+                                <tr><td colspan="@if($canSelectManual) 4 @else 3 @endif" class="empty-results">No open Bank rows match this filter.</td></tr>
                             @endforelse
                             </tbody>
                         </table>
@@ -609,9 +732,18 @@
             </div>
             </div>
 
+            @unless($advanced)
+            </details>
+            @endunless
+            @if(!$advanced && !$reviewPack['current'])
+                @include('operations.brs-review-actions')
+            @endif
             <script>
             (function () {
-                const storageKey = 'brs_manual_sel_{{ $session->id }}';
+                const storageKey = 'brs_manual_sel_{{ $session->id }}_{{ auth()->id() }}';
+                @if(session('proposal_saved'))
+                    try { sessionStorage.removeItem(storageKey); } catch (e) {}
+                @endif
                 const loadState = () => {
                     try {
                         const raw = sessionStorage.getItem(storageKey);
@@ -634,7 +766,7 @@
                         : whole;
                     return (neg ? '-₹' : '₹') + inr + '.' + dec;
                 };
-                const maxAuthorizedVariance = {{ \App\Services\BrsAmountTolerance::limit() }};
+                const maxAuthorizedVariance = {{ $isManualMaker ? 0 : \App\Services\BrsAmountTolerance::limit() }};
                 const matchForm = document.getElementById('brs-manual-match-form');
                 const varianceWrap = document.getElementById('brs-mm-variance-wrap');
                 const varianceAmt = document.getElementById('brs-mm-variance-amt');
@@ -662,6 +794,7 @@
                     return { erpIds, bankIds, erpSum, bankSum, diff: erpSum - bankSum };
                 };
                 const render = () => {
+                    if (!matchForm) return;
                     hideError();
                     const { erpIds, bankIds, erpSum, bankSum, diff } = computeTotals();
                     const absDiff = Math.abs(diff);
@@ -675,9 +808,9 @@
                     if (varianceWrap && varianceAmt && allowVarianceCb) {
                         if (canAuthorizeVariance) {
                             varianceAmt.textContent = fmtMoney(absDiff);
-                            varianceWrap.style.display = 'inline-flex';
+                            varianceWrap.style.setProperty('display', 'inline-flex', 'important');
                         } else {
-                            varianceWrap.style.display = 'none';
+                            varianceWrap.style.setProperty('display', 'none', 'important');
                             if (diff === 0 || absDiff > maxAuthorizedVariance) {
                                 allowVarianceCb.checked = false;
                             }
@@ -867,11 +1000,7 @@
                         }
                     });
                 });
-                document.getElementById('brs-sug-select-all')?.addEventListener('change', function () {
-                    document.querySelectorAll('input.brs-sug-cb').forEach((cb) => {
-                        cb.checked = this.checked;
-                    });
-                });
+                @include('operations.brs-suggestion-search')
                 document.querySelectorAll('.brs-load-pair-btn').forEach((btn) => {
                     btn.addEventListener('click', () => {
                         try {
@@ -884,8 +1013,10 @@
                             });
                             if (allowVarianceCb) allowVarianceCb.checked = false;
                             if (noteInput && !noteInput.value.trim()) {
-                                noteInput.value = 'Verified suggested counterpart: ' + (sug.reason || 'Manual verification');
+                                noteInput.placeholder = 'Choose a reason after checking the advice';
                             }
+                            const manual = document.getElementById('brs-staff-manual');
+                            if (manual) manual.open = true;
                             saveState();
                             render();
                             if (!workbench?.classList.contains('is-expanded')) {
@@ -920,7 +1051,7 @@
                     setExpanded(false);
                 } else {
                     try {
-                        if (sessionStorage.getItem(expandKey) === '1') setExpanded(true);
+                        if (sessionStorage.getItem(expandKey) === '1' && (document.getElementById('brs-staff-manual')?.open ?? true)) setExpanded(true);
                     } catch (e) {}
                 }
                 render();
@@ -1106,7 +1237,7 @@
                                 <div><strong>Audit Reason:</strong> {{ $grp['note'] ?: '—' }}</div>
                             </td>
                             <td>
-                                @can('reconciliation.approve')
+                                @if($canEditManual)
                                 <form method="POST" action="{{ route('brs.unmatch', $session) }}" onsubmit="return confirm('Unmatch this manual pair and return rows to open exceptions?');">@csrf
                                     <input type="hidden" name="match_group_id" value="{{ $grp['group_id'] }}">
                                     <input type="hidden" name="unmatch_note" value="Unmatched from Manual Register">
@@ -1114,7 +1245,7 @@
                                 </form>
                                 @else
                                 <span class="muted">View only</span>
-                                @endcan
+                                @endif
                             </td>
                         </tr>
                     @endforeach
@@ -1311,6 +1442,8 @@
         @endif
         @endif
     </section>
+    @endif
+    @if($advanced)
 
     <details class="report-panel brs-accordion" id="brs-source-validation">
         <summary>
@@ -1405,6 +1538,7 @@
                 Upload corresponding historical responses when CMS/UTR links are missing. Review notes do not alter financial matching or certify the report.</p>
         </div>
     </details>
+    @endif
     <script>
         document.querySelectorAll('a[data-open-panel]').forEach(function (link) {
             link.addEventListener('click', function () {
@@ -1416,6 +1550,7 @@
         });
     </script>
 
+    @if($advanced)
     <details class="report-panel brs-accordion">
         <summary>
             <span class="brs-accordion-head">Closing Balance Proof &amp; Unbooked Breakdown</span>
@@ -1600,6 +1735,7 @@
             @endif
         </div>
     </details>
+    @endif
     @endif
 </div>
 </x-app-layout>

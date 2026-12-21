@@ -103,8 +103,12 @@
             <a class="btn" href="{{ route('brs.print', [$session, 'tab' => 'sheet', 'full' => 1]) }}">Show Full Itemized Rows</a>
         @endif
         <a class="btn" href="{{ route('brs.print', [$session, 'tab' => 'pack']) }}">Final Pack PDF</a>
+        @if(auth()->user()->canUseAdvancedBrs())
         <a class="btn" href="{{ route('brs.export-sheet', [$session, 'full' => $sheet['full'] ? 1 : null]) }}">Download Excel (.xlsx)</a>
+        @endif
+        @if(auth()->user()->canUseAdvancedBrs())
         <a class="btn" href="{{ route('brs.export', $session) }}">Download CSV ↓</a>
+        @endif
         <button type="button" class="btn primary" onclick="window.print()">Print / Save as PDF</button>
     </div>
 </div>

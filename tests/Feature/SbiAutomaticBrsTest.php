@@ -302,7 +302,13 @@ class SbiAutomaticBrsTest extends TestCase
         $this->assertSame(0, $runShort->matched_count);
     }
 
-    public function test_sbi_float_truncation_vs_real_break_and_suggested_counterparts_batch_confirmation(): void
+    public static function confirmationModes(): array
+    {
+        return [['selected'], ['report'], ['combined'], ['stale']];
+    }
+
+    #[DataProvider('confirmationModes')]
+    public function test_sbi_float_truncation_vs_real_break_and_suggested_counterparts_batch_confirmation(string $mode): void
     {
         $run = $this->reconcile(
             [
@@ -336,7 +342,7 @@ class SbiAutomaticBrsTest extends TestCase
 
         $this->actingAs($this->owner)->get(route('brs.show', [$run, 'tab' => 'manual_match']))
             ->assertOk()
-            ->assertSee('Suggested Exact Counterparts')
+            ->assertSee('Review multiple suggestions')
             ->assertSee('CLR-1')
             ->assertSee('CLR-SPLIT');
 
@@ -354,14 +360,160 @@ class SbiAutomaticBrsTest extends TestCase
             'selected_pairs' => [$dupPayload],
         ])->assertForbidden();
 
-        // Atomic batch confirmation of both non-overlapping suggestions
+        // Simulate MySQL JSON storage on SQLite. Object order changes, values and lists do not.
+        $mysqlOrder = function (array $map): array {
+            uksort($map, fn ($a, $b) => strlen($a) <=> strlen($b) ?: strcmp($a, $b));
+            return $map;
+        };
+        $stored = $mysqlOrder($run->fresh()->summary);
+        foreach (['unresolved_totals', 'siso_sweeps'] as $field) {
+            $stored[$field] = $mysqlOrder($stored[$field]);
+        }
+        $changed = $stored;
+        $changed['unresolved_totals']['erp_dr'] = '0.01';
+        $run->update(['summary' => $changed]);
         $this->actingAs($this->owner)->post(route('brs.manual-match-batch', $run), [
-            'manual_note' => 'Verified Clearing-GL advices for GVMC & split RTGS',
-            'selected_pairs' => [
-                $clr1->id.'|'.implode(',', $clr1->match_evidence['candidate_bank_line_ids']),
-                $clrSplit->id.'|'.implode(',', $clrSplit->match_evidence['candidate_bank_line_ids']),
-            ],
-        ])->assertRedirect()->assertSessionHasNoErrors();
+            'manual_note' => 'Changed allocation must remain blocked',
+            'selected_pairs' => [$dupPayload],
+        ])->assertSessionHasErrors('manual_match');
+        $this->assertSame(0, $run->fresh()->matched_count);
+        $run->update(['summary' => $stored]);
+
+        config(['bankfiles.brs_require_maker_checker' => true]);
+        $this->actingAs($this->owner)->get(route('brs.show', [$run, 'tab' => 'manual_match']))
+            ->assertOk()->assertSee('Do these entries belong together?')->assertSee('Yes, save for review')
+            ->assertSee('Skip for now')->assertDontSee('Advanced details')->assertDontSee('Guide me')
+            ->assertDontSee('Discrepancy & Match Explorer')
+            ->assertSee('id="brs-suggested-batch-form"', false)
+            ->assertSee('Save selected proposals')
+            ->assertSee('Save proposed match')
+            ->assertSee('class="brs-mm-cb"', false)
+            ->assertSee('id="brs-manual-match-form"', false);
+        $this->get(route('brs.show', [$run, 'pair'=>1]))
+            ->assertOk()->assertSee('Suggestion 2 of 2 remaining')->assertSee('Yes, save for review');
+        $this->assertDatabaseCount('brs_match_proposals', 0);
+        $this->post(route('brs.manual-match-batch', $run), [
+            'manual_note' => 'Maker cannot confirm',
+            'selected_pairs' => [$dupPayload],
+        ])->assertSessionHasErrors('approval');
+        $checker = User::factory()->create(['role' => $mode === 'report' ? 'CORPORATE' : 'ADMIN', 'is_active' => true]);
+
+        $draft = ['manual_form' => 'batch', 'selected_pairs' => [$dupPayload], 'manual_note' => 'Checked advice'];
+        if ($mode === 'stale') {
+            $run->update(['summary' => ['approval_source_hash' => 'outdated'] + $run->summary]);
+            $url = route('brs.show', $run);
+            $this->get($url)->assertOk()->assertSee('Refresh using saved files')->assertDontSee('View refresh options')->assertDontSee('Start guided review')
+                ->assertDontSee('Save selected proposals')->assertDontSee('Save proposed match')
+                ->assertDontSee('Submit for approval')->assertDontSee('id="brs-sug-select-all"', false);
+            // An old tab can still send its selections after the inputs have changed.
+            $this->from($url)->post(route('brs.propose', $run), $draft)->assertSessionHasErrors('manual_match');
+            $this->get($url)->assertOk()->assertSee('Refresh and recover 1 selection')->assertDontSee('Save selected proposals');
+            $refresh = ['refresh_run_id' => $run->id, 'selected_pairs' => [$dupPayload]];
+            $this->post(route('brs.run'), $refresh)->assertSessionHasNoErrors()
+                ->assertSessionHas('_old_input.selected_pairs', [$dupPayload]);
+            $new = DirectBrsSession::latest('id')->firstOrFail();
+            $this->assertNotSame($new->id, $run->id);
+            $this->assertSame($run->summary['period_from'], $new->summary['period_from']);
+            $this->assertSame($run->summary['period_to'], $new->summary['period_to']);
+            $this->assertSame('0.00', $new->summary['adjusted_proof_difference']);
+            $this->get(route('brs.show', $new))->assertOk()->assertSee('Save selected proposals');
+            $this->assertDatabaseCount('brs_match_proposals', 0);
+            $this->post(route('brs.run'), $refresh)->assertSessionHasNoErrors();
+            $this->assertSame($new->id, DirectBrsSession::max('id'));
+            $this->post(route('brs.propose', $new), $draft)->assertSessionHasNoErrors();
+            $this->assertDatabaseHas('brs_match_proposals', ['direct_brs_session_id' => $new->id]);
+            $this->assertDatabaseMissing('brs_match_proposals', ['direct_brs_session_id' => $run->id]);
+            $this->actingAs($viewer)->post(route('brs.run'), $refresh)->assertForbidden();
+            return;
+        }
+        if ($mode === 'combined') {
+            $this->owner->forceFill(['role' => 'SUPERUSER'])->save();
+            $guideUrl = ['session' => $run, 'tab' => 'manual_match', 'include_saved' => 1];
+            $this->get(route('brs.show', $guideUrl + ['guide_erp' => $clrSplit->id]))
+                ->assertOk()->assertSee('Referenced rows')->assertSee('Reconciliation guide')
+                ->assertDontSee('id="brs-mm-variance-wrap"', false)
+                ->assertViewHas('guide', fn ($guide) => $guide['totals'] === ['erp'=>'-900.00', 'bank'=>'-900.00', 'difference'=>'0.00'])
+                ->assertViewHas('erpRows', fn ($rows) => $rows->total() === 1)
+                ->assertViewHas('stmtRows', fn ($rows) => $rows->total() === 2);
+            $lineId = $clr1->match_evidence['candidate_bank_line_ids'][0];
+            $this->get(route('brs.show', $guideUrl + ['guide_bank' => $lineId, 'compare' => 'amount']))
+                ->assertOk()->assertSee('Comparing the exact amount')
+                ->assertViewHas('stmtRows', fn ($rows) => $rows->total() === 1)
+                ->assertViewHas('erpRows', fn ($rows) => $rows->total() === 1 && $rows->first()->id === $clr1->id);
+            $blocked = ErpCashBookEntry::forBrsSession($run)->where('invoice_num', 'REAL-BRK')->firstOrFail();
+            $this->get(route('brs.show', $guideUrl + ['guide_erp' => $blocked->id]))
+                ->assertOk()->assertSee('Correct the source before matching')
+                ->assertDontSee('id="brs-manual-match-form"', false);
+            $this->assertDatabaseCount('brs_match_proposals', 0);
+            $screen = $this->get(route('brs.show', $run))->assertOk()->assertSee('My reconciliation work')->assertSee('Guide me through suggestion for ERP row')
+                ->assertSee('Save and submit full report')->assertSee('Select visible pairs');
+            $packs = app(\App\Services\BrsReviewPack::class);
+            $version = $packs->snapshot($run->fresh())['version'];
+            $this->post(route('brs.propose', $run), $draft + ['submit_report' => 1, 'version' => str_repeat('0', 64)])
+                ->assertSessionHasErrors('pack');
+            $this->assertCount(0, $packs->snapshot($run->fresh())['pending']);
+            $this->post(route('brs.propose', $run), $draft + ['submit_report' => 1, 'version' => $version])
+                ->assertSessionHasNoErrors()->assertRedirect();
+            $this->assertTrue($packs->snapshot($run->refresh())['current']);
+            $this->assertSame('REVIEW', $run->close_status);
+            $this->assertSame(0, $run->matched_count);
+            $before = $screen->viewData('erpRows')->total();
+            $this->get(route('brs.show', $run))->assertOk()->assertSee('Show saved rows')
+                ->assertViewHas('erpRows', fn ($rows) => $rows->total() === $before - 1)
+                ->assertViewHas('batchSuggestions', fn ($pairs) => !in_array($clr1->id, array_column($pairs, 'erp_id')));
+            $this->get(route('brs.show', [$run, 'tab' => 'manual_match', 'include_saved' => 1]))->assertOk()
+                ->assertViewHas('erpRows', fn ($rows) => $rows->total() === $before);
+            $this->assertSame('0.00', $run->summary['adjusted_proof_difference']);
+            $this->assertDatabaseMissing('direct_brs_erp_states', ['direct_brs_session_id' => $run->id, 'brs_status' => 'review']);
+            return;
+        }
+        $this->post(route('brs.propose', $run), $draft)->assertSessionHasNoErrors()->assertRedirect();
+        $this->get(route('brs.show', $run))->assertOk()->assertSee('Yes, save for review')
+            ->assertViewHas('batchSuggestions', fn ($pairs) => !in_array($clr1->id, array_column($pairs, 'erp_id')));
+        $this->assertSame(0, $run->fresh()->matched_count);
+        $this->post(route('brs.propose', $run), $draft)->assertSessionHasErrors('manual_match');
+        $proposals = app(\App\Services\BrsMatchProposals::class);
+        $ids = $proposals->review($run)->pluck('id')->all();
+        $this->assertCount(1, $ids);
+        $this->post(route('brs.withdraw-proposals', $run), ['proposal_ids' => $ids])->assertSessionHasNoErrors();
+        $this->assertCount(0, $proposals->review($run));
+        $this->post(route('brs.propose', $run), $draft)->assertSessionHasNoErrors();
+        $manual = ['manual_form' => 'single', 'erp_entry_ids' => [$clrSplit->id],
+            'bank_line_ids' => $clrSplit->match_evidence['candidate_bank_line_ids'], 'manual_note' => 'Split RTGS'];
+        $this->post(route('brs.propose', $run), array_replace($manual, ['bank_line_ids' => [$manual['bank_line_ids'][0]]]))
+            ->assertSessionHasErrors('manual_match');
+        $this->post(route('brs.propose', $run), $manual)->assertSessionHasNoErrors();
+        $this->assertSame(0, $run->fresh()->matched_count);
+        $ids = $proposals->review($run)->pluck('id')->all();
+        $this->assertCount(2, $ids);
+        $decision = ['proposal_ids' => $ids, 'manual_note' => 'Verified both advices independently'];
+        $this->post(route('brs.confirm-proposals', $run), $decision)->assertForbidden();
+        $this->actingAs($viewer)->post(route('brs.propose', $run), $draft)->assertForbidden();
+        $this->actingAs($checker)->get(route('brs.show', [$run, 'tab'=>'manual_match']))
+            ->assertOk()->assertSee('Confirm selected proposals')->assertSee('Split RTGS');
+        if ($mode === 'report') {
+            $packs = app(\App\Services\BrsReviewPack::class);
+            $pack = $packs->snapshot($run->refresh());
+            $this->get(route('brs.print', [$run, 'tab' => 'pack']))->assertOk()->assertSee('Split RTGS')->assertSee('Checked advice');
+            $this->actingAs($this->owner)->post(route('brs.submit-pack', $run), ['version' => $pack['version']])
+                ->assertRedirect()->assertSessionHasNoErrors();
+            $pack = $packs->snapshot($run->refresh());
+            $this->post(route('brs.withdraw-proposals', $run), ['proposal_ids' => [$ids[1]]])->assertSessionHasNoErrors();
+            $this->actingAs($checker)->post(route('brs.confirm-pack', $run), ['version' => $pack['version'], 'submission' => $pack['submission']->id, 'verified' => 1])
+                ->assertSessionHasErrors('pack');
+            $this->assertSame(0, $run->fresh()->matched_count);
+            $this->actingAs($this->owner)->post(route('brs.propose', $run), $manual)->assertSessionHasNoErrors();
+            $this->post(route('brs.submit-pack', $run), ['version' => $packs->snapshot($run)['version']])->assertSessionHasNoErrors();
+            $pack = $packs->snapshot($run->refresh());
+            $this->actingAs($checker)->get(route('brs.show', [$run, 'tab' => 'manual_match']))->assertSee('Confirm all 2 proposals');
+            $this->post(route('brs.confirm-pack', $run), ['version' => $pack['version'], 'submission' => $pack['submission']->id, 'verified' => 1])
+                ->assertRedirect()->assertSessionHasNoErrors();
+            $this->assertSame('OPEN', $run->fresh()->close_status);
+        } else {
+            $this->post(route('brs.confirm-proposals', $run), $decision)->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $this->assertCount(0, $proposals->review($run));
+        $this->post(route('brs.confirm-proposals', $run), $decision)->assertSessionHasErrors('manual_match');
 
         $run->refresh();
         $this->assertSame(2, $run->matched_count);
@@ -369,8 +521,49 @@ class SbiAutomaticBrsTest extends TestCase
         $this->assertDatabaseHas('erp_cash_book_entries', ['id' => $clr1->id, 'match_rule' => 'manual_side_by_side']);
         $this->assertDatabaseHas('erp_cash_book_entries', ['id' => $clrSplit->id, 'brs_status' => 'batch_matched', 'match_rule' => 'manual_side_by_side']);
 
+        if ($mode === 'selected') {
+            $rerun = fn () => app(DirectBrsReconciliationService::class)->reconcile(
+                $run->cashBook, $run->statement, $this->owner, 3, '2026-10-01', '2026-10-31'
+            );
+            $reopened = $rerun();
+            $this->get(route('brs.show', [$reopened, 'tab' => 'manual_match', 'reopened' => 1]))
+                ->assertOk()->assertSee('Review all 2 reopened rows')
+                ->assertViewHas('erpRows', fn ($rows) => $rows->total() === 2)
+                ->assertViewHas('workReview', fn ($review) => $review['previous'] === $run->id && $review['newMatches'] === 0);
+            $this->get(route('brs.show', [$reopened, 'tab' => 'manual_match', 'guide_erp' => $clrSplit->id, 'compare' => 'previous']))
+                ->assertOk()->assertSee('Earlier group from run #'.$run->id)
+                ->assertSee('The group may be incomplete')
+                ->assertViewHas('stmtRows', fn ($rows) => $rows->total() === 2);
+            $next = $rerun();
+            $this->get(route('brs.show', $next))->assertOk()->assertSee('Previously confirmed pairs only (2)')
+                ->assertSee('Show selected')->assertSee('Clear selection')
+                ->assertViewHas('workReview', fn ($review) => $review['previous'] === $reopened->id && $review['reopened'] === 0);
+            $this->assertSame('0.00', $next->summary['adjusted_proof_difference']);
+            $this->assertSame(0, $next->matched_count);
+        }
+
+        if ($mode === 'report') {
+            // Only unchanged groups may be marked as previously confirmed on a corrected file.
+            $copy = $run->statement->replicate()->forceFill(['file_hash' => hash('sha256', 'corrected-file')]);
+            $copy->save();
+            foreach ($run->statement->lines()->get() as $original) {
+                $line = $original->replicate();
+                $line->bank_statement_id = $copy->id;
+                if ($original->id === $manual['bank_line_ids'][0]) {
+                    $line->narration .= ' UPDATED';
+                }
+                $line->save();
+            }
+            $again = app(DirectBrsReconciliationService::class)->reconcile($run->cashBook, $copy, $this->owner, 3, '2026-10-01', '2026-10-31');
+            $this->get(route('brs.show', $again))->assertOk()
+                ->assertViewHas('priorMatches', [$clr1->id => $run->id])
+                ->assertSee('Previously confirmed pairs only (1)');
+            $this->assertSame(0, $again->matched_count);
+            $this->assertSame('0.00', $again->summary['adjusted_proof_difference']);
+        }
+
         // Unmatch the 1:N manual group cleanly and restore proof
-        $groupId = ErpCashBookEntry::findOrFail($clrSplit->id)->match_group_id;
+        $groupId = ErpCashBookEntry::forBrsSession($run)->where("erp_cash_book_entries.id", $clrSplit->id)->firstOrFail()->match_group_id;
         $this->post(route('brs.unmatch', $run), ['match_group_id' => $groupId, 'unmatch_note' => 'Revert test'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame(1, $run->fresh()->matched_count);
