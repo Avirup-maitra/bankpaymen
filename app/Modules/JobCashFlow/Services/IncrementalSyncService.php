@@ -153,13 +153,18 @@ class IncrementalSyncService
                 [$tier, $reason] = $this->classifyJob($jobCode, $report, $profile, $ceo, isset($recentBankJobs[$jobCode]), $state, $today);
                 $counts[$tier]++;
 
+                $status = $state?->sync_status ?? 'awaiting_feed';
+                if ($report && $status === 'awaiting_feed' && !$state?->last_error) {
+                    $status = 'synced';
+                }
+
                 $batch[] = [
                     'user_id' => $user->id,
                     'job_code' => $jobCode,
                     'priority_tier' => $tier,
                     'priority_reason' => $reason,
                     'sync_mode' => $state?->sync_mode ?? 'incremental',
-                    'sync_status' => $state?->sync_status ?? ($report ? 'synced' : 'awaiting_feed'),
+                    'sync_status' => $status,
                     'last_synced_at' => $state?->last_synced_at ?? $report?->created_at,
                     'last_delta_date' => $state?->last_delta_date ?? $report?->activity_to,
                     'last_watermark_cursor' => $state?->last_watermark_cursor,

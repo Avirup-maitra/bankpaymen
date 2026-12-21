@@ -108,6 +108,11 @@ class ReconciliationService
                         ->whereHas('transaction', function ($q) use ($candidate) {
                             if ($candidate->payment_identity) {
                                 $q->where('payment_identity', $candidate->payment_identity);
+                                if ($candidate->distinct_settlement) {
+                                    $q->where(fn ($q) => $q->whereKey($candidate->id)
+                                        ->orWhere('bank_file_id', '<>', $candidate->bank_file_id)
+                                        ->orWhere('distinct_settlement', false));
+                                }
                             } else {
                                 $q->whereKey($candidate->id);
                             }
@@ -283,7 +288,14 @@ class ReconciliationService
         }
 
         // Collapse only positively indexed histories; unindexed duplicate rows stay ambiguous.
-        $candidates = $candidates->unique(fn ($t) => $t->payment_identity ?: 'row-'.$t->id)->values();
+        $newest = [];
+        $candidates = $candidates->sortByDesc('id')->filter(function ($row) use (&$newest) {
+            if (!$row->payment_identity) {
+                return true;
+            }
+            $latest = $newest[$row->payment_identity] ??= $row;
+            return $latest->id === $row->id || PaymentHistory::siblings($row, $latest);
+        })->values();
         if ($candidates->count() !== 1) {
             return $this->proposal('ambiguous', 'Multiple payment identities meet the criteria; no automatic allocation.');
         }
@@ -297,7 +309,7 @@ class ReconciliationService
                 ->where('id', '>', $candidate->id)
                 ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
                 ->latest('id')->first();
-            if ($latest) {
+            if ($latest && !PaymentHistory::siblings($candidate, $latest)) {
                 $outcome = in_array($latest->outcome, ['rejected', 'pending'], true) ? $latest->outcome : 'review';
                 return $this->proposal($outcome, 'A newer response supersedes the original payment reference or clearing date.',
                     $latest, 'superseding_response', $this->claimKey($p, $latest));
@@ -370,7 +382,7 @@ class ReconciliationService
 
     private function claimKey(ExpectedPayment $payment, BankTransaction $candidate): string
     {
-        $identity = $candidate->payment_identity ? 'pid:'.$candidate->payment_identity : 'row:'.$candidate->id;
+        $identity = PaymentHistory::allocationKey($candidate);
 
         return $payment->user_id.'|'.$payment->bank_type.'|'.$identity;
     }

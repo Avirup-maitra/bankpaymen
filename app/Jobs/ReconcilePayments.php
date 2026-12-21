@@ -19,7 +19,12 @@ class ReconcilePayments implements ShouldQueue
 
     public int $tries = 1;
 
-    public function __construct(public int $userId, public int $tolerance) {}
+    public function __construct(public int $userId, public int $tolerance)
+    {
+        if ($queue = config('queue.reconciliation_queue')) {
+            $this->onQueue($queue);
+        }
+    }
 
     public function handle(ReconciliationService $service): void
     {

@@ -331,4 +331,21 @@ class IncrementalCashFlowSyncTest extends TestCase
         $this->post(route('cash-flow.incremental.delta'), ['file' => $badDelta])
             ->assertSessionHasErrors('delta_file');
     }
+
+    public function test_mapped_job_first_report(): void
+    {
+        JobSbuMapping::create(['job_code' => '99001', 'sbu_name' => 'SBU', 'updated_by' => $this->uploader->id]);
+        $sync = app(\App\Modules\JobCashFlow\Services\IncrementalSyncService::class);
+        $sync->recomputePriorities($this->uploader, false);
+        $this->assertSame('awaiting_feed', CashFlowSyncState::sole()->sync_status);
+        app(CashFlowImport::class)->import($this->uploader, $this->baseReportFile('99001'));
+        $this->assertSame('synced', CashFlowSyncState::sole()->sync_status);
+        CashFlowSyncState::sole()->update(['sync_status' => 'awaiting_feed', 'last_synced_at' => null]);
+        $sync->recomputePriorities($this->uploader, false);
+        $this->assertNotNull(CashFlowSyncState::sole()->last_synced_at);
+        $this->assertSame('synced', CashFlowSyncState::sole()->sync_status);
+        CashFlowSyncState::sole()->update(['sync_status' => 'failed', 'last_error' => 'feed rejected']);
+        $sync->recomputePriorities($this->uploader, false);
+        $this->assertSame('failed', CashFlowSyncState::sole()->sync_status);
+    }
 }

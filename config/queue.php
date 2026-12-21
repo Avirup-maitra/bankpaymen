@@ -15,6 +15,10 @@ return [
 
     'default' => env('QUEUE_CONNECTION', 'database'),
 
+    // Opt in only on hosts running a dedicated reconciliation worker.
+    'reconciliation_queue' => env('RECONCILIATION_QUEUE'),
+    'worker_state_dir' => env('QUEUE_WORKER_STATE_DIR'),
+
     /*
     |--------------------------------------------------------------------------
     | Queue Connections

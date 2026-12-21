@@ -109,6 +109,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::middleware([])->group(function () {
         Route::get('/bulk-upload/files', [BankFileController::class, 'create'])->name('bulk-upload.create');
         Route::post('/bulk-upload/files', [BankFileController::class, 'store'])->name('bulk-upload.store');
+        Route::post('/bulk-upload/worker-access', [BankFileController::class, 'repairWorkerAccess'])
+            ->middleware(['can:reprocess-file', 'throttle:3,1'])->name('bulk-upload.worker-access');
         Route::get('/bulk-upload/monitor', [BankFileController::class, 'bulkIndex'])->name('bulk-upload.index');
         Route::get('/bulk-upload/summary', [BankFileController::class, 'summary'])->name('bank-files.summary');
     });

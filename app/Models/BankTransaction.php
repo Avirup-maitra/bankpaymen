@@ -13,11 +13,21 @@ class BankTransaction extends Model
 {
     use HasFactory, SoftDeletes;
 
-    protected $guarded = ['id'];
+    protected $guarded = ['id', 'distinct_settlement'];
 
     protected static function booted(): void
     {
         static::saving(function (self $payment) {
+            if ($payment->exists && $payment->getRawOriginal('distinct_settlement')
+                && $payment->isDirty(['bank_file_id', 'bank_status', 'import_status', 'transaction_id', 'transaction_date',
+                    'debit_account_no', 'beneficiary_account_no', 'amount', 'payment_identity', 'invoice_id',
+                    'payment_ref_no', 'utr_bank_remarks'])) {
+                // Any change invalidates the evidence for the whole original group.
+                self::where('bank_file_id', $payment->getRawOriginal('bank_file_id'))
+                    ->where('payment_identity', $payment->getRawOriginal('payment_identity'))
+                    ->toBase()->update(['distinct_settlement' => false]);
+                $payment->distinct_settlement = false;
+            }
             if ($payment->isDirty(['debit_account_no', 'payment_ref_no', 'customer_ref_no', 'instrument_no', 'utr_bank_remarks', 'transaction_id'])) {
                 $payment->brs_references_indexed_at = null;
             }

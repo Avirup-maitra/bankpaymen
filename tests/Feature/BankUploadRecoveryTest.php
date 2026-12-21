@@ -125,4 +125,35 @@ class BankUploadRecoveryTest extends TestCase
         $this->assertSame('PROCESSED', $file->refresh()->status);
         $this->assertSame('FAILED', $bad->refresh()->status);
     }
+
+    public function test_worker_access_is_admin_only_and_hash_checked_without_requeue(): void
+    {
+        if (!is_executable('/usr/bin/setfacl') || !is_executable('/usr/bin/getfacl')) {
+            $this->markTestSkipped('Linux ACL tools required.');
+        }
+        $file = $this->upload(...self::banks()[1]);
+        $admin = auth()->user();
+        config(['filesystems.bank_worker' => 'nobody']);
+        $url = route('bulk-upload.worker-access');
+        $this->actingAs(User::factory()->create(['role' => 'SUPERUSER', 'is_active' => true]))
+            ->post($url)->assertForbidden();
+        $this->get(route('bulk-upload.create'))->assertOk()->assertDontSee('Restore worker access');
+        $this->actingAs($admin);
+        foreach (['bulk-upload.create', 'bank-files.index', 'bulk-upload.index'] as $page) {
+            $response = $this->get(route($page))->assertOk()
+                ->assertSee('Restore worker access to pending uploads')
+                ->assertSee('action="'.$url.'"', false);
+            if ($page !== 'bulk-upload.index') {
+                $response->assertSee('Open Bulk Upload Monitor')->assertSee(route('bulk-upload.index'));
+            }
+        }
+        $this->actingAs($admin)->post($url)->assertRedirect(route('bulk-upload.index'));
+        $path = Storage::path($file->stored_path);
+        $acl = new \Symfony\Component\Process\Process(['/usr/bin/getfacl', '-cp', $path]);
+        $this->assertStringContainsString('user:nobody:r--', $acl->mustRun()->getOutput());
+        file_put_contents($path, 'altered');
+        $this->post($url)->assertSessionHas('worker_access', fn ($message) => str_contains($message, 'Skipped 1'));
+        Queue::assertPushed(ProcessBulkFiles::class, 1);
+        $this->assertSame('RECEIVED', $file->refresh()->status);
+    }
 }

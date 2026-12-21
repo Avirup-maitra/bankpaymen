@@ -242,6 +242,28 @@ class ErpReconciliationTest extends TestCase
         $this->assertSame(1, collect($rows)->firstWhere('included', false)['overlap_run']);
     }
 
+    public function test_same_file_siblings_are_distinct_for_exact_references_but_ambiguous_for_shared_ids(): void
+    {
+        $owner = $this->owner();
+        $first = $this->responseRow($owner, ['invoice_id' => 'INV-1', 'payment_ref_no' => 'SBIN123456789001']);
+        $second = $first->replicate();
+        $second->fill(['row_number' => 2, 'invoice_id' => 'INV-2', 'payment_ref_no' => 'SBINR12026100299999999'])->save();
+        \App\Services\PaymentHistory::indexFile($first->file);
+        $one = $this->expected($owner, ['reference' => $first->payment_ref_no]);
+        $two = $this->expected($owner, ['reference' => $second->payment_ref_no]);
+        $shared = $this->expected($owner, ['reference' => 'OTHER-ID']);
+        app(ReconciliationService::class)->run($owner);
+        $this->assertSame('matched', $one->fresh()->status);
+        $this->assertSame('matched', $two->fresh()->status);
+        $this->assertSame($first->id, $one->fresh()->bank_transaction_id);
+        $this->assertSame($second->id, $two->fresh()->bank_transaction_id);
+        $this->assertSame('ambiguous', $shared->fresh()->status);
+
+        $second->refresh()->update(['payment_ref_no' => '123456789']);
+        \App\Services\PaymentHistory::indexFile($first->file);
+        $this->assertFalse($first->file->transactions()->where('distinct_settlement', true)->exists());
+    }
+
     public function test_erp_rechecks_latest_response_even_if_reference_and_date_change(): void
     {
         $owner = $this->owner();

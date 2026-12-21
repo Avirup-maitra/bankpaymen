@@ -102,13 +102,17 @@ class DirectBrsPaymentBridge
         }
         // A later correction/rejection may change invoice/check fields. Fetch it by payment identity
         // before filtering by date or success, so an older successful response cannot survive it.
+        $settlements = [];
         $identities = array_values(array_filter(array_map(fn ($p) => $p->payment_identity, $history)));
         foreach (array_chunk(array_unique($identities), 500) as $keys) {
             BankTransaction::whereIn('debit_account_no', $accountNumbers)->whereIn('payment_identity', $keys)
                 ->whereHas('file', $fileScope)
                 ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
-                ->chunkById(500, function ($rows) use (&$history) {
+                ->chunkById(500, function ($rows) use (&$history, &$settlements) {
                     foreach ($rows as $payment) {
+                        if ($payment->distinct_settlement) {
+                            $settlements[$payment->id] = $payment;
+                        }
                         if ($payment->id > $history[$payment->payment_identity]->id) {
                             $history[$payment->payment_identity] = $payment;
                         }
@@ -126,6 +130,13 @@ class DirectBrsPaymentBridge
                 $superseded[$id] = $latest;
             } else {
                 unset($linkedRows[$id]);
+            }
+        }
+        // Only expand the newest file. A later unpaid correction suppresses all siblings.
+        foreach ($settlements as $payment) {
+            $latest = $history[$payment->payment_identity];
+            if ($latest->outcome === 'paid' && PaymentHistory::siblings($payment, $latest)) {
+                $history['row:'.$payment->id] = $payment;
             }
         }
         $byInvoice = $byCheck = $failedByRef = [];
@@ -286,13 +297,17 @@ class DirectBrsPaymentBridge
                     }
                 }
             }
+            $settlements = [];
             foreach (array_chunk(array_keys($corrIdentities), 500) as $idKeys) {
                 BankTransaction::whereIn('debit_account_no', $accountNumbers)
                     ->whereIn('payment_identity', $idKeys)
                     ->whereHas('file', $fileScope)
                     ->select('bank_transactions.*')->selectRaw(PaymentReport::outcomeSql().' as outcome')
-                    ->chunkById(500, function ($rows) use (&$byAmt, &$corrIdentities) {
+                    ->chunkById(500, function ($rows) use (&$byAmt, &$corrIdentities, &$settlements) {
                         foreach ($rows as $latest) {
+                            if ($latest->distinct_settlement) {
+                                $settlements[$latest->id] = $latest;
+                            }
                             $prev = $corrIdentities[$latest->payment_identity] ?? null;
                             if ($prev && $latest->id > $prev->id) {
                                 unset($byAmt[$prev->amount][$latest->payment_identity]);
@@ -301,6 +316,12 @@ class DirectBrsPaymentBridge
                             }
                         }
                     });
+            }
+            foreach ($settlements as $payment) {
+                $latest = $corrIdentities[$payment->payment_identity];
+                if ($latest->outcome === 'paid' && PaymentHistory::siblings($payment, $latest)) {
+                    $byAmt[$payment->amount]['row:'.$payment->id] = $payment;
+                }
             }
             $amountBuckets = [];
             foreach ($byAmt as $amount => $rows) foreach ($rows as $payment) {

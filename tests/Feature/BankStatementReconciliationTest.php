@@ -711,6 +711,50 @@ class BankStatementReconciliationTest extends TestCase
         unset($april);
     }
 
+    public function test_health_distinguishes_delayed_jobs_from_stalled_uploads(): void
+    {
+        config(['queue.worker_state_dir' => null]);
+        DB::table('jobs')->insert(['queue' => 'upload-recovery', 'payload' => '{}',
+            'attempts' => 0, 'available_at' => time() + 60, 'created_at' => time()]);
+        $this->artisan('system:health')->assertSuccessful();
+        DB::table('jobs')->update(['available_at' => time() - 600]);
+        $this->artisan('system:health')->expectsOutputToContain('upload-recovery')->assertFailed();
+    }
+
+    public function test_reconciliation_jobs_can_run_independently_of_uploads(): void
+    {
+        config(['queue.reconciliation_queue' => 'reconciliation']);
+        $this->assertSame('reconciliation', (new ReconcileBankStatement(1, 2, 3))->queue);
+        $this->assertSame('reconciliation', (new \App\Jobs\ReconcilePayments(2, 3))->queue);
+        $this->assertNull((new \App\Jobs\ProcessBulkFiles([1]))->queue);
+        config(['queue.reconciliation_queue' => null]);
+        $this->assertNull((new ReconcileBankStatement(1, 2, 3))->queue);
+    }
+
+    public function test_legacy_sequence_requires_every_paise_and_cannot_certify_or_modify_source(): void
+    {
+        $stmt = $this->statement([
+            ['2', 'S002', '02/05/2026', '', '-', 'VENDOR B', 'DR', '100', '8700'],
+            ['1', 'S001', '02/05/2026', '', '-', 'VENDOR A', 'DR', '200', '8800'],
+            ['3', 'S003', '02/05/2026', '', '-', 'VENDOR C', 'DR', '100', '8600'],
+        ]);
+        $controls = $stmt->controls;
+        unset($controls['order_basis']);
+        $controls['unexplained_balance_break_rows'] = [3, 4];
+        $controls['derived_opening_balance'] = '8800.00';
+        $stmt->update(['controls' => $controls]);
+        $service = app(\App\Services\BrSWorkbenchService::class);
+        $analysis = $service->analyzeStatement($stmt);
+        $this->assertSame('9000.00', $analysis['sequence_opening']);
+        $this->assertSame([], $analysis['unexplained_balance_break_rows']);
+        $proof = $service->buildFormalBrsProof($stmt);
+        $this->assertSame('0.00', $proof['arithmetic_gap']);
+        $this->assertNotSame('CERTIFIED_READY', $proof['gate']);
+        $this->assertEquals($controls, $stmt->fresh()->controls);
+        $stmt->lines()->where('source_sequence', '2')->update(['balance' => '8700.01']);
+        $this->assertSame([3, 4], $service->analyzeStatement($stmt)['unexplained_balance_break_rows']);
+    }
+
     public function test_zero_touch_auto_brs_pipeline_ingests_erp_and_statements_and_writes_proof_outbox(): void
     {
         $tmpRoot = sys_get_temp_dir().DIRECTORY_SEPARATOR.'auto-brs-test-'.bin2hex(random_bytes(4));
@@ -769,6 +813,18 @@ class BankStatementReconciliationTest extends TestCase
             $this->assertDatabaseCount('direct_brs_sessions', 1);
             $this->artisan('brs:auto-run', ['--user' => $this->owner->email])->assertExitCode(1);
             $this->assertDatabaseCount('direct_brs_sessions', 1);
+            $blocked = $this->statement([['1', 'SEPT', '02/09/2026', '', '-', 'VENDOR', 'DR', '100', '1000']]);
+            $blocked->update(['status' => 'completed']);
+            $this->artisan('brs:auto-run', ['--user' => $this->owner->email, '--export' => true])->assertExitCode(1);
+            $report = $outboxDir.'/exceptions/brs-exceptions-id'.$blocked->id.'.csv';
+            $this->assertFileExists($report);
+            $this->assertStringContainsString('CERTIFICATION WITHHELD', file_get_contents($report));
+            $this->assertCount(1, glob($outboxDir.'/brs-proof-*.csv'));
+            $audit = \App\Models\AuditLog::where('action', 'brs_auto_pipeline_run')->latest('id')->first();
+            $this->assertSame(2, $audit->metadata['accounts_evaluated']);
+            $row = collect($audit->metadata['summary'])->firstWhere('statement_id', $blocked->id);
+            $this->assertNull($row['outbox_file']);
+            $this->assertSame(basename($report), $row['exception_file']);
         } finally {
             \Illuminate\Support\Facades\File::deleteDirectory($tmpRoot);
         }

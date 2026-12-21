@@ -34,7 +34,12 @@ class ReconcileBankStatement implements ShouldQueue
         return [(new WithoutOverlapping('statement-owner-'.$owner))->shared()->releaseAfter(15)->expireAfter(3660)];
     }
 
-    public function __construct(public int $statementId, public int $actorId, public int $tolerance) {}
+    public function __construct(public int $statementId, public int $actorId, public int $tolerance)
+    {
+        if ($queue = config('queue.reconciliation_queue')) {
+            $this->onQueue($queue);
+        }
+    }
 
     public function handle(StatementReconciliationService $service): void
     {

@@ -24,6 +24,21 @@ class PaymentHistory {
                 [...$params, $file->id]
             );
         });
+        app(PaymentSettlementIndex::class)->scan($file->id, true);
+    }
+
+    public static function allocationKey(BankTransaction $payment): string
+    {
+        return $payment->payment_identity && !$payment->distinct_settlement
+            ? 'pid:'.$payment->payment_identity : 'row:'.$payment->id;
+    }
+
+    // Other files still supersede the entire history, including changed references.
+    public static function siblings(BankTransaction $a, BankTransaction $b): bool
+    {
+        return $a->distinct_settlement && $b->distinct_settlement
+            && $a->bank_file_id === $b->bank_file_id && $a->id !== $b->id
+            && $a->payment_identity === $b->payment_identity;
     }
 
     public static function latest(\Illuminate\Database\Eloquent\Builder $query): void {
@@ -32,6 +47,8 @@ class PaymentHistory {
                 ->join('bank_files as original_file','original_file.id','=','bank_transactions.bank_file_id')
                 ->whereColumn('newer.payment_identity','bank_transactions.payment_identity')->whereNull('newer.deleted_at')
                 ->whereColumn('newer.id','>','bank_transactions.id')
+                ->where(fn ($q) => $q->whereColumn('newer.bank_file_id', '<>', 'bank_transactions.bank_file_id')
+                    ->orWhere('newer.distinct_settlement', false)->orWhere('bank_transactions.distinct_settlement', false))
                 ->whereColumn('nf.created_by','original_file.created_by')->whereColumn('nf.bank_type','original_file.bank_type')
                 ->whereRaw("CASE WHEN nf.source_type = 'DEMO' THEN 1 ELSE 0 END = CASE WHEN original_file.source_type = 'DEMO' THEN 1 ELSE 0 END");
             if (auth()->check() && !auth()->user()->canViewAllData()) $newer->where('nf.created_by',auth()->id());

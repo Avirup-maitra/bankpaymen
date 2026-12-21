@@ -45,6 +45,15 @@ class BankFileController extends Controller
         return view('bank-files.create');
     }
 
+    public function repairWorkerAccess(Request $request, \App\Services\BankUploadAccess $access)
+    {
+        abort_unless($request->user()->isAdmin(), 403);
+        [$granted, $skipped] = $access->repair($request->user()->id);
+
+        return redirect()->route('bulk-upload.index')->with('worker_access',
+            "Worker read access granted for $granted pending uploads. Skipped $skipped. Refresh in one minute to check processing.");
+    }
+
     public function bulkIndex(Request $request)
     {
         $sessions = BulkUploadSession::with('user')

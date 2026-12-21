@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Modules\JobCashFlow\Models\CashFlowLine;
 use App\Modules\JobCashFlow\Models\CashFlowReport;
 use App\Modules\JobCashFlow\Models\JobSbuMapping;
+use App\Modules\JobCashFlow\Models\CashFlowSyncState;
 use App\Services\BankStatementParser as Currency;
 use App\Services\JobModuleLinkService;
 use Carbon\CarbonImmutable;
@@ -47,6 +48,12 @@ class CashFlowTimelineMerger
                 if ($snapshots->isEmpty()) {
                     return null;
                 }
+
+                // Publish the first feed even when one snapshot needs no merge, without clearing failed syncs.
+                CashFlowSyncState::where('user_id', $userId)->where('job_code', $jobCode)
+                    ->where('sync_status', 'awaiting_feed')->whereNull('last_error')
+                    ->update(['sync_status' => 'synced', 'last_synced_at' => now(),
+                        'last_delta_date' => $snapshots->max('activity_to')]);
 
                 // Keep only the newest uploaded snapshot per exact (period_from, period_to) window.
                 $windowsByKey = [];
