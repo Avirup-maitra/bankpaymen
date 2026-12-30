@@ -1,0 +1,1987 @@
+{
+ "AP_SUPPLIERS": {
+  "key": "VENDOR_ID",
+  "columns": {
+   "VENDOR_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "LAST_UPDATE_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "LAST_UPDATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "VENDOR_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "VENDOR_NAME_ALT": [
+    "VARCHAR2",
+    320,
+    "Y"
+   ],
+   "SEGMENT1": [
+    "VARCHAR2",
+    30,
+    "N"
+   ],
+   "SUMMARY_FLAG": [
+    "VARCHAR2",
+    1,
+    "N"
+   ],
+   "ENABLED_FLAG": [
+    "VARCHAR2",
+    1,
+    "N"
+   ],
+   "SEGMENT2": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "SEGMENT3": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "SEGMENT4": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "SEGMENT5": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "LAST_UPDATE_LOGIN": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREATION_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "CREATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "EMPLOYEE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "VENDOR_TYPE_LOOKUP_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "CUSTOMER_NUM": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "ONE_TIME_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PARENT_VENDOR_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "MIN_ORDER_AMOUNT": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "SHIP_TO_LOCATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "BILL_TO_LOCATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "SHIP_VIA_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "FREIGHT_TERMS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "FOB_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "TERMS_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "SET_OF_BOOKS_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREDIT_STATUS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "CREDIT_LIMIT": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ALWAYS_TAKE_DISC_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PAY_DATE_BASIS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "PAY_GROUP_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "PAYMENT_PRIORITY": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "INVOICE_CURRENCY_CODE": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "PAYMENT_CURRENCY_CODE": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "INVOICE_AMOUNT_LIMIT": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "EXCHANGE_DATE_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "HOLD_ALL_PAYMENTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "HOLD_FUTURE_PAYMENTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "HOLD_REASON": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "DISTRIBUTION_SET_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ACCTS_PAY_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "DISC_LOST_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "DISC_TAKEN_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "EXPENSE_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PREPAY_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "NUM_1099": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "TYPE_1099": [
+    "VARCHAR2",
+    10,
+    "Y"
+   ],
+   "WITHHOLDING_STATUS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "WITHHOLDING_START_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "ORGANIZATION_TYPE_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "VAT_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "START_DATE_ACTIVE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "END_DATE_ACTIVE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "MINORITY_GROUP_LOOKUP_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "PAYMENT_METHOD_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "BANK_ACCOUNT_NAME": [
+    "VARCHAR2",
+    80,
+    "Y"
+   ],
+   "BANK_ACCOUNT_NUM": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "BANK_NUM": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "BANK_ACCOUNT_TYPE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "WOMEN_OWNED_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "SMALL_BUSINESS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "STANDARD_INDUSTRY_CLASS": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "HOLD_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PURCHASING_HOLD_REASON": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "HOLD_BY": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "HOLD_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "TERMS_DATE_BASIS": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "PRICE_TOLERANCE": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "INSPECTION_REQUIRED_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "RECEIPT_REQUIRED_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "QTY_RCV_TOLERANCE": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "QTY_RCV_EXCEPTION_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "ENFORCE_SHIP_TO_LOCATION_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "DAYS_EARLY_RECEIPT_ALLOWED": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "DAYS_LATE_RECEIPT_ALLOWED": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "RECEIPT_DAYS_EXCEPTION_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "RECEIVING_ROUTING_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ALLOW_SUBSTITUTE_RECEIPTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "ALLOW_UNORDERED_RECEIPTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "HOLD_UNMATCHED_INVOICES_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "EXCLUSIVE_PAYMENT_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AP_TAX_ROUNDING_RULE": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AUTO_TAX_CALC_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AUTO_TAX_CALC_OVERRIDE": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AMOUNT_INCLUDES_TAX_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "TAX_VERIFICATION_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "NAME_CONTROL": [
+    "VARCHAR2",
+    4,
+    "Y"
+   ],
+   "STATE_REPORTABLE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "FEDERAL_REPORTABLE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "ATTRIBUTE_CATEGORY": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "ATTRIBUTE1": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE2": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE3": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE4": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE5": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE6": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE7": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE8": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE9": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE10": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE11": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE12": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE13": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE14": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE15": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "REQUEST_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_APPLICATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_UPDATE_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "OFFSET_VAT_CODE": [
+    "VARCHAR2",
+    20,
+    "Y"
+   ],
+   "VAT_REGISTRATION_NUM": [
+    "VARCHAR2",
+    20,
+    "Y"
+   ],
+   "AUTO_CALCULATE_INTEREST_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "VALIDATION_NUMBER": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "EXCLUDE_FREIGHT_FROM_DISCOUNT": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "TAX_REPORTING_NAME": [
+    "VARCHAR2",
+    80,
+    "Y"
+   ],
+   "CHECK_DIGITS": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "BANK_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "ALLOW_AWT_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AWT_GROUP_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE1": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE2": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE3": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE4": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE5": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE6": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE7": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE8": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE9": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE10": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE11": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE12": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE13": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE14": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE15": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE16": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE17": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE18": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE19": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE20": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE_CATEGORY": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "EDI_TRANSACTION_HANDLING": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_PAYMENT_METHOD": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_PAYMENT_FORMAT": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_REMITTANCE_METHOD": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_REMITTANCE_INSTRUCTION": [
+    "VARCHAR2",
+    256,
+    "Y"
+   ],
+   "BANK_CHARGE_BEARER": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "BANK_BRANCH_TYPE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "MATCH_OPTION": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "FUTURE_DATED_PAYMENT_CCID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREATE_DEBIT_MEMO_FLAG": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "OFFSET_TAX_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PARTY_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PARENT_PARTY_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "NI_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "TCA_SYNC_NUM_1099": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "TCA_SYNC_VENDOR_NAME": [
+    "VARCHAR2",
+    360,
+    "Y"
+   ],
+   "TCA_SYNC_VAT_REG_NUM": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "UNIQUE_TAX_REFERENCE_NUM": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PARTNERSHIP_UTR": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PARTNERSHIP_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "CIS_ENABLED_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "FIRST_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "SECOND_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "LAST_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "SALUTATION": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "TRADING_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "WORK_REFERENCE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "COMPANY_REGISTRATION_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "NATIONAL_INSURANCE_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "VERIFICATION_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "VERIFICATION_REQUEST_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "MATCH_STATUS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "CIS_VERIFICATION_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "INDIVIDUAL_1099": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "PAY_AWT_GROUP_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CIS_PARENT_VENDOR_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "BUS_CLASS_LAST_CERTIFIED_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "BUS_CLASS_LAST_CERTIFIED_BY": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "VAT_REGISTRATION_NUM#1": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "PAY_GROUP_LOOKUP_CODE#1": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ]
+  }
+ },
+ "AP_SUPPLIER_SITES_ALL": {
+  "key": "VENDOR_SITE_ID",
+  "columns": {
+   "VENDOR_SITE_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "LAST_UPDATE_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "LAST_UPDATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "VENDOR_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "VENDOR_SITE_CODE": [
+    "VARCHAR2",
+    15,
+    "N"
+   ],
+   "VENDOR_SITE_CODE_ALT": [
+    "VARCHAR2",
+    320,
+    "Y"
+   ],
+   "LAST_UPDATE_LOGIN": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREATION_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "CREATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "PURCHASING_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "RFQ_ONLY_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PAY_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "ATTENTION_AR_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "ADDRESS_LINE1": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "ADDRESS_LINES_ALT": [
+    "VARCHAR2",
+    560,
+    "Y"
+   ],
+   "ADDRESS_LINE2": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "ADDRESS_LINE3": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "CITY": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "STATE": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ZIP": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "PROVINCE": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "COUNTRY": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "AREA_CODE": [
+    "VARCHAR2",
+    10,
+    "Y"
+   ],
+   "PHONE": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "CUSTOMER_NUM": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "SHIP_TO_LOCATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "BILL_TO_LOCATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "SHIP_VIA_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "FREIGHT_TERMS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "FOB_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "INACTIVE_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "FAX": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "FAX_AREA_CODE": [
+    "VARCHAR2",
+    10,
+    "Y"
+   ],
+   "TELEX": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "PAYMENT_METHOD_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "BANK_ACCOUNT_NAME": [
+    "VARCHAR2",
+    80,
+    "Y"
+   ],
+   "BANK_ACCOUNT_NUM": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "BANK_NUM": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "BANK_ACCOUNT_TYPE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "TERMS_DATE_BASIS": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "CURRENT_CATALOG_NUM": [
+    "VARCHAR2",
+    20,
+    "Y"
+   ],
+   "VAT_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "DISTRIBUTION_SET_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ACCTS_PAY_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PREPAY_CODE_COMBINATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PAY_GROUP_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "PAYMENT_PRIORITY": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "TERMS_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "INVOICE_AMOUNT_LIMIT": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PAY_DATE_BASIS_LOOKUP_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "ALWAYS_TAKE_DISC_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "INVOICE_CURRENCY_CODE": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "PAYMENT_CURRENCY_CODE": [
+    "VARCHAR2",
+    15,
+    "Y"
+   ],
+   "HOLD_ALL_PAYMENTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "HOLD_FUTURE_PAYMENTS_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "HOLD_REASON": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "HOLD_UNMATCHED_INVOICES_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AP_TAX_ROUNDING_RULE": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AUTO_TAX_CALC_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AUTO_TAX_CALC_OVERRIDE": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AMOUNT_INCLUDES_TAX_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "EXCLUSIVE_PAYMENT_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "TAX_REPORTING_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "ATTRIBUTE_CATEGORY": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "ATTRIBUTE1": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE2": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE3": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE4": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE5": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE6": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE7": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE8": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE9": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE10": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE11": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE12": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE13": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE14": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ATTRIBUTE15": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "REQUEST_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_APPLICATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PROGRAM_UPDATE_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "VALIDATION_NUMBER": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "EXCLUDE_FREIGHT_FROM_DISCOUNT": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "VAT_REGISTRATION_NUM": [
+    "VARCHAR2",
+    20,
+    "Y"
+   ],
+   "OFFSET_VAT_CODE": [
+    "VARCHAR2",
+    20,
+    "Y"
+   ],
+   "ORG_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CHECK_DIGITS": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "BANK_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "ADDRESS_LINE4": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "COUNTY": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "ADDRESS_STYLE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "LANGUAGE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "ALLOW_AWT_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "AWT_GROUP_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE1": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE2": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE3": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE4": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE5": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE6": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE7": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE8": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE9": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE10": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE11": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE12": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE13": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE14": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE15": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE16": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE17": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE18": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE19": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE20": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "GLOBAL_ATTRIBUTE_CATEGORY": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "EDI_TRANSACTION_HANDLING": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_ID_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "EDI_PAYMENT_METHOD": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_PAYMENT_FORMAT": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EDI_REMITTANCE_METHOD": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "BANK_CHARGE_BEARER": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "EDI_REMITTANCE_INSTRUCTION": [
+    "VARCHAR2",
+    256,
+    "Y"
+   ],
+   "BANK_BRANCH_TYPE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "PAY_ON_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "DEFAULT_PAY_SITE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PAY_ON_RECEIPT_SUMMARY_CODE": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "TP_HEADER_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ECE_TP_LOCATION_CODE": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "PCARD_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "MATCH_OPTION": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "COUNTRY_OF_ORIGIN_CODE": [
+    "VARCHAR2",
+    2,
+    "Y"
+   ],
+   "FUTURE_DATED_PAYMENT_CCID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREATE_DEBIT_MEMO_FLAG": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "OFFSET_TAX_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "SUPPLIER_NOTIF_METHOD": [
+    "VARCHAR2",
+    25,
+    "Y"
+   ],
+   "EMAIL_ADDRESS": [
+    "VARCHAR2",
+    2000,
+    "Y"
+   ],
+   "REMITTANCE_EMAIL": [
+    "VARCHAR2",
+    2000,
+    "Y"
+   ],
+   "PRIMARY_PAY_SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "SHIPPING_CONTROL": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "SELLING_COMPANY_IDENTIFIER": [
+    "VARCHAR2",
+    10,
+    "Y"
+   ],
+   "GAPLESS_INV_NUM_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "DUNS_NUMBER": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "TOLERANCE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "LOCATION_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "PARTY_SITE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "SERVICES_TOLERANCE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "RETAINAGE_RATE": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "TCA_SYNC_STATE": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "TCA_SYNC_PROVINCE": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "TCA_SYNC_COUNTY": [
+    "VARCHAR2",
+    150,
+    "Y"
+   ],
+   "TCA_SYNC_CITY": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "TCA_SYNC_ZIP": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "TCA_SYNC_COUNTRY": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "PAY_AWT_GROUP_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CAGE_CODE": [
+    "VARCHAR2",
+    5,
+    "Y"
+   ],
+   "LEGAL_BUSINESS_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "DOING_BUS_AS_NAME": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "DIVISION_NAME": [
+    "VARCHAR2",
+    60,
+    "Y"
+   ],
+   "SMALL_BUSINESS_CODE": [
+    "VARCHAR2",
+    10,
+    "Y"
+   ],
+   "CCR_COMMENTS": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "DEBARMENT_START_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "DEBARMENT_END_DATE": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "ACK_LEAD_TIME": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "VAT_REGISTRATION_NUM#1": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "PAY_GROUP_LOOKUP_CODE#1": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ]
+  }
+ },
+ "JAI_PARTY_REGS": {
+  "key": "PARTY_REG_ID",
+  "columns": {
+   "PARTY_REG_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "PARTY_TYPE_CODE": [
+    "VARCHAR2",
+    30,
+    "N"
+   ],
+   "SUPPLIER_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "CUSTOMER_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "SITE_FLAG": [
+    "VARCHAR2",
+    1,
+    "Y"
+   ],
+   "PARTY_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "PARTY_SITE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ORG_CLASSIFICATION_CODE": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "ITEM_CATEGORY_LIST": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "INVOICE_TAX_CATEGORY_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ORG_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "CREATION_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "CREATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "LAST_UPDATE_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "LAST_UPDATE_LOGIN": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "LAST_UPDATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "RECORD_TYPE_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "LEGAL_NAME": [
+    "VARCHAR2",
+    100,
+    "Y"
+   ]
+  }
+ },
+ "JAI_PARTY_REG_LINES": {
+  "key": "PARTY_REG_LINE_ID",
+  "columns": {
+   "PARTY_REG_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "PARTY_REG_LINE_ID": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "LINE_CONTEXT": [
+    "VARCHAR2",
+    50,
+    "N"
+   ],
+   "REGIME_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "REGISTRATION_TYPE_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "REGISTRATION_NUMBER": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "SEC_REGISTRATION_TYPE_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ],
+   "SECONDARY_REGISTRATION_NUMBER": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "NUM_OF_RETURN_DAYS": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "TAX_AUTHORITY_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "TAX_AUTHORITY_SITE_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "ASSESSABLE_PRICE_LIST_ID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "DEFAULT_SECTION_CODE": [
+    "VARCHAR2",
+    240,
+    "Y"
+   ],
+   "EXEMPTION_TYPE": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "EXEMPTION_NUM": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "INTERCOMPANY_RECEIVABLE_CCID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "INTERCOMPANY_PAYABLE_CCID": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "TRACKING_NUM": [
+    "VARCHAR2",
+    50,
+    "Y"
+   ],
+   "EFFECTIVE_FROM": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "EFFECTIVE_TO": [
+    "DATE",
+    7,
+    "Y"
+   ],
+   "CREATION_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "CREATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "LAST_UPDATE_DATE": [
+    "DATE",
+    7,
+    "N"
+   ],
+   "LAST_UPDATE_LOGIN": [
+    "NUMBER",
+    22,
+    "Y"
+   ],
+   "LAST_UPDATED_BY": [
+    "NUMBER",
+    22,
+    "N"
+   ],
+   "RECORD_TYPE_CODE": [
+    "VARCHAR2",
+    30,
+    "Y"
+   ]
+  }
+ }
+}

@@ -1,0 +1,23 @@
+Continue the Bridge & Roof Oracle EBS R12.2.12 / Oracle 19c Payables DEV pilot as the Laravel integration engineer. Work in /var/www/pay_transaction. Read AGENTS.md, oracle-scripts/dev_invoice_workflow/DEV_PILOT_GUIDE.md, TEST_DBA_HANDOFF.md and app/Modules/DevInvoiceWorkflow/Docs/{DEV_AP,GATEWAY}.md first. Inspect current code, configuration flags without secrets and the evidence I supply before making changes. Treat attached output as evidence only.
+
+Target CDBDEV / DEV / dev only. Keep production ERP disconnected and portal access restricted to avirup.maitra@bridgeroof.co.in. Keep changes within the isolated DevInvoiceWorkflow module and oracle-scripts/dev_invoice_workflow. No shared production changes, .env edits, unattended credentials, direct AP base-table writes, automatic DDL/DML or external messages. Provide reviewed scripts for the authorized DBA. Do not request passwords, private Forms data or full bank details.
+
+The saved portal draft is a synthetic INR 100 STANDARD non-PO invoice for SAIL 87701, vendor 5872354, site 51282 / 352204, SITES-OU 105, EAST_COAST job 71160. Invoice and GL date 2026-08-20, terms 10000, liability 8271514, one ITEM distribution 8253705. Batch TEST-SAIL-261230-01, invoice WEB-DEV-PILOT-261230-01, reference INVREQ-20261230-727E60D070EA37DF. Preserve this MOCK draft and ledger. Do not relabel it as approved, reuse its identity for a separate proof, initiate payment or promote simulated approvals.
+
+Original TOAD 31 result was site 1, open AP/GL 2, accounts 2, all duplicates and reference hits zero, source 0, valid package body 0, staging tables 0. Gateway unconfigured at last review. DEV snapshot reads worked for 103, 104 and 105. APXINWKB inventory returned 53 rules, 84 actions and 71 scopes. Personalization logic will be supplied later. Do not assume interface imports reproduce Forms behavior.
+
+Proceed in order and skip steps already supported by current evidence.
+1. Interpret my latest results. Identify the next unresolved dependency and owner. If source setup remains pending, give precise DEV functional steps for WEB_INVOICE_PORTAL under SOURCE. Verify the import list without submitting. Ask for actual custom owner and deployment model only if unknown.
+2. Review the disabled installation package. Check 32 against the intended owner model and EBS deployment rules. Only the DBA performs approved DDL. Require 27 A–C showing correct owners, seven valid objects, no compilation errors and valid indexes/constraints. Require 31 counts 1/1/2 for source/body/tables and unchanged business checks. Diagnose any error by object and line. Never blindly rerun a partial installation.
+3. Keep all three switches false during independent DEV proof. Plan an individually authorized synthetic import using the approved EBS method. Preserve REFERENCE_KEY5, purge N and skip validation N. Require 29 to show REFERENCE PRESERVED and four single matches. Test duplicate rejection and reconcile line and distribution evidence. Keep ATTRIBUTE15 untouched.
+4. Review gaps in the existing gateway, approval provider, responsibility allowlist, OU scope, reference idempotency, failure recovery, Forms logic and statutory mapping. Implement and test permitted isolated work. Keep unsupported transactions blocked. Include manual and CSV parity, negative tests, signed totals, stale data, duplicates and retry safety. Never silently flatten distributions.
+5. Before any real DEV submission require separate authorization, a proven gateway, real approval evidence, mapped controls and a new uniquely identified TEST transaction. Reconcile the group, request, report, AP header, line, distribution, tax and hold state. Do not retry uncertain outcomes. Exclude payments and production.
+
+Return a concise status table with evidence, the exact next action by role, commands or TOAD file and statement to run, expected results, stop conditions and any remaining blockers. Distinguish verified results, offline tests and proposed work. Do not claim success based on a simulated request.
+
+Latest evidence to evaluate, with secrets removed
+- DEV source visible in request list and responsibility name:
+- DBA-confirmed owner, deployment model and edition:
+- Script 27 A/B/C results or compilation error:
+- Script 31 counts:
+- Other approved proof or gateway evidence:

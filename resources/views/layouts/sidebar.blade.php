@@ -2,4 +2,7 @@
 @foreach(\App\Support\AccessRights::MENUS as $route=>$item)
 @can($item[2])<a href="{{ $route === 'reconciliation.index' ? route('brs.banks') : route($route) }}" title="{{ $item[1] }}" @if(request()->routeIs($route) || ($route === 'cash-flow.index' && request()->routeIs('cash-flow.*')) || ($route === 'ceo.index' && request()->routeIs('ceo.*')) || ($route === 'reconciliation.index' && request()->routeIs(['reconciliation.*', 'statements.*', 'brs.*'])) || ($route === 'transactions.supplier-history' && request()->routeIs('transactions.supplier-history*')) || ($route === 'transactions.index' && request()->routeIs('transactions.*') && ! request()->routeIs('transactions.supplier-history*')) || ($route === 'bank-files.index' && request()->routeIs(['bank-files.*', 'bulk-upload.index'])) || ($route === 'bulk-upload.create' && request()->routeIs('bulk-upload.create')) || ($route === 'upload-preview.show' && request()->routeIs('upload-preview.*'))) aria-current="page" @endif><b>{{ $item[0] }}</b><span>{{ $item[1] }}</span></a>@endcan
 @endforeach
+@if(\App\Modules\DevInvoiceWorkflow\Access::allows(request()) && Route::has('devinv.index'))
+<a href="{{ route('devinv.index') }}" title="Development · Invoice Workflow"><b>AP</b><span>Invoice Workflow</span></a>
+@endif
 </aside>

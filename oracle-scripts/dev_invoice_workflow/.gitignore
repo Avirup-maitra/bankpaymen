@@ -1,0 +1,7 @@
+# Local supplier exports and generated distribution bundles
+*.xls
+*.xlsx
+*.csv
+*.zip
+*.log
+*.spool

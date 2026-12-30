@@ -1,0 +1,23 @@
+# Invoice workbench
+
+Use Header for the SBU, vendor, dates, currency, gross invoice and payment details. Use Lines to enter item, freight, miscellaneous and explicit tax lines. Choose Distribute beside a line to open that line's accounting allocations. The line selector switches between allocations without losing edits. A blank distribution GL date uses the header date.
+
+Each line supports 1–100 distributions, within 1,000 distributions and 200 lines per invoice. Enter a manual line amount or use quantity × unit price. Each distribution must be nonzero. A positive ITEM supports negative amounts in fixed splits when no additional withholding is applied. All other distributions must follow their parent sign. For percentage allocations, enter up to four decimal places totaling 100.0000%. The workbench computes whole paise using the largest remainder method in stable row order. For fixed amounts, use Fill remaining balance on the last row. In either mode, the server independently verifies every GL combination and signed line total. There are no balancing offsets.
+
+A named administrator can save SBU-specific sets in Distributions. Full sets retain accounts and percentages. Skeleton sets retain accounts only. Applying a set replaces the selected non-PO line's allocations after confirmation. Sets never rewrite existing vouchers. See the [Oracle Payables Implementation Guide](https://docs.oracle.com/cd/E26401_01/doc.122/e48761/T434884T434887.htm).
+
+Use Tax & withholding for header totals and the expandable line controls for GST components and line TDS. A TAX line distributes its amount across its own accounts. Explicit line withholding follows the line's weights. Header-only withholding stays at header level until its line allocation is supplied. No statutory eligibility is inferred. Project, asset and expenditure identifiers are captured, not verified against Oracle masters.
+
+Validate invoice runs local entry and duplicate checks without saving. Saving repeats the checks, validates batch ownership and controls, and writes an immutable snapshot. Submission rechecks active accounts and the approval matrix. Approval evidence covers each distribution, and the audit certificate lists its amount, GL date, account and details. Older single-account snapshots stay intact. A permitted draft edit converts their single account into an explicit distribution.
+
+The live pilot is admin-only in MOCK. See GATEWAY.md for transfer restrictions. Local validation does not perform Oracle period, funds, tax determination, PO matching, receipt inspection or Oracle holds.
+
+## Ledger 1001 and Oracle extract checks
+
+HOWRAH-OU 103, CORPORATE-OU 104 and SITES-OU 105 use COA 101 and INR. Job access comes from segment 2. Account code is segment 7. SITES-OU header liability CCID 159914 uses project 70922 and conveys no distribution access. The ledger 1001 DEC-25 snapshot covers 1–31 December 2025 inclusive. Both AP and GL were O and both adjustment flags were N in the extract. Dates outside known periods stay unverified in MOCK. Recheck the live calendar before any Oracle handoff.
+
+For invoice 3396445, the single manual ITEM was 65715.00. Its four ITEM amounts were 56700.00, 10206.00, -1134.00 and -57.00. Only the second distribution tracked assets. The confirmed OU 105 accounts are MATERIAL (8253705), IGST INPUT TAX CREDIT (8255979), IGST-TDS SUPPLIER (8255980) and TDS On Purchase on Goods (8251497). In this example only the credit row carries rate code 18 and HSN 73072100. All remaining rate codes, HSNs and every SAC are literal zero strings. The header has ITC Yes, place of supply ANDHRA PRADESH, reverse charge No and supply type B2B. The portal normalizes the two flags to Y and N.
+
+For a non-PO ITEM with all four combinations active, the material template loads the accounts in that order with blank amounts and tax fields. Confirm replacement before entering values. The portal checks the signs on positive STANDARD ITEM lines for these combinations. The two deductions already reduce the invoice total. The summary is informational. The supplied JAI queries C–E returned zero rows, so no automated tax source, statutory section, threshold or rounding method is assumed.
+
+The India VAT header context uses ATTRIBUTE1 through ATTRIBUTE14 in order for VAT voucher number, voucher date, bank name, check number, check date, remittance flag, ITC eligibility, PO number, PO value, supplier GSTIN, recipient GSTIN, place of supply, reverse charge and supply type. India Original Invoice for TDS uses ATTRIBUTE1 for the original invoice. Distribution attributes 4, 6, 7 and 8 are supplier, GST rate code, HSN and SAC. Local capture uses named fields. Oracle value set checks and interface mapping remain pending.
