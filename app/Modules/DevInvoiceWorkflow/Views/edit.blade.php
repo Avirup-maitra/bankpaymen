@@ -40,6 +40,18 @@ $label=fn($k)=>$chart::LABELS[$k]??match($k){
 @endif
 <input type="hidden" name="version" value="{{$i?->version}}">
 @include('devInvoice::workbench')
+<style>
+#entry label:has(> :required:enabled)::before,.inv .needed{content:'* ';color:#a12f36;font-weight:800}
+#entry label:has(> input:read-only:not([type=file]))::after{content:'From master';font-size:12px;color:#345979}
+#entry input[readonly]{background:var(--wash)}
+#entry .field-guide{margin:8px 0 14px;font-size:13px}
+</style>
+<div class="field-guide"><b class="needed">*</b> Required to save · Unmarked fields are optional unless a selection makes them required.
+<details><summary>What do I need to enter?</summary>
+<p>Choose a unit, supplier and pay site. Check invoice type, matching, dates and currency. Enter the invoice number and total. Makers need an open batch. Admins can save standalone vouchers.</p>
+<p>Enter a description and amount for each line, or use quantity and price. Choose a GL account per distribution and balance the allocations. A blank distribution date uses the header GL date.</p>
+<p>For OUs 103–105, every distribution needs GST rate code, HSN and SAC. Keep CGST, SGST and IGST at zero when unused. India VAT requires both GSTINs. Withholding requires the applicable section, base, rate and amount. The portal accepts invoices without attachments.</p>
+<p>These are portal checks. Oracle validation and local Forms rules may require more.</p></details></div>
 <div data-panel="0">
 <div id="mapping-warning" hidden class="flag">No active GL combinations for the selected SBU jobs. @if($admin)<a href="{{route('devinv.setup')}}#accounts">Configure accounts</a>@else Contact the SBU administrator. @endif</div>
 <div id="supplier-warning" hidden class="flag">No active supplier pay sites in this operating unit. @if($admin)<a href="{{route('devinv.suppliers')}}">Import suppliers and sites</a>@endif</div>
@@ -51,11 +63,11 @@ $label=fn($k)=>$chart::LABELS[$k]??match($k){
 <option value="{{$b->id}}" data-unit="{{$b->unit_id}}" data-currency="{{$b->currency}}" @selected(old('batch_id',$batch?->id)==$b->id)>{{$b->name}} · {{$b->currency}}</option>
 @endif
 @endforeach</select><a href="{{route('devinv.batches')}}">Manage batches</a></label>
-<label>Operating unit / SBU<select name="unit_id" required>@foreach($units as $u)<option value="{{$u->id}}" @selected(old('unit_id',$h['unit_id']??$batch?->unit_id)==$u->id)>{{$u->org_id}} · {{$chart::UNITS[$u->org_id]??"Demo"}} · {{$u->label}}</option>@endforeach</select></label>
+<label>Operating unit / SBU<select name="unit_id" required>@foreach($units as $u)<option data-org="{{$u->org_id}}" value="{{$u->id}}" @selected(old('unit_id',$h['unit_id']??$batch?->unit_id)==$u->id)>{{$u->org_id}} · {{$chart::UNITS[$u->org_id]??"Demo"}} · {{$u->label}}</option>@endforeach</select></label>
 @foreach(['vendor_id'=>['Vendor',$vendors],'vendor_site_id'=>['Vendor site',$sites]] as $k=>[$title,$list])
 <label>{{$title}} ID · search<input required list="{{$k}}" name="{{$k}}" value="{{old($k,$h[$k]??(in_array($k,['cgst','sgst','igst'])?'0':''))}}"  autocomplete="off"><datalist id="{{$k}}">@foreach($list as $v)<option value="{{$v->id}}" data-org="{{$v->org_id}}" data-supplier="{{$v->vendor_id}}" data-gstin="{{$v->gstin??''}}" data-pan="{{$v->pan??''}}">{{$v->vendor_num??''}} {{$v->label}} @if($k==='vendor_site_id'){{implode(', ',array_filter([$v->address,$v->city,$v->state,$v->pin],fn($part)=>filled($part)))}}@endif</option>@endforeach</datalist><span id="{{$k}}_name" class="subtle"></span></label>
 @endforeach
-@foreach(['invoice_type'=>$entry::TYPES,'po_match_type'=>$entry::PO] as $k=>$values)<label>{{$label($k)}}<select name="{{$k}}">@foreach($values as $value)<option @selected(old($k,$h[$k]??null)===$value)>{{$value}}</option>@endforeach</select></label>@endforeach
+@foreach(['invoice_type'=>$entry::TYPES,'po_match_type'=>$entry::PO] as $k=>$values)<label>{{$label($k)}}<select required name="{{$k}}">@foreach($values as $value)<option value="{{$value}}" @selected(old($k,$h[$k]??null)===$value)>{{$value}}</option>@endforeach</select></label>@endforeach
 @foreach(['invoice_num'=>'','invoice_date'=>today()->toDateString(),'gl_date'=>today()->toDateString(),'currency'=>'INR','amount'=>'','exchange_rate'=>'','rate_type'=>'','rate_date'=>''] as $k=>$default)
 <label>{{$label($k)}}<input name="{{$k}}" type="{{str_ends_with($k,'date')?'date':'text'}}" value="{{old($k,$h[$k]??$default)}}" @required(!in_array($k,['exchange_rate','rate_date','rate_type'])) @if(in_array($k,['amount','cgst','sgst','igst'])) pattern="-?[0-9]{1,16}(\.[0-9]{1,2})?" @endif></label>
 @endforeach
@@ -66,8 +78,10 @@ $label=fn($k)=>$chart::LABELS[$k]??match($k){
 'TDS and withholding'=>['tds_applicable','tds_section',...$tax::TDS]
 ] as $group=>$fields)
 @if($loop->index===1)</div><div data-panel="3" hidden>@endif
-<section><h2>{{$group}}</h2>
-@if($loop->index===1)<p class="subtle">India VAT requires both GSTINs. For India Original Invoice for TDS, enter the original invoice reference.</p>@endif
+<section>
+@if($loop->first)<details id="payables-extra" @if($errors->any()) open @endif><summary>Payables and matching · Terms, liability, PO and other fields</summary>
+@else<h2>{{$group}}</h2>@endif
+@if($loop->index===1)<p class="subtle">Keep CGST, SGST and IGST at zero when unused. India VAT requires both GSTINs. For India Original Invoice for TDS, enter the original invoice reference.</p>@endif
 <div class="gridform">
 @foreach($fields as $k)
 <label>{{$label($k)}}
@@ -82,6 +96,7 @@ $label=fn($k)=>$chart::LABELS[$k]??match($k){
 @endforeach
 </div>
 @if(str_starts_with($group,'TDS'))<p class="subtle">Only enter additional withholding here. Signed ITEM deductions are already included in the invoice amount.</p>@endif
+@if($loop->first)</details>@endif
 </section>
 @endforeach
 </div>
@@ -89,14 +104,14 @@ $label=fn($k)=>$chart::LABELS[$k]??match($k){
 <p class="subtle">Enter each item, tax, freight or miscellaneous charge. Choose Distribute to allocate it to one or more accounts.</p>
 <div id="lines"></div><button type="button" id="add">+ Add line</button></section>
 @include('devInvoice::distribution-editor')
-<section data-panel="4" hidden><h2>Supporting documents</h2>PDF, JPG or PNG · up to {{$entry::uploadKB()}} KB each. Up to 10 files. Total request limit {{ini_get('post_max_size')}}. Existing documents are retained.
+<section data-panel="4" hidden><h2>Supporting documents · Optional</h2>PDF, JPG or PNG · up to {{$entry::uploadKB()}} KB each. Up to 10 files. Total request limit {{ini_get('post_max_size')}}. Existing documents are retained.
 <input type="hidden" name="line_data"><input id="documents" type="file" multiple name="uploads[]" accept=".pdf,.jpg,.jpeg,.png"></section>
 <div class="bar totals"><strong id="total" aria-live="polite"></strong><button type="button" class="secondary" id="next-panel">Next · Lines</button><button>Save draft</button></div>
 </form>
 <template id="line">
 <article><div class="bar"><strong></strong><button type="button" data-open>Distribute</button><button type="button" data-copy class="secondary">Duplicate</button><button type="button" class="danger" data-remove>Remove</button><b class="amount"></b></div>
 <div class="gridform">
-<label>Line type<select data-key="type">@foreach($entry::LINES as $type)<option>{{$type}}</option>@endforeach</select></label>
+<label>Line type<select required data-key="type">@foreach($entry::LINES as $type)<option value="{{$type}}">{{$type}}</option>@endforeach</select></label>
 <label>Entry method<select data-method><option value="manual">Line amount</option><option value="qty">Quantity × unit price</option></select></label>
 <label>Line amount<input required data-key="manual_amount" pattern="-?[0-9]{1,16}(\.[0-9]{1,2})?"></label>
 @foreach(['description','quantity','price'] as $k)
@@ -187,12 +202,20 @@ function update(){
  const vat=fields.attribute_category.value==='India VAT';
  fields.gstin.required=fields.recipient_gstin.required=vat;
  fields.original_invoice_tds.required=fields.attribute_category.value==='India Original Invoice for TDS';
- const oracle=fields.unit_id.selectedOptions[0]?.textContent.split(' · ')[0]!=='1';
+ const oracle=['103','104','105'].includes(fields.unit_id.selectedOptions[0]?.dataset.org);
+ for(const key of ['cgst','sgst','igst'])fields[key].required=true;
+ for(const key of ['gst_tds_base','gst_tds_rate','gst_tds_amount'])fields[key].required=!!fields.gst_tds_section.value.trim();
  allocations.querySelectorAll('[data-flex]').forEach(el=>el.required=oracle);
  let sum=0n,distributed=0n;
  [...box.children].forEach((row,i)=>{
  row.querySelector('strong').textContent='Line '+(i+1);
 
+ const lineField=k=>row.querySelector('[data-key='+k+']');
+ const rated=!!(lineField('gst_base').value||lineField('gst_rate').value);
+ for(const key of ['gst_component','gst_base','gst_rate'])lineField(key).required=rated;
+ const withholding=['tds_base','tds_rate','tds_amount'].some(k=>lineField(k).value);
+ for(const key of ['wht','tds_base','tds_rate','tds_amount'])lineField(key).required=withholding;
+ lineField('tds_section').required=withholding&&!fields.tds_section.value.trim();
  const manual=row.querySelector('[data-method]').value==='manual';
  for(const key of ['manual_amount','quantity','price']){
  const input=row.querySelector('[data-key='+key+']');
@@ -213,7 +236,11 @@ function update(){
  fields.amount.setCustomValidity(diff!==0n||!sum?'Reconcile the nonzero header amount with all lines.':'');
  for(const key of ['tds_section','tds_base','tds_rate','tds_amount'])fields[key].required=fields.tds_applicable.value==='Y';
  fields.po_number.required=fields.po_match_type.value!=='NON_PO';
- for(const key of ['rate_type','rate_date','exchange_rate'])fields[key].required=fields.currency.value!=='INR';
+ if(fields.po_number.required&&!fields.po_number.value)document.getElementById('payables-extra').open=true;
+ for(const key of ['rate_type','rate_date','exchange_rate']){
+ const el=fields[key];el.required=fields.currency.value!=='INR';
+ el.closest('label').hidden=!el.required&&!el.value;
+ }
 }
 function readLine(row){
  return {...Object.fromEntries([...row.querySelectorAll('[data-key]:enabled')].map(el=>[el.dataset.key,el.value])),

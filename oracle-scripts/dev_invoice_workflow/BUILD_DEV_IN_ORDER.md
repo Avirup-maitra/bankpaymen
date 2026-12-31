@@ -91,6 +91,8 @@ In 45 set approved_edition and replace the NULL for c_ebs_user_id with the verif
 
 ## 7   Prepare a controlled proof
 
+For pilot 28310104 follow DEV_PILOT_28310104.md. The disabled proof already exists in DEV. Skip the fresh-install steps below for that pilot. Script 46 requires the dedicated BNR DEV NO PAY hold.
+
 1. Obtain written approval for one fresh synthetic INR 100 STANDARD invoice in OU 105. Confirm SAIL vendor 5872354, site 352204, liability 8271514, terms 10000, one ITEM distribution 8253705 and the specific 20 August 2026 accounting date. The prior MOCK approval did not authorize this separate invoice. Recheck 31. Do not silently change dates.
 2. Verify isolation from all payment runs and bank transmissions. Confirm REFERENCE_KEY5 is reserved. Confirm the site allows DBMS_LOCK and reserves user lock ID 817421053 for this proof. Resolve any mismatch through the DBA. No broad privilege grants.
 3. In a separate approved copy of 46 set approved_edition, c_ebs_user_id, approved_day to the authorized Oracle server day as a DATE literal, ap_owner_approved to 'APPROVED_REFPROOF_DEV' and payments_isolated to true only after actual isolation. Use fresh uppercase invoice and batch names, within 50 bytes, and a unique 32-character reference in the form INVREQ-YYYYMMDD- followed by 16 uppercase hexadecimal characters. Never reuse any MOCK identity.

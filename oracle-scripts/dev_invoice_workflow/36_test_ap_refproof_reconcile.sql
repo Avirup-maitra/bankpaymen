@@ -59,7 +59,7 @@ where a.org_id = :org_id and a.org_id=105 and a.vendor_id=5872354 and a.invoice_
   and sys_context('USERENV','SERVICE_NAME')='dev'
 order by d.invoice_line_number, d.distribution_line_number;
 
--- B4. AP holds (expect 0 active holds or review every hold reason)
+-- B4. AP holds (pilot 28310104 requires active BNR DEV NO PAY, review every hold)
 select h.invoice_id, h.hold_lookup_code, h.hold_reason, h.release_lookup_code
 from apps.ap_holds_all h
 join apps.ap_invoices_all a on a.invoice_id = h.invoice_id

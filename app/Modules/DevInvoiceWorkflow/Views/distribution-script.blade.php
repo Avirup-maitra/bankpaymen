@@ -147,6 +147,8 @@ function recalculate(row,i,value){
  const total=values.reduce((a,b)=>a+b,0n);
  rows.forEach((d,j)=>{
  d.querySelector('[data-number]').textContent='Distribution '+(i+1)+'.'+(j+1);
+ d.querySelector('[data-d=percentage]').required=pct;
+ d.querySelector('[data-d=amount]').required=!pct;
  d.querySelector('[data-percent]').hidden=!pct;
  d.querySelector('[data-fixed]').hidden=pct;
  d.querySelector('[data-remove]').disabled=rows.length===1;

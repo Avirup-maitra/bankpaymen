@@ -288,6 +288,22 @@ final class InvoiceTest extends TestCase
         $this->view('layouts.sidebar')->assertDontSee('Invoice Workflow');
     }
 
+    public function test_mock_submission_is_labelled_at_each_step(): void
+    {
+        $ref = $this->draft();
+        $this->act($ref, 'SUBMIT')->assertRedirect();
+        $this->get(self::ROOT."/$ref")->assertOk()->assertSee('Waiting for portal approval')
+            ->assertSee('Submission disabled · Oracle EBS');
+        foreach (['REVIEWER', 'FINANCE_CHECKER', 'FINAL_APPROVER'] as $role) {
+            $this->act($ref, 'APPROVE', $role)->assertRedirect();
+        }
+        foreach (['STAGE'=>'Staged locally', 'PUSH'=>'Simulated submission', 'SYNC'=>'Simulated import'] as $event=>$label) {
+            $this->act($ref, $event)->assertRedirect();
+            $this->get(self::ROOT."/$ref")->assertOk()->assertSee($label)->assertSee('No request is sent to Oracle');
+            $this->get(self::ROOT.'?monitor=1')->assertOk()->assertSee($label)->assertSee('Oracle submission off');
+        }
+    }
+
     public function test_clean_import_and_frozen_staging()
     {
         $ref = $this->approved();
@@ -960,7 +976,10 @@ final class InvoiceTest extends TestCase
         $this->postJson(self::ROOT.'/setup', ['operation' => 'unit', 'unit_id' => 3, 'org_id' => 103, 'sbu' => 'SBU-III', 'source' => $source])->assertRedirect();
         $this->postJson(self::ROOT.'/setup', ['operation' => 'unit', 'unit_id' => 104, 'org_id' => 104, 'sbu' => 'CORPORATE'])->assertRedirect();
         $this->assertSame(['88888'], TestMaster::jobs(103, 3)->pluck('code')->all());
-        $this->get(self::ROOT.'/new?erp=104&unit_id=104&gl_date=2025-12-11')->assertOk()->assertSee('99999');
+        $this->get(self::ROOT.'/new?erp=104&unit_id=104&gl_date=2025-12-11')->assertOk()->assertSee('99999')
+            ->assertSee('Required to save')->assertSee('What do I need to enter?')
+            ->assertSee('required data-combination', false)->assertSee('data-org="104"', false)
+            ->assertSee('Supporting documents · Optional');
         $this->get(self::ROOT.'/new?erp=103&unit_id=104')->assertNotFound();
         $this->getJson(self::ROOT.'?supplier_lookup=1&erp=104&unit_id=104&supplier=45')->assertOk()->assertJsonPath('0.liability', 10);
         $data = ['erp' => 104, 'unit_id' => 104, 'vendor_id' => 45, 'vendor_site_id' => 250, 'gl_date' => '2025-12-11'] + $this->data();
@@ -976,7 +995,9 @@ final class InvoiceTest extends TestCase
         $this->assertSame('10', json_decode($row->header)->liability_gl);
         $this->assertSame('IMMEDIATE', json_decode($row->header)->terms_name);
         $this->assertSame('10000', json_decode($row->header)->terms_id);
-        $this->get(self::ROOT.'/'.$row->ref)->assertOk()->assertSee('Submission disabled');
+        $this->get(self::ROOT.'/'.$row->ref)->assertOk()->assertSee('Submission disabled')
+            ->assertSee('Approval ledger · VERIFIED')->assertSee('Tax, payment and system details')
+            ->assertSee('Liability CCID')->assertSee('IMMEDIATE')->assertSee('TEST item');
         $oracle = ['origin' => 'AP', 'ref' => $row->ref, 'id' => 71, 'number' => 'AB-1', 'org' => 104, 'vendor' => 45, 'site' => 250, 'currency' => 'INR', 'amount' => '10.01', 'date' => '2025-06-01', 'liability' => 10, 'state' => 'FOUND'];
         $path = config('devInvoice.storage').'/erp-test/104/'.$row->ref.'.json';
         $report = ['org' => 104, 'ref' => $row->ref, 'rows' => [$oracle]];

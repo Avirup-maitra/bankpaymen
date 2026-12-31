@@ -4,6 +4,21 @@ namespace App\Modules\DevInvoiceWorkflow;
 
 final class TestStatus
 {
+    public static function label(string $status, string $mode): string
+    {
+        if ($mode === 'MOCK') {
+            return match ($status) {
+                'STAGED' => 'Staged locally',
+                'PUSHED_TO_EBS' => 'Simulated submission',
+                'IMPORTED_IN_EBS' => 'Simulated import',
+                'EBS_ERROR' => 'Simulation error',
+                default => ucwords(strtolower(str_replace('_', ' ', $status))),
+            };
+        }
+
+        return str_replace('Ebs', 'EBS', ucwords(strtolower(str_replace('_', ' ', $status))));
+    }
+
     public static function report(object $i): ?array
     {
         $h = json_decode($i->header);

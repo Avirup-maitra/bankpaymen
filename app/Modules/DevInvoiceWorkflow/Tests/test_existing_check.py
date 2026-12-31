@@ -10,6 +10,60 @@ sql = next(base.glob('57*sql')).read_text()
 
 
 class ExistingCheck(unittest.TestCase):
+    def test_toad_update(self):
+        toad=(base/'62_dev_check_toad.sql').read_text()
+        update=next(base.glob('60*sql')).read_text()
+        def guards(script):
+            return script[script.index('declare'):script.index('  execute immediate')]
+        self.assertEqual(guards(toad).replace(':confirm_update;', 'null;'), guards(update))
+        self.assertEqual(toad.count('execute immediate'), 1)
+        self.assertNotIn('\n/\n', toad)
+        self.assertTrue(toad.rstrip().endswith('end;'))
+        code=re.sub(r"'(?:''|[^'])*'", "''", toad)
+        self.assertEqual(re.findall(r':\s*([A-Za-z_]\w*)',code), ['confirm_update'])
+        self.assertNotIn("PASS: DEV",toad)
+        toad=toad.replace("'||chr(58)||'",":")
+        literal=re.search(r"execute immediate '((?:''|[^'])*)';",toad).group(1)
+        body=next(base.glob('54*sql')).read_text().split('create ',1)[1].split('\n/',1)[0]
+        self.assertEqual(literal.replace("''","'"),'create or replace '+body)
+        self.assertIn("raise_application_error(-20165",toad)
+
+    def test_runtime_diagnostic(self):
+        update=next(base.glob('70*sql')).read_text()
+        verify=next(base.glob('71*sql')).read_text()
+        old=next(base.glob('58*sql')).read_text()
+        self.assertIn(old[old.index('with expected'):old.index('select case when s.stored_lines')],update)
+        self.assertEqual(update.count('execute immediate'),1)
+        ddl=update.replace("'||chr(58)||'",":")
+        body=re.search(r"execute immediate 'create or replace ((?:''|[^'])*)';",ddl).group(1).replace("''","'")
+        original=next(base.glob('54*sql')).read_text().split('create ',1)[1].split('\n/',1)[0]
+        self.assertEqual(re.sub(r"raise_application_error\(-20001,.*?\);",
+            "raise_application_error(-20001,'Wrong DEV target');",body,flags=re.S),original)
+        lines=re.sub('^procedure ', 'PROCEDURE ', body).splitlines()
+        hashes=[hashlib.sha256(x.strip().encode()).hexdigest().upper()
+                for x in lines if x.strip() and not x.strip().startswith('--')]
+        self.assertEqual(hashes,re.findall("'([A-F0-9]{64})' digest",verify))
+        self.assertEqual(len(hashes),131)
+
+    def test_concurrent_service_only(self):
+        previous, prior, update, verify = [
+            next(base.glob(f'{n}_*.sql')).read_text() for n in (70, 71, 73, 74)]
+        self.assertIn(prior[prior.index('with expected'):prior.index('select case when s.stored_lines')], update)
+        self.assertIn("sys_context('USERENV','SERVICE_NAME')='dev'", update)
+        self.assertIn("expected_lines=131 and stored_lines=131 and diff_count=0", update)
+        def body(script):
+            self.assertEqual(script.count('execute immediate'), 1)
+            literal = script.replace("'||chr(58)||'", ":")
+            return re.search(r"execute immediate 'create or replace ((?:''|[^'])*)';", literal).group(1).replace("''", "'")
+        current = body(update)
+        self.assertEqual(current.count("<> 'ebs_DEV'"), 2)
+        self.assertEqual(current, body(previous).replace("<> 'dev'", "<> 'ebs_DEV'"))
+        lines = re.sub('^procedure ', 'PROCEDURE ', current).splitlines()
+        hashes = [hashlib.sha256(x.strip().encode()).hexdigest().upper()
+                  for x in lines if x.strip() and not x.strip().startswith('--')]
+        self.assertEqual(hashes, re.findall("'([A-F0-9]{64})' digest", verify))
+        self.assertEqual(len(hashes), 131)
+
     def test_normalized_local_comparison(self):
         compare = next(base.glob('58*sql')).read_text()
         db=sqlite3.connect(':memory:')
@@ -47,7 +101,10 @@ class ExistingCheck(unittest.TestCase):
         update=next(base.glob('60*sql')).read_text()
         self.assertIn(prior[prior.index('with expected'):prior.index('select case when expected_lines')],update)
         self.assertIn('approved_change constant varchar2(40) := null;',update)
-        self.assertEqual(update.split("execute immediate q'~create or replace ")[1].split("~';")[0],body)
+        # TOAD can prompt for a bind inside the nested log message.
+        self.assertNotRegex(update, r":\s*[Dd][Ee][Vv]\b")
+        ddl=update.split("execute immediate q'~create or replace ")[1].split("~';")[0]
+        self.assertEqual(ddl.replace("~'||chr(58)||q'~", ":"), body)
         compare=prior.replace('utl_i18n.string_to_raw','as_raw').replace('rawtohex','hex').replace(
             'where txt is not null', "where txt<>''")
         ctx['CURRENT_EDITION_NAME']='V_20261229_1141'

@@ -291,7 +291,7 @@ begin
   select count(*) into l_n from apps.fnd_concurrent_programs where application_id=200
     and concurrent_program_name='APXIIMPT' and enabled_flag='Y';
   if l_n<>1 then raise_application_error(-20021,'Check APXIIMPT'); end if;
-  apps.fnd_file.put_line(apps.fnd_file.log,'PASS: DEV EBS context, OU 105, supplier, period, accounts, batch profile. No invoice or import.');
+  apps.fnd_file.put_line(apps.fnd_file.log,'PASS~'||chr(58)||q'~ DEV EBS context, OU 105, supplier, period, accounts, batch profile. No invoice or import.');
   retcode:='0';
   errbuf:='Read-only DEV check passed';
 exception when others then

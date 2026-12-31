@@ -39,8 +39,8 @@
 <div class="bar"><strong data-number></strong><button type="button" class="secondary" data-copy>Duplicate</button><button type="button" class="danger" data-remove>Remove</button><b class="amount" data-share></b></div>
 <strong data-account-name></strong><div class="wb-grid">
 <label>Find by CCID<input data-ccid inputmode="numeric" autocomplete="off" placeholder="Oracle account ID"></label>
-<label class="wide">GL combination<select data-combination></select></label>
-<label>GL date<input type="date" data-d="gl_date" @if(!config('devInvoice.future')) max="{{today()->toDateString()}}" @endif></label>
+<label class="wide">GL combination<select required data-combination></select></label>
+<label>GL date · defaults to header<input type="date" data-d="gl_date" @if(!config('devInvoice.future')) max="{{today()->toDateString()}}" @endif></label>
 <label data-percent>Percentage<input data-d="percentage" inputmode="decimal" placeholder="0.0000"></label>
 <label data-fixed>Amount<input data-d="amount" inputmode="decimal" placeholder="0.00"></label>
 <label>Description<input data-d="description" maxlength="100"></label>

@@ -11,7 +11,7 @@ begin
     or nvl(sys_context('USERENV','SERVICE_NAME'),'?') <> 'dev'
     or nvl(sys_context('USERENV','SESSION_USER'),'?') <> 'APPS'
     or nvl(sys_context('USERENV','CURRENT_SCHEMA'),'?') <> 'APPS'
-    or approved_edition is null
+    or approved_edition is null or approved_edition <> 'V_20261229_1141'
     or nvl(sys_context('USERENV','CURRENT_EDITION_NAME'),'?') <> approved_edition then
   raise_application_error(-20100,'Requires reviewed APPS deployment copy and approved DEV edition');
  end if;
@@ -42,6 +42,8 @@ create procedure XXBNR_DEV_AP_PROOF(errbuf out varchar2, retcode out varchar2) a
   c_dist_ccid       constant number       := 8253705;
   c_gl_date         constant date         := date '2026-08-20';
   c_amount          constant number(18,2) := 100.00;
+  c_hold_code       constant varchar2(25) := 'BNR DEV NO PAY';
+  c_hold_reason     constant varchar2(80) := 'DEV synthetic invoice - exclude from payment';
   c_source          constant varchar2(30) := 'WEB_INVOICE_PORTAL';
 
   approved_day constant date := null;
@@ -56,7 +58,8 @@ begin
   if nvl(sys_context('USERENV','SESSION_USER'),'?') <> 'APPS'
      or nvl(sys_context('USERENV','DB_UNIQUE_NAME'),'?') <> 'CDBDEV'
      or nvl(sys_context('USERENV','CON_NAME'),'?') <> 'DEV'
-     or nvl(sys_context('USERENV','SERVICE_NAME'),'?') <> 'dev' then
+     or nvl(sys_context('USERENV','SERVICE_NAME'),'?') <> 'ebs_DEV'
+     or nvl(sys_context('USERENV','CURRENT_EDITION_NAME'),'?') <> 'V_20261229_1141' then
     raise_application_error(-20001,'Wrong DEV target');
   end if;
   if approved_day is null or trunc(sysdate)<>approved_day then
@@ -68,11 +71,11 @@ begin
   if payments_isolated is null or not payments_isolated then
     raise_application_error(-20019,'DEV payment exclusion must be independently verified');
   end if;
-  if c_ebs_user_id is null or c_ebs_user_id <= 0 then
-    raise_application_error(-20003,'Dedicated non-zero EBS user_id required (do not use SYSADMIN 0)');
+  if c_ebs_user_id is null or c_ebs_user_id <> 1361 then
+    raise_application_error(-20003,'Expected DEV tester 1361');
   end if;
-  if c_resp_id is null or c_resp_id not in (50272, 50263) then
-    raise_application_error(-20004,'Use an approved SITES-OU 105 Payables responsibility (50272 or 50263)');
+  if c_resp_id is null or c_resp_id <> 50272 then
+    raise_application_error(-20004,'Use an approved SITES-OU 105 Payables responsibility (50272)');
   end if;
   if c_web_ref is null or length(c_web_ref) <> 32
      or not regexp_like(c_web_ref,'^INVREQ-[0-9]{8}-[A-F0-9]{16}$','c')
@@ -99,14 +102,24 @@ begin
   select count(*) into l_n from apps.fnd_concurrent_requests r
     join apps.fnd_concurrent_programs p on p.application_id=r.program_application_id
       and p.concurrent_program_id=r.concurrent_program_id
-    where p.concurrent_program_name='XXBNR_DEV_AP_PROOF' and p.enabled_flag='Y'
+    join apps.fnd_executables e on e.application_id=p.executable_application_id
+      and e.executable_id=p.executable_id
+    where p.application_id=20003 and e.application_id=20003 and e.execution_method_code='I'
+      and e.executable_name='XXBNR_DEV_AP_PROOF' and upper(e.execution_file_name)='XXBNR_DEV_AP_PROOF'
+      and p.concurrent_program_name='XXBNR_DEV_AP_PROOF' and p.enabled_flag='Y'
       and r.request_id=apps.fnd_global.conc_request_id and r.requested_by=c_ebs_user_id
       and r.responsibility_id=c_resp_id and r.responsibility_application_id=200 and r.phase_code='R';
   if l_n <> 1 then
     raise_application_error(-20018,'Running request and responsibility mismatch');
   end if;
   select count(*) into l_n from apps.fnd_user u
-   where u.user_id=c_ebs_user_id and u.user_name<>'SYSADMIN'
+   join apps.fnd_user_resp_groups_direct d on d.user_id=u.user_id
+   join apps.fnd_responsibility r on r.application_id=d.responsibility_application_id
+    and r.responsibility_id=d.responsibility_id
+   where u.user_id=c_ebs_user_id and u.user_name='B'||chr(38)||'R-USER6A'
+    and r.application_id=200 and r.responsibility_id=c_resp_id
+    and trunc(sysdate) between trunc(d.start_date) and nvl(trunc(d.end_date),date '4712-12-31')
+    and trunc(sysdate) between trunc(r.start_date) and nvl(trunc(r.end_date),date '4712-12-31')
     and trunc(sysdate) between trunc(u.start_date) and nvl(trunc(u.end_date),date '4712-12-31');
   if l_n<>1 then raise_application_error(-20024,'Expected active named tester'); end if;
   apps.mo_global.init('SQLAP');
@@ -183,7 +196,21 @@ begin
   end if;
   l_batch_arg := c_batch_name;
 
+  select count(*) into l_n from apps.fnd_concurrent_programs
+   where application_id=200 and concurrent_program_name='APXIIMPT' and enabled_flag='Y';
+  if l_n<>1 then raise_application_error(-20021,'Check APXIIMPT'); end if;
+  -- Require the dedicated DEV hold before allocating any interface IDs.
+  select count(*) into l_n from apps.ap_hold_codes c
+    join apps.ap_lookup_codes l on l.lookup_type='HOLD CODE' and l.lookup_code=c.hold_lookup_code
+   where c.hold_lookup_code=c_hold_code and c.hold_type='INVOICE HOLD REASON'
+     and c.inactive_date is null and l.displayed_field=c_hold_code and l.enabled_flag='Y'
+     and (l.start_date_active is null or l.start_date_active<=sysdate)
+     and (l.inactive_date is null or l.inactive_date>sysdate);
+  if l_n<>1 then raise_application_error(-20028,'Missing or ambiguous DEV invoice hold'); end if;
   l_group_id := apps.ap_interface_groups_s.nextval;
+  select count(*) into l_n from apps.ap_invoices_interface
+   where source=c_source and group_id=to_char(l_group_id);
+  if l_n<>0 then raise_application_error(-20026,'Existing interface group'); end if;
   l_inv_id   := apps.ap_invoices_interface_s.nextval;
   l_line_id  := apps.ap_invoice_lines_interface_s.nextval;
 
@@ -207,7 +234,7 @@ begin
      c_gl_date, c_dist_ccid, c_org_id,
      c_ebs_user_id, sysdate, c_ebs_user_id, sysdate);
 
-  -- Exact 16-position APXIIMPT call matching 03_xxbnr_web_inv_iface_pkg.pkb:
+  -- Pilot only. Positions 5 and 6 request a hold on every invoice in this group.
   -- OU=105, Source=WEB_INVOICE_PORTAL, explicit Group, Batch, Purge=N, SkipValidation=N.
   l_req_id := apps.fnd_request.submit_request(
     application => 'SQLAP',
@@ -216,8 +243,8 @@ begin
     argument2   => c_source,
     argument3   => to_char(l_group_id),
     argument4   => l_batch_arg,
-    argument5   => null,
-    argument6   => null,
+    argument5   => c_hold_code,
+    argument6   => c_hold_reason,
     argument7   => null,
     argument8   => 'N',
     argument9   => 'N',

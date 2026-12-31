@@ -8,7 +8,7 @@
     $filtered = request()->anyFilled(['batch_id','mine','sbu','vendor_id','invoice_num','from','to','page']) || (!$queue && request()->filled('status'));
     $statuses = ['APPROVED','STAGED','PUSHED_TO_EBS','IMPORTED_IN_EBS','EBS_ERROR'];
     if (!$monitor) $statuses = ['DRAFT','PENDING_APPROVAL','RETURNED','REJECTED',...$statuses];
-    $display = fn($value)=>str_replace('Ebs','EBS',ucwords(strtolower(str_replace('_',' ',$value))));
+    $display = fn($value,$mode)=>\App\Modules\DevInvoiceWorkflow\TestStatus::label($value,$mode);
 @endphp
 <section>
     <form action="{{route('devinv.index')}}">
@@ -16,7 +16,7 @@
         @if(request('batch_id'))<input type="hidden" name="batch_id" value="{{request('batch_id')}}">@endif
         <div class="filters">
             <label>Status<select name="status"><option value="">All statuses</option>
-                @foreach($statuses as $s)<option value="{{$s}}" @selected(request('status')===$s)>{{$display($s)}}</option>@endforeach
+                @foreach($statuses as $s)<option value="{{$s}}" @selected(request('status')===$s)>{{$display($s,config('devInvoice.mode'))}}</option>@endforeach
             </select></label>
             @if($vendors->count()>100)
             <label>Vendor ID or name<input name="vendor_id" list="register-vendors" value="{{request('vendor_id')}}" pattern="[0-9]+" placeholder="Select a supplier"></label>
@@ -72,7 +72,7 @@
                     <td>{{$header->vendors??''}}<br><span class="subtle">{{$i->sbu}} · {{$i->maker}}<br>{{$header->batch_name??''}}</span></td>
                     <td data-label="Invoice date">{{$i->invoice_date}}</td>
                     <td data-label="Amount" class="number"><b>{{$header->currency??''}} {{$i->amount}}</b></td>
-                    <td data-label="Status"><span><span class="state">{{$display($i->status)}}</span></span></td>
+                    <td data-label="Status"><span><span class="state">{{$display($i->status,$i->mode)}}</span></span>@if($i->mode==='MOCK')<small>MOCK · Oracle submission off</small>@endif</td>
                     <td data-label="Integrity"><span><span class="{{$result==='VERIFIED'?'ok':'bad'}}">{{$result}}</span></span></td>
                 </tr>
             @empty
